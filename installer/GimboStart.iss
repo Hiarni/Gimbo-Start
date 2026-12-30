@@ -148,11 +148,17 @@ var
 begin
   Exe := ExpandConstant('{app}\{#AppExe}');
   Result := True;
-  if not FileExists(Exe) then
-    Exit;
   WasRunning := CheckForMutexes('Local\GimboStart');
   if not WasRunning then
     Exit;
+  { A portable copy runs from elsewhere: the new program tells it to end }
+  if not FileExists(Exe) then
+  begin
+    if IsUninstaller then
+      Exit;
+    ExtractTemporaryFile('{#AppExe}');
+    Exe := ExpandConstant('{tmp}\{#AppExe}');
+  end;
   Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
   for I := 1 to 50 do
   begin
