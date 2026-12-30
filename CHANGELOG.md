@@ -16,8 +16,8 @@
 
 - **Erste Version:** eigenes Startmenü mit fünf Layouts, „Schlank“ ist die Vorgabe
 - **Startknopf** mit eigenem Symbol in drei Zuständen, sechs zur Wahl oder ein eigenes Bild
-- **Suche** über Programme, Dateien und Windows-Einstellungen, mit Rechner
-- **Anheften** mit Gruppen, Ziehen und Umbenennen; die Anheftungen von Windows kommen beim ersten Start mit
+- **Suche** über Programme, Dateien und Windows-Einstellungen, mit Rechner, Kürzeln für Webseiten (`!yt katzen`) und Bedingungen für Dateien (`ext:pdf`, `geändert:woche`)
+- **Anheften** mit Gruppen, Ziehen und Umbenennen; die Anheftungen von Windows kommen beim ersten Start mit, auch Webseiten; ganze Gruppen auf einmal starten, Alt+Ziffer, Strg+Z
 - **Symbolleiste** mit Ordnern, Werkzeugen und Programmen
 - **Aussehen** hell, warm, dunkel oder in eigenen Farben, mit Milchglas und Vorschau
 - Signierte Updates, Deutsch und Englisch

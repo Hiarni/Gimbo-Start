@@ -67,6 +67,10 @@ pub enum Act {
     RenameGroup(usize),
     NewGroup(usize, usize),
     GroupUp(usize),
+    /// every program of a group
+    LaunchAll(usize),
+    /// takes back the last change to pins and side bar
+    Undo,
     SideAdd(String),
     SideRemove(String),
     SideMenu(String),
@@ -104,8 +108,13 @@ pub struct User {
 
 type Scanned = (Option<Vec<apps::App>>, User);
 
+/// Pins and side bar, as they were.
+type Kept = (Vec<Group>, Vec<Side>);
+
 pub struct App {
     pub main: HWND,
+    pub undo: Vec<Kept>,
+    kept: Kept,
     pub cfg: Config,
     /// config.json could not be read: nothing is written over it
     pub locked: bool,
@@ -163,6 +172,7 @@ fn peek<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 impl App {
     pub fn new(main: HWND, l: Loaded) -> windows::core::Result<App> {
+        let kept = (l.cfg.pins.clone(), l.cfg.side.clone());
         let cfg = l.cfg;
         util::set_german(match cfg.lang {
             Lang::Auto => util::windows_is_german(),
@@ -170,6 +180,8 @@ impl App {
         });
         Ok(App {
             main,
+            undo: Vec::new(),
+            kept,
             locked: l.locked,
             fresh: l.fresh,
             usage: Usage::load(),
@@ -213,6 +225,13 @@ impl App {
 
     /// The settings changed: save soon, show at once.
     pub fn changed(&mut self) {
+        if self.kept.0 != self.cfg.pins || self.kept.1 != self.cfg.side {
+            let old = std::mem::replace(&mut self.kept, (self.cfg.pins.clone(), self.cfg.side.clone()));
+            self.undo.push(old);
+            if self.undo.len() > 30 {
+                self.undo.remove(0);
+            }
+        }
         self.fx.push(Fx::SaveConfig);
         self.fx.push(Fx::Apply);
     }
@@ -263,6 +282,20 @@ impl App {
             Act::GroupUp(g) => {
                 if g > 0 && g < self.cfg.pins.len() {
                     self.cfg.pins.swap(g, g - 1);
+                    self.changed();
+                }
+            }
+            Act::LaunchAll(g) => {
+                let v: Vec<String> = self.cfg.pins.get(g).map(|g| g.items.iter().map(|p| p.target.clone()).collect()).unwrap_or_default();
+                for t in v {
+                    self.launch(&t, false);
+                }
+            }
+            Act::Undo => {
+                if let Some((pins, side)) = self.undo.pop() {
+                    self.menu.rename = None;
+                    self.kept = (pins.clone(), side.clone());
+                    (self.cfg.pins, self.cfg.side) = (pins, side);
                     self.changed();
                 }
             }
@@ -854,6 +887,14 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 with(|a| if !a.popup.shown { a.menu_key(VK_F10) });
             }
             WM_SYSKEYDOWN if w.0 as u16 == VK_F4.0 => hide(),
+            WM_SYSKEYDOWN if (0x30..=0x39).contains(&w.0) => {
+                // held down it does not start again and again
+                if l.0 >> 30 & 1 == 0 {
+                    with(|a| if !a.popup.shown { a.launch_nth(w.0 as u32 - 0x30) });
+                }
+            }
+            // no beep for Alt and a digit
+            WM_SYSCHAR if (0x30..=0x39).contains(&w.0) => {}
             WM_CHAR => {
                 with(|a| if !a.popup.shown { a.menu_char(w.0 as u16) });
             }
@@ -1219,6 +1260,40 @@ mod tests {
     use super::*;
     fn r(l: i32, t: i32, rr: i32, b: i32) -> RECT {
         RECT { left: l, top: t, right: rr, bottom: b }
+    }
+    #[test]
+    fn changes_can_be_taken_back() {
+        let mut a = App::new(HWND::default(), crate::cfg::Loaded { cfg: Config::default(), locked: true, fresh: false }).unwrap();
+        a.demo = true;
+        a.menu.limit = 900.0;
+        let side = a.cfg.side.clone();
+        a.do_act(Act::Pin("demo!one".into()));
+        a.do_act(Act::Pin("https://example.org/".into()));
+        a.do_act(Act::set(|c| c.icon = 32));
+        a.do_act(Act::SideRemove(side[0].target.clone()));
+        assert_eq!((a.undo.len(), a.app_name("https://www.example.org/")), (3, "example.org".into()));
+        a.do_act(Act::Undo);
+        a.do_act(Act::Undo);
+        // only pins and side bar go back, other settings stay
+        assert!(a.cfg.side == side && a.cfg.is_pinned("demo!one") && !a.cfg.is_pinned("https://example.org/") && a.cfg.icon == 32);
+        a.do_act(Act::Undo);
+        a.do_act(Act::Undo);
+        assert!(!a.cfg.is_pinned("demo!one") && a.undo.is_empty());
+    }
+    #[test]
+    fn typing_shows_shortcuts_and_conditions() {
+        let mut a = App::new(HWND::default(), crate::cfg::Loaded { cfg: Config::default(), locked: true, fresh: false }).unwrap();
+        a.demo = true;
+        a.menu.limit = 900.0;
+        for (t, rows) in [("!", search::BANGS.len() + 1), ("!yt", 1), ("!yt katzen", 1), ("ext:pdf", 1)] {
+            a.menu.q = Field::with(t);
+            a.typed();
+            assert_eq!(a.menu.cells.iter().filter(|c| c.pane == 0).count(), rows, "{t}");
+        }
+        a.menu.q = Field::with("!");
+        a.typed();
+        a.menu_key(VK_RETURN);
+        assert_eq!(a.menu.q.text(), "!g ");
     }
     #[test]
     fn a_removed_entry_is_no_longer_chosen() {

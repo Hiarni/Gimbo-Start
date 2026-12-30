@@ -187,6 +187,125 @@ pub fn show_number(v: f64) -> String {
     if util::german() { s.replace('.', ",") } else { s }
 }
 
+// ---------------------------------------------------------------- shortcuts to web sites
+
+/// Letters after "!", name, address; the searched text goes to the end or to %s.
+pub const BANGS: &[(&str, &str, &str)] = &[
+    ("g", "Google", "https://www.google.com/search?q="),
+    ("d", "DuckDuckGo", "https://duckduckgo.com/?q="),
+    ("b", "Bing", "https://www.bing.com/search?q="),
+    ("w", "Wikipedia", "https://%l.wikipedia.org/w/index.php?search="),
+    ("yt", "YouTube", "https://www.youtube.com/results?search_query="),
+    ("m", "Google Maps", "https://www.google.com/maps/search/"),
+    ("i", "Google Bilder", "https://www.google.com/search?udm=2&q="),
+    ("a", "Amazon", "https://www.amazon.%t/s?k="),
+    ("e", "eBay", "https://www.ebay.%t/sch/i.html?_nkw="),
+    ("gh", "GitHub", "https://github.com/search?type=repositories&q="),
+    ("r", "Reddit", "https://www.reddit.com/search/?q="),
+    ("imdb", "IMDb", "https://www.imdb.com/find/?q="),
+    ("st", "Steam", "https://store.steampowered.com/search/?term="),
+    ("t", "DeepL", "https://www.deepl.com/translator#auto/%l/"),
+];
+/// "!yt cats" → ("YouTube", address). Without a text the site's own page.
+pub fn bang(s: &str) -> Option<(&'static str, String)> {
+    let (k, q) = s.trim().strip_prefix('!')?.split_once(' ').unwrap_or((s.trim().strip_prefix('!')?, ""));
+    let (_, n, u) = BANGS.iter().find(|b| b.0.eq_ignore_ascii_case(k))?;
+    let german = util::german();
+    let u = u.replace("%l", if german { "de" } else { "en" }).replace("%t", if german { "de" } else { "com" });
+    let n = if *n == "Google Bilder" && !german { "Google Images" } else { n };
+    if q.trim().is_empty() {
+        let end = u[8..].find('/').map_or(u.len(), |i| i + 9);
+        return Some((n, u[..end].to_string()));
+    }
+    Some((n, format!("{u}{}", encode(q))))
+}
+
+// ---------------------------------------------------------------- conditions for files
+
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Filter {
+    ext: Vec<String>,
+    dirs: bool,
+    min: Option<u64>,
+    max: Option<u64>,
+    since: Option<u64>,
+}
+const KINDS: &[(&str, &str)] = &[
+    ("bild bilder foto fotos picture pictures image images", "jpg jpeg png gif bmp webp heic avif tif tiff svg raw cr2 nef dng"),
+    ("video videos film filme movie movies", "mp4 mkv avi mov wmv webm m4v mpg mpeg ts"),
+    ("musik audio music song songs", "mp3 flac wav ogg opus m4a aac wma"),
+    ("dokument dokumente document documents doc", "pdf doc docx odt rtf txt md xls xlsx ods csv ppt pptx odp epub"),
+    ("archiv archive archives zip", "zip 7z rar tar gz xz iso"),
+    ("programm programme program programs app", "exe msi lnk bat cmd ps1 appx msix"),
+];
+impl Filter {
+    fn fits(&self, f: &File) -> bool {
+        if self.dirs != f.dir && (self.dirs || !self.ext.is_empty() || self.min.is_some() || self.max.is_some()) {
+            return false;
+        }
+        (self.ext.is_empty() || f.key.rsplit_once('.').is_some_and(|(_, e)| self.ext.iter().any(|x| x == e))) && self.min.is_none_or(|m| f.size >= m) && self.max.is_none_or(|m| f.size <= m) && self.since.is_none_or(|s| f.changed >= s)
+    }
+}
+/// Takes "ext:pdf", "art:bild", "größe:>10mb", "geändert:woche" out of the text.
+/// `now` and `midnight` are unix seconds. None = no condition in it.
+pub fn filter(s: &str, now: u64, midnight: u64) -> Option<(String, Filter)> {
+    let (mut f, mut rest, mut any) = (Filter::default(), Vec::new(), false);
+    for w in s.split_whitespace() {
+        let ok = w.split_once(':').and_then(|(k, v)| {
+            let v = util::fold(v);
+            match util::fold(k).as_str() {
+                "ext" | "typ" | "type" => {
+                    let e: Vec<String> = v.split([',', ';']).map(|x| x.trim_start_matches(['.', '*']).to_string()).filter(|x| !x.is_empty()).collect();
+                    (!e.is_empty()).then(|| f.ext.extend(e))
+                }
+                "art" | "kind" => {
+                    if ["ordner", "folder", "folders"].contains(&v.as_str()) {
+                        f.dirs = true;
+                        return Some(());
+                    }
+                    let k = KINDS.iter().find(|k| k.0.split(' ').any(|x| x == v))?;
+                    f.ext.extend(k.1.split(' ').map(String::from));
+                    Some(())
+                }
+                "grosse" | "groesse" | "size" => {
+                    let (n, at_most) = if let Some(n) = v.strip_prefix('<') { (n, true) } else { (v.trim_start_matches('>'), false) };
+                    let i = n.find(|c: char| !c.is_ascii_digit() && c != '.' && c != ',').unwrap_or(n.len());
+                    let k = match &n[i..] {
+                        "" | "mb" | "m" => 1u64 << 20,
+                        "kb" | "k" => 1 << 10,
+                        "gb" | "g" => 1 << 30,
+                        _ => return None,
+                    };
+                    let b = (n[..i].replace(',', ".").parse::<f64>().ok()? * k as f64) as u64;
+                    if at_most { f.max = Some(b) } else { f.min = Some(b) }
+                    Some(())
+                }
+                "geandert" | "geaendert" | "modified" | "datum" | "date" => {
+                    f.since = Some(match v.as_str() {
+                        "heute" | "today" => midnight,
+                        "gestern" | "yesterday" => midnight.saturating_sub(86_400),
+                        "woche" | "week" => now.saturating_sub(7 * 86_400),
+                        "monat" | "month" => now.saturating_sub(31 * 86_400),
+                        "jahr" | "year" => now.saturating_sub(366 * 86_400),
+                        v => now.saturating_sub(v.trim_end_matches(['d', 't']).parse::<u32>().ok()? as u64 * 86_400),
+                    });
+                    Some(())
+                }
+                _ => None,
+            }
+        });
+        match ok {
+            Some(()) => any = true,
+            None => rest.push(w),
+        }
+    }
+    any.then(|| (rest.join(" "), f))
+}
+pub fn midnight(now: u64) -> u64 {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    now.saturating_sub(t.wHour as u64 * 3600 + t.wMinute as u64 * 60 + t.wSecond as u64)
+}
+
 // ---------------------------------------------------------------- commands
 
 /// Text that is a command itself: an address, a path, "cmd", "ipconfig /all".
@@ -231,7 +350,7 @@ fn on_path(name: &str) -> Option<String> {
     None
 }
 
-pub fn web(e: Engine, q: &str) -> String {
+fn encode(q: &str) -> String {
     let mut enc = String::new();
     for b in q.trim().bytes() {
         match b {
@@ -239,6 +358,10 @@ pub fn web(e: Engine, q: &str) -> String {
             _ => enc.push_str(&format!("%{b:02X}")),
         }
     }
+    enc
+}
+pub fn web(e: Engine, q: &str) -> String {
+    let enc = encode(q);
     let base = match e {
         Engine::DuckDuckGo => "https://duckduckgo.com/?q=",
         Engine::Google => "https://www.google.com/search?q=",
@@ -369,6 +492,9 @@ pub struct File {
     pub path: PathBuf,
     pub key: String,
     pub dir: bool,
+    pub size: u64,
+    /// last change, unix seconds
+    pub changed: u64,
 }
 
 #[derive(Default)]
@@ -452,7 +578,7 @@ impl Finder {
                                 next.push((e.path(), depth + 1));
                             }
                         }
-                        batch.push(File { path: e.path(), key: util::fold(&n), dir: m.is_dir() });
+                        batch.push(File { path: e.path(), key: util::fold(&n), dir: m.is_dir(), size: m.file_size(), changed: (m.last_write_time() / 10_000_000).saturating_sub(11_644_473_600) });
                         left -= 1;
                         if left == 0 {
                             break;
@@ -484,11 +610,12 @@ impl Finder {
             *self.files.lock().unwrap() = Files::default();
         }
     }
-    /// The best hits: (path, is a folder).
-    pub fn best(&self, query: &str, max: usize) -> Vec<(PathBuf, bool)> {
+    /// The best hits: (path, is a folder). With conditions and no words, the newest come first.
+    pub fn best(&self, query: &str, f: Option<&Filter>, max: usize) -> Vec<(PathBuf, bool)> {
         let g = self.files.lock().unwrap();
-        let mut v: Vec<(i32, usize, &File)> = g.list.iter().enumerate().filter_map(|(i, f)| Some((file_score(query, &f.key)?, i, f))).collect();
-        v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let bare = query.trim().is_empty();
+        let mut v: Vec<(i32, usize, &File)> = g.list.iter().enumerate().filter(|(_, x)| f.is_none_or(|f| f.fits(x))).filter_map(|(i, x)| Some((if bare && f.is_some() { 0 } else { file_score(query, &x.key)? }, i, x))).collect();
+        v.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| if bare { b.2.changed.cmp(&a.2.changed) } else { a.1.cmp(&b.1) }));
         v.into_iter().take(max).map(|(_, _, f)| (f.path.clone(), f.dir)).collect()
     }
 }
@@ -556,6 +683,27 @@ mod tests {
         assert_eq!(web(Engine::DuckDuckGo, "a b&ü"), "https://duckduckgo.com/?q=a%20b%26%C3%BC");
     }
     #[test]
+    fn conditions() {
+        let f = |s| filter(s, 1_000_000_000, 999_990_000);
+        assert_eq!(f("rechnung 12:30 c:"), None);
+        assert_eq!(f("ext: größe:x art:quatsch geändert:nie"), None);
+        let (q, x) = f("urlaub Art:Bild größe:<2,5mb geändert:woche").unwrap();
+        assert_eq!((q.as_str(), x.max, x.since), ("urlaub", Some(2_621_440), Some(1_000_000_000 - 7 * 86_400)));
+        assert!(x.ext.iter().any(|e| e == "jpg"));
+        assert_eq!(f("modified:3d").unwrap().1.since, Some(1_000_000_000 - 3 * 86_400));
+        assert_eq!(f("geändert:heute").unwrap().1.since, Some(999_990_000));
+    }
+    #[test]
+    fn web_shortcuts() {
+        assert_eq!(bang("!yt a b"), Some(("YouTube", "https://www.youtube.com/results?search_query=a%20b".into())));
+        assert_eq!(bang("!gh"), Some(("GitHub", "https://github.com/".into())));
+        assert!(bang("!w x").unwrap().1.contains(".wikipedia.org/") && !bang("!w x").unwrap().1.contains('%'));
+        assert_eq!((bang("!nix da"), bang("yt a"), bang("!")), (None, None, None));
+        for b in BANGS {
+            assert!(bang(&format!("!{}", b.0)).unwrap().1.starts_with("https://") && b.0.chars().all(|c| c.is_ascii_lowercase()));
+        }
+    }
+    #[test]
     fn finds_files() {
         let d = std::env::temp_dir().join(format!("gimbo-start-files-{}", std::process::id()));
         std::fs::create_dir_all(d.join("a/b")).unwrap();
@@ -571,10 +719,15 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let b = f.best("rechnung", 10);
+        let b = f.best("rechnung", None, 10);
         assert_eq!(b.len(), 2, "{b:?}");
+        let only = |s: &str| {
+            let (q, x) = filter(s, util::unix_now(), midnight(util::unix_now())).unwrap();
+            f.best(&q, Some(&x), 10).len()
+        };
+        assert_eq!((only("rechnung ext:pdf"), only("ext:txt"), only("art:ordner"), only("rechnung size:>1mb"), only("ext:txt modified:heute")), (1, 2, 2, 0, 2));
         f.stop();
-        assert!(f.best("rechnung", 10).is_empty());
+        assert!(f.best("rechnung", None, 10).is_empty());
         std::fs::remove_dir_all(d).unwrap();
     }
     #[test]

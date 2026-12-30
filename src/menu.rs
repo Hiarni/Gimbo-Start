@@ -24,6 +24,10 @@ pub enum Hit {
     Sum(String),
     Command(String, String),
     Web,
+    /// a web shortcut: its address
+    Site(String),
+    /// puts this text into the search field
+    Fill(String),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -152,6 +156,9 @@ impl App {
         }
         if let Some(n) = self.usage.names.get(target) {
             return n.clone();
+        }
+        if let Some(u) = web_address(target) {
+            return u.trim_end_matches('/').trim_start_matches("www.").to_string();
         }
         let p = std::path::Path::new(target);
         // only shortcuts and programs lose their ending
@@ -455,6 +462,28 @@ impl App {
         let q = util::fold(text.trim());
         let row = self.row_h();
         let now = util::unix_now();
+        if text.trim_start().starts_with('!') {
+            if let Some((n, u)) = search::bang(&text) {
+                self.push_row(0, What::Hit(Hit::Site(u)), format!("{} {n}", if text.trim().contains(' ') { tr("Suchen bei", "Search on") } else { tr("Öffnen:", "Open:") }), String::new(), row);
+                return;
+            }
+            let k = text.trim().trim_start_matches('!').to_lowercase();
+            let v: Vec<_> = search::BANGS.iter().filter(|b| b.0.starts_with(&k)).collect();
+            if !v.is_empty() {
+                self.push_head(0, tr("Kürzel für Webseiten", "Shortcuts to web sites"), What::Nothing);
+                for (k, n, _) in v {
+                    self.push_row(0, What::Hit(Hit::Fill(format!("!{k} "))), format!("!{k}  {n}"), String::new(), row);
+                }
+                return;
+            }
+        }
+        if let Some((words, f)) = search::filter(&text, now, search::midnight(now)).filter(|_| self.cfg.find_files) {
+            self.push_files(&util::fold(&words), Some(&f), 60);
+            if self.menu.cells.iter().all(|c| c.kind == Kind::Head) && self.finder.files.lock().unwrap().complete {
+                self.push_row(0, What::Nothing, tr("Nichts gefunden", "Nothing found").into(), String::new(), 60.0).kind = Kind::Hint;
+            }
+            return;
+        }
         let mut apps: Vec<(i32, String, String)> = self
             .apps
             .iter()
@@ -515,16 +544,7 @@ impl App {
             }
         }
         if self.cfg.find_files && q.chars().count() >= 2 {
-            let v = self.finder.best(&q, 12);
-            let complete = self.finder.files.lock().unwrap().complete;
-            if !v.is_empty() || !complete {
-                self.push_head(0, if complete { tr("Dateien", "Files") } else { tr("Dateien · suche noch …", "Files · still searching …") }, What::Nothing);
-            }
-            for (p, dir) in v {
-                let n = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let sub = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-                self.push_row(0, What::Hit(Hit::File(p.to_string_lossy().into_owned(), dir)), n, sub, row.max(42.0));
-            }
+            self.push_files(&q, None, 12);
         }
         if let (Some((file, args)), true) = (cmd, sure) {
             self.push_row(0, What::Hit(Hit::Command(file, args)), text.trim().to_string(), tr("Ausführen", "Run").into(), row.max(42.0));
@@ -535,6 +555,20 @@ impl App {
         }
         if self.menu.cells.is_empty() {
             self.push_row(0, What::Nothing, tr("Nichts gefunden", "Nothing found").into(), String::new(), 60.0).kind = Kind::Hint;
+        }
+    }
+
+    fn push_files(&mut self, q: &str, f: Option<&search::Filter>, max: usize) {
+        let v = self.finder.best(q, f, max);
+        let complete = self.finder.files.lock().unwrap().complete;
+        let row = self.row_h().max(42.0);
+        if !v.is_empty() || !complete {
+            self.push_head(0, if complete { tr("Dateien", "Files") } else { tr("Dateien · suche noch …", "Files · still searching …") }, What::Nothing);
+        }
+        for (p, dir) in v {
+            let n = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let sub = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+            self.push_row(0, What::Hit(Hit::File(p.to_string_lossy().into_owned(), dir)), n, sub, row);
         }
     }
 
@@ -708,6 +742,11 @@ impl App {
                     Hit::Command(f, a) if a.is_empty() && admin => Go::Admin(f),
                     Hit::Command(f, a) => Go::Run(f, a),
                     Hit::Web => Go::Run(search::web(self.cfg.engine, &self.menu.q.text()), String::new()),
+                    Hit::Site(u) => Go::Run(u, String::new()),
+                    Hit::Fill(s) => {
+                        self.menu.q = ui::Field::with(&s);
+                        return self.typed();
+                    }
                     Hit::App(_) => return,
                 };
                 self.fx.push(Fx::Hide);
@@ -717,6 +756,15 @@ impl App {
         }
     }
 
+    /// Alt and a digit: the pin at that place, 0 is the tenth.
+    pub fn launch_nth(&mut self, digit: u32) {
+        let n = if digit == 0 { 9 } else { digit as usize - 1 };
+        if self.menu.rename.is_none() {
+            if let Some(t) = self.cfg.pins.iter().flat_map(|g| &g.items).nth(n).map(|p| p.target.clone()) {
+                self.launch(&t, false);
+            }
+        }
+    }
     fn act_spot(&mut self, s: Spot, admin: bool) {
         match s {
             Spot::Cell(i) => self.act_cell(i, admin),
@@ -773,8 +821,16 @@ impl App {
                             v.push(Item::new('\u{E8A9}', tr("In die Symbolleiste", "Add to side bar"), Act::SideAdd(p)));
                         }
                     }
+                    What::Hit(Hit::Command(u, a)) if a.is_empty() && web_address(&u).is_some() => {
+                        v.push(Item::new('\u{E774}', tr("Öffnen", "Open"), Act::Go(Go::Run(u.clone(), String::new()))));
+                        v.push(self.pin_item(&u));
+                    }
                     What::Side(n) => self.side_items(&mut v, n),
                     What::Group(g) => {
+                        let n = self.cfg.pins.get(g).map_or(0, |g| g.items.len());
+                        if (2..=MANY).contains(&n) {
+                            v.push(Item::new('\u{E768}', &format!("{} ({n})", tr("Alle starten", "Start all")), Act::LaunchAll(g)));
+                        }
                         v.push(Item::new('\u{E8AC}', tr("Umbenennen", "Rename"), Act::RenameGroup(g)));
                         if g > 0 {
                             v.push(Item::new('\u{E70E}', tr("Nach oben", "Move up"), Act::GroupUp(g)));
@@ -791,6 +847,9 @@ impl App {
             for (l, g, n) in crate::settings::layouts() {
                 v.push(Item::new(g, n, Act::set(move |c| c.layout = l)).check(self.cfg.layout == l));
             }
+            if !self.undo.is_empty() {
+                v.push(Item::new('\u{E7A7}', tr("Letzte Änderung zurück", "Undo the last change"), Act::Undo).line());
+            }
         }
         v.push(Item::new('\u{E713}', tr("Gimbo Start einstellen", "Gimbo Start settings"), Act::Settings(0)).line());
         self.open_popup(v, at, &title);
@@ -801,6 +860,15 @@ impl App {
     }
 
     fn app_items(&mut self, v: &mut Vec<Item>, t: &str, pin: Option<(usize, usize)>) {
+        if web_address(t).is_some() {
+            v.push(Item::new('\u{E774}', tr("Öffnen", "Open"), Act::Launch(t.into(), false)));
+            v.push(Item::new('\u{E8C8}', tr("Adresse kopieren", "Copy address"), Act::Go(Go::Copy(t.into()))));
+            v.push(self.pin_item(t).line());
+            if let Some(p) = pin {
+                v.push(Item::new('\u{E8AC}', tr("Umbenennen", "Rename"), Act::Rename(p.0, p.1)));
+            }
+            return;
+        }
         let is_dir = !crate::apps::is_packaged(t) && known::find(t).is_none() && util::is_dir(std::path::Path::new(&util::expand(t)));
         let id = self.find_app(t).map(|a| a.aumid.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| {
             // a pin beside the Start menu: the program of the same name
@@ -923,6 +991,7 @@ impl App {
                     self.do_act(Act::Rename(p.0, p.1));
                 }
             }
+            VK_Z if m.ctrl && !m.alt && !m.shift && !self.searching() => self.do_act(Act::Undo),
             _ => {
                 if self.menu.q.key(vk, &m) == Some(true) {
                     return self.typed();
@@ -1272,6 +1341,9 @@ impl App {
     }
 
     pub fn draw_icon(&mut self, target: &str, r: Rect, size: f32, t: &Theme) {
+        if web_address(target).is_some() {
+            return self.gfx.glyph('\u{E774}', r, (size * 0.8).round().max(15.0), t.text);
+        }
         let px = (size * self.gfx.scale).round().max(1.0) as u32;
         let b = rc(r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0, size, size);
         if let Some(k) = known::find(target) {
@@ -1364,7 +1436,7 @@ impl App {
                             Hit::Task(_) => '\u{E9E9}',
                             Hit::Sum(_) => '\u{E8EF}',
                             Hit::Command(..) => '\u{E756}',
-                            Hit::Web => '\u{E774}',
+                            Hit::Web | Hit::Site(_) | Hit::Fill(_) => '\u{E774}',
                             _ => ' ',
                         };
                         if let Hit::File(p, _) = h {
@@ -1558,6 +1630,13 @@ fn has_arrow(c: &Cell) -> bool {
     c.kind == Kind::Row && matches!(c.what, What::App(..) | What::Hit(Hit::App(_) | Hit::File(..)))
 }
 
+/// More than this many programs at once are a mistake, not a wish.
+const MANY: usize = 15;
+/// The part after "https://" of a web address.
+pub fn web_address(t: &str) -> Option<&str> {
+    let i = if t.get(..8).is_some_and(|x| x.eq_ignore_ascii_case("https://")) { 8 } else if t.get(..7).is_some_and(|x| x.eq_ignore_ascii_case("http://")) { 7 } else { return None };
+    Some(&t[i..]).filter(|r| !r.is_empty())
+}
 /// The file whose icon stands for a place or tool of Windows.
 pub fn known_icon(k: &known::Known) -> String {
     match &k.open {
