@@ -32,6 +32,10 @@ Five layouts · your own Start button · fast search · pins and groups · about
 <td><img src="docs/screenshots/en/kacheln.png" alt="List and tiles layout"></td>
 <td><img src="docs/screenshots/en/suchleiste.png" alt="Search bar layout"></td>
 </tr>
+<tr>
+<td><img src="docs/screenshots/en/zentrale.png" alt="Hub layout"></td>
+<td><img src="docs/screenshots/en/anzeigen.png" alt="Slim with widgets above the programs"></td>
+</tr>
 </table>
 
 ## Quick start
@@ -44,24 +48,39 @@ Five layouts · your own Start button · fast search · pins and groups · about
 
 ## Your own symbol on the taskbar
 
-![Six symbols in their three states](docs/screenshots/en/symbole.png)
+![18 symbols in their three states](docs/screenshots/en/symbole.png)
 
 Every symbol has three states: at rest, mouse over, menu open. The change is animated if Windows allows animations.
 Your own pictures work too, as a single picture or with three states on top of each other. Size and colour are up to you.
+
+## More if you like
+
+![Ready designs](docs/screenshots/en/designs.png)
+
+Out of the box the menu is plain. Each addition has its own switch in the settings:
+
+- **Widgets in the menu:** clock, load of CPU, RAM and graphics card, drives, calendar, note and countdown.
+- **Windows wallpaper** behind the menu, as frosted glass, darkened, in greyscale or tinted. Eleven ready designs with one click, and your previous look can be brought back.
+- **Pages and folders:** spread your pins over tabs, by time of day if you like. Drag one program onto another to make a folder.
+
+![Pages and folders](docs/screenshots/en/seiten.png)
 
 ## Features
 
 | Area | What it does |
 |---|---|
-| **Layouts** | Slim, two columns, grid, list and tiles, search bar; all share the same pins |
-| **Pins** | By right-click or drag, files, folders and web sites too; groups with their own names, all started at once if you like; Ctrl+Z takes changes back |
-| **Search** | Programs, files, Windows settings and control panel, forgives typos; also calculates and runs commands |
-| **Search precisely** | `!yt cats` searches YouTube directly, `!` alone shows all shortcuts; for files `ext:pdf`, `kind:image`, `size:>10mb`, `modified:week` |
+| **Layouts** | Slim, two columns, grid, list and tiles, search bar, hub; all share the same pins |
+| **Pins** | By right-click or drag, files, folders and web sites too; a custom icon for each pin; Ctrl+Z takes changes back |
+| **In the Explorer** | Right-click → “Pin to Gimbo Start” for programs, files, folders and drives; switch it on in the settings, in Windows 11 it is below “Show more options” |
+| **Groups and folders** | With their own names, can be folded up, everything inside started at once if you like |
+| **Search** | Programs, files, Windows settings and control panel, forgives typos; also calculates and runs commands; file preview beside it if switched on |
+| **Search precisely** | `!yt cats` searches YouTube directly, `!` alone shows all shortcuts, add your own in the settings; for files `ext:pdf`, `kind:image`, `size:>10mb`, `modified:week` |
 | **Side bar** | Folders, tools and programs at the edge; folders open as a menu if you like |
 | **Appearance** | Light, warm, dark or like Windows, your own colours, frosted glass, clear or solid, background picture, size 80 to 200% |
 | **Keys** | Windows key and Ctrl+Esc, both can be switched off; shortcuts such as Win+E stay; Alt+1 to Alt+0 in the menu start the first ten pins |
 | **Windows taskbar** | Alignment, search, grouping, seconds in the clock and more in one place |
 | **Power** | Shut down, restart, sleep, lock, sign out |
+| **Settings** | With a search box and a preview that shows every change at once |
 | **Backup** | Save all settings to one file and bring them back |
 | **Updates** | Automatic, notify only or off; signed packages only |
 

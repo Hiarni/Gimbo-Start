@@ -32,6 +32,10 @@ Fünf Layouts · eigener Startknopf · schnelle Suche · Anheften und Gruppen ·
 <td><img src="docs/screenshots/de/kacheln.png" alt="Layout Liste und Kacheln"></td>
 <td><img src="docs/screenshots/de/suchleiste.png" alt="Layout Suchleiste"></td>
 </tr>
+<tr>
+<td><img src="docs/screenshots/de/zentrale.png" alt="Layout Zentrale"></td>
+<td><img src="docs/screenshots/de/anzeigen.png" alt="Schlank mit Anzeigen über den Programmen"></td>
+</tr>
 </table>
 
 ## Schnellstart
@@ -44,24 +48,39 @@ Fünf Layouts · eigener Startknopf · schnelle Suche · Anheften und Gruppen ·
 
 ## Eigenes Symbol auf der Taskleiste
 
-![Sechs Symbole in ihren drei Zuständen](docs/screenshots/de/symbole.png)
+![18 Symbole in ihren drei Zuständen](docs/screenshots/de/symbole.png)
 
 Jedes Symbol zeigt drei Zustände: Ruhe, Maus darüber, Menü offen. Der Wechsel ist animiert, wenn Windows Animationen erlaubt.
 Eigene Bilder gehen auch, als einzelnes Bild oder mit drei Zuständen übereinander. Größe und Farbe sind wählbar.
+
+## Nach Wunsch mehr
+
+![Fertige Designs](docs/screenshots/de/designs.png)
+
+Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen einzeln ein:
+
+- **Anzeigen im Menü:** Uhr, Auslastung von CPU, RAM und Grafikkarte, Laufwerke, Kalender, Notiz und Countdown.
+- **Hintergrundbild von Windows** hinter dem Menü, als Milchglas, abgedunkelt, in Graustufen oder eingefärbt. Elf fertige Designs mit einem Klick, das bisherige Aussehen lässt sich zurückholen.
+- **Seiten und Ordner:** Anheftungen auf Reiter verteilen, auf Wunsch je nach Tageszeit. Ein Programm auf ein anderes ziehen ergibt einen Ordner.
+
+![Seiten und Ordner](docs/screenshots/de/seiten.png)
 
 ## Funktionen
 
 | Bereich | Was es tut |
 |---|---|
-| **Layouts** | Schlank, Zwei Spalten, Raster, Liste und Kacheln, Suchleiste; alle nutzen dieselben Anheftungen |
-| **Anheften** | Per Rechtsklick oder Ziehen, auch Dateien, Ordner und Webseiten; Gruppen mit eigenem Namen, auf Wunsch alle auf einmal starten; Strg+Z nimmt Änderungen zurück |
-| **Suche** | Programme, Dateien, Windows-Einstellungen und Systemsteuerung, verzeiht Tippfehler; rechnet auch und startet Befehle |
-| **Gezielt suchen** | `!yt katzen` sucht direkt auf YouTube, `!` allein zeigt alle Kürzel; bei Dateien `ext:pdf`, `art:bild`, `größe:>10mb`, `geändert:woche` |
+| **Layouts** | Schlank, Zwei Spalten, Raster, Liste und Kacheln, Suchleiste, Zentrale; alle nutzen dieselben Anheftungen |
+| **Anheften** | Per Rechtsklick oder Ziehen, auch Dateien, Ordner und Webseiten; eigenes Symbol je Anheftung; Strg+Z nimmt Änderungen zurück |
+| **Im Explorer** | Rechtsklick → „An Gimbo Start anheften“ für Programme, Dateien, Ordner und Laufwerke; in den Einstellungen einzuschalten, in Windows 11 unter „Weitere Optionen anzeigen“ |
+| **Gruppen und Ordner** | Mit eigenem Namen, zuklappbar, auf Wunsch alles darin auf einmal starten |
+| **Suche** | Programme, Dateien, Windows-Einstellungen und Systemsteuerung, verzeiht Tippfehler; rechnet auch und startet Befehle; Dateivorschau daneben, wenn eingeschaltet |
+| **Gezielt suchen** | `!yt katzen` sucht direkt auf YouTube, `!` allein zeigt alle Kürzel, eigene kommen in den Einstellungen dazu; bei Dateien `ext:pdf`, `art:bild`, `größe:>10mb`, `geändert:woche` |
 | **Symbolleiste** | Ordner, Werkzeuge und Programme am Rand; Ordner klappen auf Wunsch als Menü auf |
 | **Aussehen** | Hell, Warm, Dunkel oder wie Windows, eigene Farben, Milchglas, durchsichtig oder deckend, Hintergrundbild, Größe 80 bis 200 % |
 | **Tasten** | Windows-Taste und Strg+Esc, beide abschaltbar; Kürzel wie Win+E bleiben; Alt+1 bis Alt+0 starten im Menü die ersten zehn Anheftungen |
 | **Windows-Taskleiste** | Ausrichtung, Suche, Gruppieren, Sekunden in der Uhr und mehr an einem Ort |
 | **Ein/Aus** | Herunterfahren, neu starten, Energie sparen, sperren, abmelden |
+| **Einstellungen** | Mit Suchfeld und Vorschau, die jede Änderung sofort zeigt |
 | **Sicherung** | Alle Einstellungen in einer Datei sichern und zurückholen |
 | **Updates** | Automatisch, nur Hinweis oder aus; nur signierte Pakete |
 

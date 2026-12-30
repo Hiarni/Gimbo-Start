@@ -14,10 +14,13 @@
 
 ## 0.1.0
 
-- **Erste Version:** eigenes Startmenü mit fünf Layouts, „Schlank“ ist die Vorgabe
-- **Startknopf** mit eigenem Symbol in drei Zuständen, sechs zur Wahl oder ein eigenes Bild
-- **Suche** über Programme, Dateien und Windows-Einstellungen, mit Rechner, Kürzeln für Webseiten (`!yt katzen`) und Bedingungen für Dateien (`ext:pdf`, `geändert:woche`)
+- **Erste Version:** eigenes Startmenü mit sechs Layouts, „Schlank“ ist die Vorgabe
+- **Startknopf** mit eigenem Symbol in drei Zuständen, 18 zur Wahl oder ein eigenes Bild
+- **Suche** über Programme, Dateien und Windows-Einstellungen, mit Rechner, Kürzeln für Webseiten (`!yt katzen`) und Bedingungen für Dateien (`ext:pdf`, `geändert:woche`), auf Wunsch mit Dateivorschau
 - **Anheften** mit Gruppen, Ziehen und Umbenennen; die Anheftungen von Windows kommen beim ersten Start mit, auch Webseiten; ganze Gruppen auf einmal starten, Alt+Ziffer, Strg+Z
+- **Seiten und Ordner** für die Anheftungen, auf Wunsch je nach Tageszeit; Gruppen lassen sich zuklappen
+- **Im Explorer** per Rechtsklick „An Gimbo Start anheften“, in den Einstellungen einzuschalten
+- **Anzeigen** im Menü: Uhr, Auslastung, Laufwerke, Kalender, Notiz und Countdown, einzeln einzuschalten
 - **Symbolleiste** mit Ordnern, Werkzeugen und Programmen
-- **Aussehen** hell, warm, dunkel oder in eigenen Farben, mit Milchglas und Vorschau
+- **Aussehen** hell, warm, dunkel oder in eigenen Farben, mit Milchglas, dem Hintergrundbild von Windows und elf fertigen Designs
 - Signierte Updates, Deutsch und Englisch
