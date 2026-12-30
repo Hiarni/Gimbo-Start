@@ -99,7 +99,10 @@ pub struct Set {
     preview: Option<Arc<Img>>,
     back: Option<Arc<Img>>,
     folds: HashSet<String>,
-    sure: bool,
+    /// asked to reset, waiting for a yes since then
+    sure: Option<std::time::Instant>,
+    /// how many things could be clicked when the focus was set, and where it was
+    ring: (usize, Rect),
     note: String,
     mouse: (f32, f32),
     find: String,
@@ -428,11 +431,12 @@ impl App {
                     }
                     v.push(r);
                 }
+                let full = c.side.len() >= crate::cfg::MAX_SIDE;
                 let free: Vec<Item> = known::ALL.iter().filter(|k| !c.side.iter().any(|s| s.target.strip_prefix("known:") == Some(k.key))).map(|k| Item::new(k.glyph, k.name(), Act::SideAdd(format!("known:{}", k.key)))).collect();
                 vec![
                     (
                         tr("Hinzufügen", "Add").into(),
-                        vec![row('\u{E710}', tr("Neuer Eintrag", "New entry"), tr("Programme gehen auch per Rechtsklick im Menü", "Programs also by right-clicking them in the menu"), Ctl::Buttons(vec![button(tr("Programm …", "Program …"), Do::AddFile), button(tr("Ordner …", "Folder …"), Do::AddFolder), (tr("Trennlinie", "Line").into(), Act::SideAdd("-".into()), false)])), row(' ', tr("Ort oder Werkzeug von Windows", "Place or tool of Windows"), "", Ctl::Choice(tr("Auswählen", "Choose").into(), free)).of(true)],
+                        if full { vec![row('\u{E710}', tr("Die Symbolleiste ist voll", "The side bar is full"), tr("Erst einen Eintrag entfernen", "Remove an entry first"), Ctl::None)] } else { vec![row('\u{E710}', tr("Neuer Eintrag", "New entry"), tr("Programme gehen auch per Rechtsklick im Menü", "Programs also by right-clicking them in the menu"), Ctl::Buttons(vec![button(tr("Programm …", "Program …"), Do::AddFile), button(tr("Ordner …", "Folder …"), Do::AddFolder), (tr("Trennlinie", "Line").into(), Act::SideAdd("-".into()), false)])), row(' ', tr("Ort oder Werkzeug von Windows", "Place or tool of Windows"), "", Ctl::Choice(tr("Auswählen", "Choose").into(), free)).of(true)] },
                     ),
                     (tr("Einträge", "Entries").into(), v),
                 ]
@@ -525,7 +529,7 @@ impl App {
                         tr("Daten", "Data").into(),
                         vec![
                             row('\u{E74E}', tr("Einstellungen sichern", "Back up settings"), tr("Eine Datei mit allen Einstellungen und Anheftungen", "One file with all settings and pins"), Ctl::Buttons(vec![button(tr("Sichern …", "Back up …"), Do::Export), button(tr("Wiederherstellen …", "Restore …"), Do::Import)])),
-                            row('\u{E72C}', tr("Auf Anfang", "Start over"), tr("Alle Einstellungen zurücksetzen. Anheftungen, Seiten, Symbolleiste und eigene Texte bleiben.", "Resets all settings. Pins, pages, side bar and your own texts stay."), Ctl::Buttons(vec![(if self.set.sure { tr("Wirklich zurücksetzen", "Really reset") } else { tr("Zurücksetzen", "Reset") }.into(), act(Do::Reset), self.set.sure)])),
+                            row('\u{E72C}', tr("Auf Anfang", "Start over"), tr("Alle Einstellungen zurücksetzen. Anheftungen, Seiten, Symbolleiste und eigene Texte bleiben.", "Resets all settings. Pins, pages, side bar and your own texts stay."), Ctl::Buttons(vec![(if self.set.sure.is_some() { tr("Wirklich zurücksetzen", "Really reset") } else { tr("Zurücksetzen", "Reset") }.into(), act(Do::Reset), self.set.sure.is_some())])),
                             row('\u{E838}', tr("Ordner mit den Einstellungen", "Folder with the settings"), &home, Ctl::Buttons(vec![button(tr("Öffnen", "Open"), Do::OpenHome)])),
                         ],
                     ),
@@ -540,7 +544,7 @@ impl App {
         let c = &self.cfg;
         let (status, checked) = {
             let s = self.update.lock().unwrap();
-            (s.status.clone(), s.checked.max(self.usage.update_checked))
+            (s.status.clone(), s.checked.max(self.usage.update_answered))
         };
         let mut sub = match &status {
             Status::Idle if checked > 0 => format!("{} {}", tr("Zuletzt geprüft:", "Last checked:"), when(checked)),
@@ -657,8 +661,10 @@ impl App {
         let logo = symbol::logo((24.0 * self.set.scale).round() as u32);
         self.gfx.image(&logo, rc(19.0, 15.0, 24.0, 24.0), 1.0);
         self.gfx.text("Gimbo Start", rc(52.0, 12.0, 140.0, 30.0), f(15.0).semi(), t.text, Al::L);
+        // in a low window they move together: the button below stays free
+        let step = ((h - 48.0 - 8.0 - 96.0 - 9.0) / pages().len() as f32).clamp(20.0, 38.0);
         for (i, (g, n)) in pages().iter().enumerate() {
-            let r = rc(10.0, 96.0 + i as f32 * 38.0 + if i >= 6 { 9.0 } else { 0.0 }, NAV - 20.0, 34.0);
+            let r = rc(10.0, 96.0 + i as f32 * step + if i >= 6 { 9.0 } else { 0.0 }, NAV - 20.0, step - 4.0);
             if i == 6 {
                 self.gfx.hair(20.0, r.y - 7.0, NAV - 40.0, t.line);
             }
@@ -668,7 +674,7 @@ impl App {
                 self.gfx.round(r, 6.0, if on { t.press } else { t.hover });
             }
             if on {
-                self.gfx.round(rc(r.x, r.y + 9.0, 3.0, 16.0), 1.5, t.link);
+                self.gfx.round(rc(r.x, r.y + (r.h - 16.0) / 2.0, 3.0, 16.0), 1.5, t.link);
             }
             self.gfx.glyph(*g, rc(r.x + 8.0, r.y, 26.0, r.h), 15.0, if on { t.text } else { t.text2 });
             let k = if on { f(13.0).semi() } else { f(13.0) };
@@ -693,13 +699,16 @@ impl App {
         if rows.is_empty() {
             self.gfx.text(tr("Dazu gibt es keine Einstellung", "There is no setting for that"), rc(x + 2.0, y, cw, 24.0), f(13.0), t.text2, Al::L);
         }
-        let locked = self.locked && !self.demo;
-        if locked || !self.set.note.is_empty() {
-            let n = if locked {
-                tr("Die Datei mit den Einstellungen war beim Start gesperrt. Änderungen gelten nur, bis Gimbo Start endet. Bitte Gimbo Start neu starten.", "The settings file was locked at the start. Changes last only until Gimbo Start ends. Please restart Gimbo Start.").to_string()
-            } else {
-                self.set.note.clone()
-            };
+        let mut say = Vec::new();
+        if !self.set.note.is_empty() {
+            say.push(self.set.note.clone());
+        }
+        if self.locked && !self.demo {
+            say.push(
+                tr("Die Datei mit den Einstellungen war beim Start gesperrt. Änderungen gelten nur, bis Gimbo Start endet. Bitte Gimbo Start neu starten.", "The settings file was locked at the start. Changes last only until Gimbo Start ends. Please restart Gimbo Start.").to_string(),
+            );
+        }
+        for n in say {
             let hh = self.gfx.measure(&n, f(12.5).wrap(), cw - 32.0).1 + 18.0;
             self.gfx.round(rc(x, y, cw, hh), 8.0, t.link.a(0.16));
             self.gfx.text(&n, rc(x + 16.0, y + 9.0, cw - 32.0, hh), f(12.5).wrap(), t.text, Al::L);
@@ -742,6 +751,18 @@ impl App {
             self.draw_preview(rc(w - right, 0.0, right, h), &t);
         }
         self.gfx.end();
+        // The focus is a place in the list of what can be clicked. When that list changed, it goes
+        // to what stands in the same spot, or nowhere: never to something else
+        if let Some(i) = self.set.focus {
+            let (n, r) = self.set.ring;
+            if n != self.set.hot.len() && n != 0 {
+                self.set.focus = self.set.hot.iter().position(|h| (h.0.x - r.x).abs() < 0.5 && (h.0.y - r.y).abs() < 0.5 && (h.0.w - r.w).abs() < 0.5);
+                if self.set.focus != Some(i) {
+                    self.repaint_set();
+                }
+            }
+        }
+        self.set.ring = self.set.focus.and_then(|i| self.set.hot.get(i)).map_or((0, Rect::default()), |h| (self.set.hot.len(), h.0));
         if self.set.at > max {
             self.set.at = max;
             self.repaint_set();
@@ -1193,8 +1214,8 @@ impl App {
         let light = util::light_taskbar();
         self.gfx.round(r, 8.0, if light { hex(0xEEF1F5) } else { hex(0x1C1D21) });
         let ink = if light { hex(0x1B1B1B) } else { hex(0xFFFFFF) };
-        let look = crate::taskbar::Look::from(&self.cfg);
-        let n = (44.0 * self.gfx.scale * match look.size { Size::Small => 0.42, Size::Medium => 0.52, Size::Large => 0.66 }) as u32;
+        let look = self.look();
+        let n = crate::taskbar::symbol_px((44.0 * self.gfx.scale) as i32, crate::taskbar::share(look.size), look.picture.as_deref());
         let names = [tr("Normal", "Normal"), tr("Maus darüber", "Pointed at"), tr("Geöffnet", "Open")];
         let step = r.w / 3.0;
         for (i, name) in names.into_iter().enumerate() {
@@ -1296,7 +1317,7 @@ impl App {
         let Some((r, h)) = self.set.hot.get(i).cloned() else { return };
         let sure = matches!(&h, Hot::Act(Act::Do(Do::Reset)));
         if !sure && !matches!(&h, Hot::Act(Act::Do(Do::Fold(_)))) {
-            self.set.sure = false;
+            self.set.sure = None;
             self.set.note.clear();
         }
         match h {
@@ -1397,7 +1418,7 @@ impl App {
                 if let Some(p) = self.cfg.pages.iter_mut().find(|p| p.id == id) {
                     p.name = s;
                 }
-                self.kept = app::keep_of(&self.cfg);
+                self.keep_quiet();
             }
             Txt::Key(i) | Txt::Url(i) => {
                 if let Some(b) = self.cfg.bangs.get_mut(i) {
@@ -1635,6 +1656,7 @@ pub fn redress() {
     app::with(|a| {
         if !a.set.h.is_invalid() {
             a.set.samples = Default::default();
+            a.set.back = None;
             ui::dress_frame(a.set.h, &a.theme, a.theme.base);
         }
     });
@@ -1653,7 +1675,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_GETMINMAXINFO => {
                 let k = ui::dpi_scale(MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY));
                 let i = &mut *(l.0 as *mut MINMAXINFO);
-                i.ptMinTrackSize = POINT { x: (720.0 * k) as i32, y: (500.0 * k) as i32 };
+                let (_, work) = ui::monitor_info(MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY));
+                i.ptMinTrackSize = POINT { x: ((720.0 * k) as i32).min(work.right - work.left), y: ((500.0 * k) as i32).min(work.bottom - work.top) };
             }
             WM_SIZE => {
                 app::with(|a| {
@@ -1721,6 +1744,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_KEYDOWN => {
                 let vk = VIRTUAL_KEY(w.0 as u16);
+                // held down, Enter does not press again and again
+                if matches!(vk, VK_RETURN | VK_SPACE) && l.0 >> 30 & 1 != 0 {
+                    return LRESULT(0);
+                }
                 app::with(|a| if a.popup.shown { a.popup_key(vk) } else { a.set_key(vk) });
             }
             WM_CHAR => {
@@ -1737,9 +1764,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     a.icons.reset();
                     a.gfx.trim();
                     if !a.menu.shown {
-                        if !a.cfg.wallpaper && !util::is_slow(&a.cfg.picture) {
-                            a.texture = None;
-                        }
                         a.menu.cells = Vec::new();
                     }
                 });
@@ -1829,6 +1853,8 @@ pub fn perform(d: Do) {
         Do::Page(p) => {
             app::with(|a| {
                 a.set.page = p;
+                // (its name speaks the language of before)
+                a.set.folds.retain(|f| !f.contains(" · "));
                 a.set.find.clear();
                 a.set.edit = None;
                 a.set.at = 0.0;
@@ -1900,12 +1926,14 @@ pub fn perform(d: Do) {
                 set(&|c| if let Some(x) = c.at_mut(a).filter(|x| x.target == target) { x.icon = p.clone() });
             }
         }
+        Do::Export if app::with(|a| a.locked && !a.demo) == Some(true) => note(tr("Nicht gesichert: Deine Einstellungen konnten beim Start nicht gelesen werden, es wären nur die Vorgaben.", "Not saved: your settings could not be read at the start, it would only be the defaults.").into()),
         Do::Export => {
             let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
             let n = format!("Gimbo-Start-{}-{:04}-{:02}-{:02}.json", tr("Einstellungen", "Settings"), t.wYear, t.wMonth, t.wDay);
             if let Some(p) = pick(h, tr("Einstellungen sichern", "Back up settings"), Pick::Save(n)) {
-                let r = serde_json::to_vec_pretty(&serde_json::json!({ "app": KEEP, "version": env!("CARGO_PKG_VERSION"), "config": c })).map_err(|e| e.to_string()).and_then(|b| util::write_safe(std::path::Path::new(&p), &b).map_err(|e| e.to_string()));
-                note(match r {
+                // as it is now: the menu could be used while the dialog was open
+                let c = app::with(|a| a.cfg.clone()).unwrap_or(c);
+                note(match write_backup(std::path::Path::new(&p), &c) {
                     Ok(()) => format!("{} {p}", tr("Gesichert:", "Saved:")),
                     Err(e) => format!("{} {e}", tr("Nicht gesichert:", "Not saved:")),
                 });
@@ -1913,25 +1941,38 @@ pub fn perform(d: Do) {
         }
         Do::Import => {
             if let Some(p) = pick(h, tr("Einstellungen wiederherstellen", "Restore settings"), Pick::Json) {
-                match std::fs::read(&p).ok().and_then(|b| read_backup(&b)) {
+                let b = match std::fs::read(&p) {
+                    Ok(b) => b,
+                    Err(e) => return note(format!("{} {e}", tr("Die Datei lässt sich nicht lesen:", "The file cannot be read:"))),
+                };
+                match read_backup(&b) {
                     Some(new) => {
-                        // the state before stays beside it
-                        if let Ok(b) = serde_json::to_vec_pretty(&c) {
-                            let _ = util::write_safe(&util::home_dir().join("config.vor-wiederherstellung.json"), &b);
+                        if !keep_before(&app::with(|a| a.cfg.clone()).unwrap_or(c)) {
+                            return;
                         }
                         set(&|c| *c = new.clone());
-                        note(tr("Wiederhergestellt", "Restored").into());
+                        note(format!("{} {}", tr("Wiederhergestellt.", "Restored."), tr(KEPT.0, KEPT.1)));
                     }
                     None => note(tr("Das ist keine Sicherung von Gimbo Start", "This is not a backup of Gimbo Start").into()),
                 }
             }
         }
         Do::Reset => {
-            let go = app::with(|a| std::mem::replace(&mut a.set.sure, true)) == Some(true);
-            if go {
+            // the second half of a double click is no answer
+            let least = std::time::Duration::from_millis(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u64);
+            let go = app::with(|a| {
+                let go = a.set.sure.is_some_and(|t| t.elapsed() > least);
+                a.set.sure.get_or_insert_with(std::time::Instant::now);
+                go
+            });
+            if go == Some(true) {
+                if !keep_before(&c) {
+                    app::with(|a| a.set.sure = None);
+                    return;
+                }
                 set(&|c| *c = Config { pins: std::mem::take(&mut c.pins), side: std::mem::take(&mut c.side), pages: std::mem::take(&mut c.pages), note: std::mem::take(&mut c.note), countdown: std::mem::take(&mut c.countdown), bangs: std::mem::take(&mut c.bangs), first_done: true, ..Default::default() });
-                app::with(|a| a.set.sure = false);
-                note(tr("Alle Einstellungen stehen wieder am Anfang", "All settings are back to the start").into());
+                app::with(|a| a.set.sure = None);
+                note(format!("{} {}", tr("Alle Einstellungen stehen wieder am Anfang.", "All settings are back to the start."), tr(KEPT.0, KEPT.1)));
             }
             app::with(|a| a.repaint_set());
         }
@@ -1987,12 +2028,38 @@ pub fn perform(d: Do) {
     }
 }
 
+fn write_backup(p: &std::path::Path, c: &Config) -> Result<(), String> {
+    let b = serde_json::to_vec_pretty(&serde_json::json!({ "app": KEEP, "version": env!("CARGO_PKG_VERSION"), "config": c })).map_err(|e| e.to_string())?;
+    util::write_safe(p, &b).map_err(|e| e.to_string())
+}
+const KEPT: (&str, &str) = ("Der Stand davor liegt als Sicherung bei den Einstellungen.", "The state before is kept as a backup beside the settings.");
+/// The state before a restore or reset, as a backup that can be restored itself. False: not
+/// written, so nothing may be replaced.
+fn keep_before(c: &Config) -> bool {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let r = keep_in(&util::home_dir(), &format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond), c);
+    if let Err(e) = &r {
+        note(format!("{} {e}", tr("Nichts geändert, der jetzige Stand ließ sich nicht sichern:", "Nothing changed, the present state could not be backed up:")));
+    }
+    r.is_ok()
+}
+fn keep_in(dir: &std::path::Path, stamp: &str, c: &Config) -> Result<(), String> {
+    const NAME: &str = "config.vorher-";
+    write_backup(&dir.join(format!("{NAME}{stamp}.json")), c)?;
+    // the last few are enough
+    let mut v: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(NAME)).map(|e| e.path()).collect();
+    v.sort();
+    for p in v.iter().rev().skip(5) {
+        let _ = std::fs::remove_file(p);
+    }
+    Ok(())
+}
 pub fn read_backup(b: &[u8]) -> Option<Config> {
     let v: serde_json::Value = serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b)).ok()?;
     if v["app"] != KEEP {
         return None;
     }
-    let mut c: Config = serde_json::from_value(v["config"].clone()).ok()?;
+    let (mut c, _): (Config, bool) = crate::cfg::read(v["config"].clone())?;
     c.tidy();
     Some(c)
 }
@@ -2018,7 +2085,8 @@ pub fn update_tick() {
                 update::fetch(&a.update, r, a.main, app::WM_UPDATE, false);
             }
             (Updates::Auto, Status::Staged(..)) => return !a.menu.shown && a.set.h.is_invalid() && idle_secs() > 120 && update::place_staged(&a.update),
-            (_, Status::Idle | Status::Current | Status::Failed(_) | Status::Available(_)) if now.saturating_sub(a.usage.update_checked) > 86_400 => {
+            // (a time to come: the clock was wrong once)
+            (_, Status::Idle | Status::Current | Status::Failed(_) | Status::Available(_)) if now.abs_diff(a.usage.update_checked) > 86_400 => {
                 // once a day, whatever comes of it: no storm of requests while offline
                 a.usage.update_checked = now;
                 a.fx.push(Fx::SaveUsage);
@@ -2043,7 +2111,12 @@ fn idle_secs() -> u32 {
 pub fn update_changed() {
     let placed = app::with(|a| {
         a.repaint_set();
-        a.update.lock().unwrap().status == Status::Placed
+        let (placed, at) = { let s = a.update.lock().unwrap(); (s.status == Status::Placed, s.checked) };
+        if at > a.usage.update_answered {
+            a.usage.update_answered = at;
+            a.fx.push(Fx::SaveUsage);
+        }
+        placed
     });
     if placed == Some(true) {
         restart();
@@ -2057,7 +2130,11 @@ fn restart() {
         }
         Err(e) => {
             util::log(&format!("restart: {e}"));
-            app::with(|a| a.update.lock().unwrap().status = Status::Failed(tr("Neustart fehlgeschlagen, bitte von Hand starten", "Restart failed, please start it by hand").into()));
+            app::with(|a| {
+                let back = update::take_back(&a.update);
+                a.update.lock().unwrap().status = Status::Failed(if back { tr("Die neue Version ließ sich nicht starten, die bisherige bleibt", "The new version could not be started, the present one stays") } else { tr("Neustart fehlgeschlagen, bitte von Hand starten", "Restart failed, please start it by hand") }.into());
+                a.repaint_set();
+            });
         }
     }
 }
@@ -2074,5 +2151,55 @@ mod tests {
         assert_eq!(read_backup(b"{}"), None);
         assert_eq!(read_backup(br#"{"app":"Gimbo Shot","config":{}}"#), None);
         assert_eq!(read_backup(b"kein json"), None);
+    }
+    #[test]
+    fn the_state_before_can_be_restored() {
+        let d = std::env::temp_dir().join(format!("gimbo-start-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for i in 0..7 {
+            keep_in(&d, &format!("20270101-00000{i}"), &Config { rows: 5 + i, ..Default::default() }).unwrap();
+        }
+        let mut v: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()).collect();
+        v.sort();
+        assert_eq!(v.len(), 5);
+        assert_eq!(read_backup(&std::fs::read(&v[4]).unwrap()).unwrap().rows, 11);
+        std::fs::remove_dir_all(&d).unwrap();
+        // no folder to write to
+        std::fs::write(&d, "").unwrap();
+        assert!(keep_in(&d, "x", &Config::default()).is_err());
+        std::fs::remove_file(&d).unwrap();
+    }
+    fn window(w: f32, h: f32) -> (App, Surface) {
+        let mut a = App::new(HWND::default(), crate::cfg::Loaded { cfg: Config::default(), locked: true, fresh: false }).unwrap();
+        a.demo = true;
+        (a.set.w, a.set.hgt, a.set.scale) = (w, h, 1.0);
+        (a, Surface::new(w as i32, h as i32).unwrap())
+    }
+    #[test]
+    fn a_low_window_keeps_its_places_apart() {
+        for h in [430.0, 461.0, 720.0] {
+            let (mut a, s) = window(720.0, h);
+            a.draw_set(&s);
+            let v = &a.set.hot[..a.set.nav];
+            for (i, x) in v.iter().enumerate() {
+                for y in &v[i + 1..] {
+                    assert!(x.0.bottom() <= y.0.y + 0.1 || y.0.bottom() <= x.0.y + 0.1, "{h}: {:?} {:?}", x.0, y.0);
+                }
+            }
+        }
+    }
+    #[test]
+    fn the_focus_never_jumps_to_something_else() {
+        let (mut a, s) = window(720.0, 720.0);
+        a.set.page = 8;
+        a.draw_set(&s);
+        let i = a.set.hot.iter().position(|h| matches!(h.1, Hot::Act(Act::Do(Do::Check)))).unwrap();
+        a.set.focus = Some(i);
+        a.draw_set(&s);
+        a.update.lock().unwrap().status = Status::Checking;
+        a.draw_set(&s);
+        let was = a.cfg.updates;
+        a.set_key(VK_RETURN);
+        assert!(a.set.focus.is_none() && a.cfg.updates == was);
     }
 }

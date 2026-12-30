@@ -28,15 +28,15 @@ pub struct Look {
     pub on: bool,
     pub all: bool,
     pub style: Style,
-    pub picture: Option<Img>,
+    pub picture: Option<Arc<Img>>,
     pub size: Size,
     pub color: Option<u32>,
     pub motion: bool,
 }
 
 impl Look {
-    pub fn from(c: &Config) -> Look {
-        let picture = if c.button_style == Style::Image && !c.button_picture.is_empty() { crate::gfx::load_picture(&c.button_picture, 768) } else { None };
+    /// `picture`: the own one, when it is chosen and could be read.
+    pub fn from(c: &Config, picture: Option<Arc<Img>>) -> Look {
         Look {
             on: c.button,
             all: c.button_all,
@@ -232,6 +232,13 @@ fn locate_thread(rx: Receiver<()>, found: Arc<Mutex<Vec<Found>>>) {
 
 // ---------------------------------------------------------------- the windows
 
+/// Is the pointer on a taskbar other than the main one?
+pub fn on_other_bar() -> bool {
+    unsafe {
+        let mut p = POINT::default();
+        GetCursorPos(&mut p).is_ok() && class(GetAncestor(WindowFromPoint(p), GA_ROOT)) == "Shell_SecondaryTrayWnd"
+    }
+}
 /// One of our buttons on a taskbar?
 pub fn is_button(h: HWND) -> bool {
     class(h) == "GimboStartButton"
@@ -283,6 +290,8 @@ struct State {
     light: bool,
     hooks: Vec<HWINEVENTHOOK>,
     explorer: u32,
+    /// taskbars there should be a button on, and how often one was missing
+    bars: (usize, u32),
 }
 
 thread_local!(static ST: std::cell::RefCell<Option<State>> = const { std::cell::RefCell::new(None) });
@@ -297,11 +306,13 @@ fn windows_thread(look: Arc<Mutex<Look>>, found: Arc<Mutex<Vec<Found>>>, ask: Se
         ui::register(w!("GimboStartButton"), Some(button), false);
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
         let now = look.lock().unwrap().clone();
-        ST.with(|s| *s.borrow_mut() = Some(State { look, now, look_no: 0, found, ask, v: Vec::new(), created, light: util::light_taskbar(), hooks: Vec::new(), explorer: 0 }));
+        ST.with(|s| *s.borrow_mut() = Some(State { look, now, look_no: 0, found, ask, v: Vec::new(), created, light: util::light_taskbar(), hooks: Vec::new(), explorer: 0, bars: (0, 0) }));
         let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("GimboStartControl"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None) else {
             util::log("taskbar: no control window");
             return;
         };
+        // the Explorer has fewer rights than a copy run as administrator
+        let _ = ChangeWindowMessageFilterEx(h, created, MSGFLT_ALLOW, None);
         CONTROL.store(h.0 as isize, Relaxed);
         SetTimer(Some(h), T_SLOW, 5000, None);
         with(|s| s.listen());
@@ -440,7 +451,9 @@ impl State {
             return;
         }
         let color = self.now.color.unwrap_or(if self.light { 0x1B1B1B } else { 0xFFFFFF });
-        let d = Drawn { size: (w, h), t: (b.t * 100.0) as i32, hover: b.hover, down: b.down, color, look: self.look_no, back: b.back.clone() };
+        // a picture has three states and nothing in between
+        let t = if self.now.style == Style::Image { b.t.round() } else { b.t };
+        let d = Drawn { size: (w, h), t: (t * 100.0) as i32, hover: b.hover, down: b.down, color, look: self.look_no, back: b.back.clone() };
         if b.drawn.as_ref() == Some(&d) {
             return;
         }
@@ -539,12 +552,7 @@ fn paint(px: &mut [u32], w: i32, h: i32, b: &Button, look: &Look, color: u32, li
             }
         }
     }
-    let f = match look.size {
-        Size::Small => 0.42,
-        Size::Medium => 0.52,
-        Size::Large => 0.66,
-    };
-    let n = symbol_px(h, f, look.picture.as_ref());
+    let n = symbol_px(h, share(look.size), look.picture.as_deref());
     let img = match &look.picture {
         Some(p) if look.style == Style::Image => symbol::from_picture(p, b.t.round() as u32, n),
         _ => symbol::render(look.style, b.t, n, color),
@@ -561,8 +569,16 @@ fn paint(px: &mut [u32], w: i32, h: i32, b: &Button, look: &Look, color: u32, li
     }
 }
 
+/// How much of the button's height the symbol takes.
+pub fn share(s: Size) -> f32 {
+    match s {
+        Size::Small => 0.42,
+        Size::Medium => 0.52,
+        Size::Large => 0.66,
+    }
+}
 /// Side of the symbol in pixels. A picture close to that size is shown as it is, unscaled and sharp.
-fn symbol_px(h: i32, share: f32, pic: Option<&Img>) -> u32 {
+pub fn symbol_px(h: i32, share: f32, pic: Option<&Img>) -> u32 {
     let n = (h as f32 * share).round().max(8.0);
     if let Some(p) = pic {
         let own = (p.w as f32).max(p.h as f32 / symbol::frames(p) as f32);
@@ -613,7 +629,14 @@ unsafe extern "system" fn control(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         s.listen();
                         s.follow();
                         s.draw_all();
-                        if s.now.on && s.v.is_empty() {
+                        // a taskbar without our button: it may have been late. A minute long, then
+                        // only when one more is there
+                        let n = if !s.now.on { 0 } else if s.now.all { trays().len() } else { 1 };
+                        if n != s.bars.0 {
+                            s.bars = (n, 0);
+                        }
+                        if s.v.is_empty() && n > 0 || s.v.len() < n && s.bars.1 < 12 {
+                            s.bars.1 += 1;
                             let _ = s.ask.send(());
                         }
                     });

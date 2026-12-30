@@ -39,8 +39,11 @@ pub fn set(on: bool) -> bool {
     })
 }
 /// The entry speaks the language of the program.
+/// One whose program is gone (the portable copy deleted after the setup) leads to this one.
 pub fn renew() {
-    if on() && util::reg_str(HKEY_CURRENT_USER, PLACES[0], "MUIVerb").as_deref() != Some(label()) {
+    let Some(c) = util::reg_str(HKEY_CURRENT_USER, &format!(r"{}\command", PLACES[0]), "") else { return };
+    let gone = c.split('"').nth(1).is_some_and(|p| !util::is_remote(p) && !std::path::Path::new(p).exists());
+    if gone || (on() && util::reg_str(HKEY_CURRENT_USER, PLACES[0], "MUIVerb").as_deref() != Some(label())) {
         set(true);
     }
 }
@@ -54,23 +57,26 @@ fn clean(s: &str) -> Option<String> {
     (whole && s.len() < MAX && !s.contains(char::is_control)).then_some(s)
 }
 
-/// `--pin`: to the running copy, else right into the file with the settings.
-pub fn send(path: &str, running: bool) {
+/// `--pin` while no copy runs: right into the file with the settings.
+pub fn write(path: &str) {
     let Some(p) = clean(path) else { return };
-    if !running {
-        let mut l = crate::cfg::load();
-        // never over a file that could not be read; the first start is to bring Windows' pins along
-        if !l.locked && !l.fresh && !l.cfg.is_pinned(&p) {
-            l.cfg.pin(&p);
-            crate::cfg::save(&l.cfg);
-        }
-        return;
+    let mut l = crate::cfg::load();
+    // never over a file that could not be read; the first start is to bring Windows' pins along
+    if !l.locked && !l.fresh && !l.cfg.is_pinned(&p) {
+        l.cfg.pin(&p);
+        crate::cfg::save(&l.cfg);
     }
+}
+
+/// `--pin`: to the running copy.
+pub fn send(h: HWND, path: &str) {
+    let Some(p) = clean(path) else { return };
     let u: Vec<u16> = p.encode_utf16().collect();
     let d = COPYDATASTRUCT { dwData: MARK, cbData: (u.len() * 2) as u32, lpData: u.as_ptr() as *mut _ };
     unsafe {
-        let Ok(h) = FindWindowW(crate::app::CLASS, None) else { return };
-        SendMessageTimeoutW(h, WM_COPYDATA, WPARAM(0), LPARAM(&d as *const _ as isize), SMTO_ABORTIFHUNG, 5000, None);
+        if SendMessageTimeoutW(h, WM_COPYDATA, WPARAM(0), LPARAM(&d as *const _ as isize), SMTO_ABORTIFHUNG, 5000, None).0 == 0 {
+            util::log("--pin: the running copy did not take it");
+        }
     }
 }
 

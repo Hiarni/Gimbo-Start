@@ -834,7 +834,7 @@ impl App {
         if let (Some((file, args)), true) = (cmd, sure) {
             self.push_row(0, What::Hit(Hit::Command(file, args)), text.trim().to_string(), tr("Ausführen", "Run").into(), row.max(42.0));
         }
-        if self.cfg.find_web && search::calc(&text).is_none() {
+        if self.cfg.find_web {
             let l = format!("{} {}", tr("Im Web suchen mit", "Search the web with"), search::engine_name(self.cfg.engine));
             self.push_row(0, What::Hit(Hit::Web), l, String::new(), row);
         }
@@ -845,10 +845,10 @@ impl App {
 
     fn push_files(&mut self, q: &str, f: Option<&search::Filter>, max: usize) {
         let v = self.finder.best(q, f, max);
-        let complete = self.finder.files.lock().unwrap().complete;
+        let (complete, full) = { let g = self.finder.files.lock().unwrap(); (g.complete, g.complete && g.full) };
         let row = self.row_h().max(42.0);
-        if !v.is_empty() || !complete {
-            self.push_head(0, if complete { tr("Dateien", "Files") } else { tr("Dateien · suche noch …", "Files · still searching …") }, What::Nothing);
+        if !v.is_empty() || !complete || full {
+            self.push_head(0, if full { tr("Dateien · nur die ersten 150.000", "Files · only the first 150,000") } else if complete { tr("Dateien", "Files") } else { tr("Dateien · suche noch …", "Files · still searching …") }, What::Nothing);
         }
         for (p, dir) in v {
             let n = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -2207,7 +2207,16 @@ impl App {
     fn draw_face(&mut self, r: Rect, t: &Theme) {
         let d = r.w;
         match self.user.picture.clone() {
-            Some(p) => self.gfx.image_round(&p, r, d / 2.0, 1.0),
+            Some(p) => {
+                // brought to its size once, smoothly
+                let n = (d * self.gfx.scale).round() as u32;
+                let i = match self.user.small.take().filter(|i| i.w == n) {
+                    Some(i) => i,
+                    None => std::sync::Arc::new(crate::symbol::from_picture(&p, 0, n)),
+                };
+                self.gfx.image_round(&i, r, d / 2.0, 1.0);
+                self.user.small = Some(i);
+            }
             None => {
                 self.gfx.dot(r.x + d / 2.0, r.y + d / 2.0, d / 2.0, t.accent);
                 let c: String = self.user.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();

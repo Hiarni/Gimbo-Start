@@ -69,7 +69,13 @@ fn decode(b: &[u8]) -> Option<String> {
                 Ok(s) => s.to_string(),
                 // only the last character is cut
                 Err(e) if e.error_len().is_none() && b.len() >= PART => String::from_utf8_lossy(&r[..e.valid_up_to()]).into_owned(),
-                Err(_) => r.iter().map(|c| *c as char).collect(),
+                // the old character set of this Windows
+                Err(_) => unsafe {
+                    use windows::Win32::Globalization::*;
+                    let mut v = vec![0u16; r.len()];
+                    let n = MultiByteToWideChar(CP_ACP, Default::default(), r, Some(&mut v));
+                    String::from_utf16_lossy(&v[..n.max(0) as usize])
+                },
             }
         }
     };
@@ -283,7 +289,8 @@ fn show() {
     }
 }
 pub fn hide() {
-    let h = app::with(|a| {
+    // (nothing queued may run now: the menu is still there)
+    let h = app::peek(|a| {
         a.peek.data = None;
         std::mem::take(&mut a.peek.shown).then_some(a.peek.h)
     });
@@ -348,5 +355,12 @@ mod tests {
         let gone = read(&dir.join("nix.txt").to_string_lossy(), 200);
         assert!(gone.facts.is_empty() && gone.picture.is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn old_texts_keep_their_signs() {
+        // only where Windows uses the western set
+        if unsafe { windows::Win32::Globalization::GetACP() } == 1252 {
+            assert_eq!(decode(b"5 \x80 \x84x\x93").as_deref(), Some("5 \u{20ac} \u{201e}x\u{201c}"));
+        }
     }
 }

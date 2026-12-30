@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::symbol::Style;
 use crate::util;
@@ -91,6 +92,7 @@ pub struct Page {
     pub when: When,
 }
 pub const MAX_PAGES: usize = 8;
+pub const MAX_SIDE: usize = 40;
 
 /// An own web shortcut: "!key words" opens `url` with the words in place of %s.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, Default)]
@@ -287,7 +289,7 @@ impl Config {
         }
         self.bangs.truncate(50);
         self.side.retain(|p| !p.target.is_empty());
-        self.side.truncate(40);
+        self.side.truncate(MAX_SIDE);
     }
 
     pub fn is_pinned(&self, target: &str) -> bool {
@@ -482,11 +484,67 @@ pub struct Loaded {
     pub fresh: bool,
 }
 
-fn parse(b: &[u8]) -> Option<Config> {
+/// The settings, and whether all of the file could be understood.
+fn parse(b: &[u8]) -> Option<(Config, bool)> {
     let b = b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b);
-    let mut c: Config = serde_json::from_slice(b).ok()?;
+    let (mut c, whole): (Config, bool) = read(serde_json::from_slice(b).ok()?)?;
     c.tidy();
-    Some(c)
+    Some((c, whole))
+}
+
+/// Takes what can be understood; a single value it does not know (of a newer version, or typed by
+/// hand) falls back alone.
+pub fn read<T: serde::de::DeserializeOwned>(v: Value) -> Option<(T, bool)> {
+    if !v.is_object() {
+        return None;
+    }
+    if let Ok(c) = T::deserialize(&v) {
+        return Some((c, true));
+    }
+    let v = mend(v, &|v| T::deserialize(v).is_ok())?;
+    Some((T::deserialize(&v).ok()?, false))
+}
+/// `v` without the parts that keep `ok` from being true.
+fn mend(v: Value, ok: &dyn Fn(&Value) -> bool) -> Option<Value> {
+    if ok(&v) {
+        return Some(v);
+    }
+    let so_far = std::cell::RefCell::new(match v {
+        Value::Object(_) => Value::Object(Default::default()),
+        Value::Array(_) => Value::Array(Vec::new()),
+        _ => return None,
+    });
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m {
+                let put = |x: Value| so_far.borrow_mut().as_object_mut().unwrap().insert(k.clone(), x);
+                let good = mend(x, &|x| {
+                    put(x.clone());
+                    ok(&so_far.borrow())
+                });
+                so_far.borrow_mut().as_object_mut().unwrap().remove(&k);
+                if let Some(x) = good {
+                    so_far.borrow_mut().as_object_mut().unwrap().insert(k, x);
+                }
+            }
+        }
+        Value::Array(a) => {
+            for x in a {
+                let good = mend(x, &|x| {
+                    so_far.borrow_mut().as_array_mut().unwrap().push(x.clone());
+                    let r = ok(&so_far.borrow());
+                    so_far.borrow_mut().as_array_mut().unwrap().pop();
+                    r
+                });
+                if let Some(x) = good {
+                    so_far.borrow_mut().as_array_mut().unwrap().push(x);
+                }
+            }
+        }
+        _ => {}
+    }
+    let v = so_far.into_inner();
+    ok(&v).then_some(v)
 }
 
 pub fn load() -> Loaded {
@@ -499,13 +557,17 @@ pub fn load_from(p: &std::path::Path) -> Loaded {
     for i in 0..5 {
         match std::fs::read(p) {
             Ok(b) => {
-                if let Some(cfg) = parse(&b) {
+                if let Some((cfg, whole)) = parse(&b) {
+                    if !whole {
+                        util::log("config.json: some values not understood, kept as config.bad.json");
+                        let _ = std::fs::copy(p, p.with_extension("bad.json"));
+                    }
                     return Loaded { cfg, locked: false, fresh: false };
                 }
                 // damaged: kept beside, the last good one takes its place
                 util::log("config.json damaged, using the last good copy");
                 let _ = std::fs::copy(p, p.with_extension("bad.json"));
-                if let Some(cfg) = std::fs::read(&bak).ok().and_then(|b| parse(&b)) {
+                if let Some((cfg, _)) = std::fs::read(&bak).ok().and_then(|b| parse(&b)) {
                     return Loaded { cfg, locked: false, fresh: false };
                 }
                 return Loaded { cfg: Config::default(), locked: false, fresh: true };
@@ -556,7 +618,9 @@ pub struct Usage {
     pub seen: HashMap<String, u64>,
     /// names of pinned packaged apps, known before the app list is read
     pub names: HashMap<String, String>,
+    /// last attempt, and when GitHub last answered
     pub update_checked: u64,
+    pub update_answered: u64,
     pub update_skip: String,
     /// could not be read: not to be overwritten
     #[serde(skip)]
@@ -572,7 +636,7 @@ impl Usage {
     fn load_from(p: &std::path::Path) -> Usage {
         for i in 0..4 {
             match std::fs::read(p) {
-                Ok(b) => return serde_json::from_slice(&b).unwrap_or_default(),
+                Ok(b) => return serde_json::from_slice(&b).ok().and_then(read).map_or_else(Usage::default, |u| u.0),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Usage::default(),
                 Err(e) if i == 3 => util::log(&format!("state.json cannot be read: {e}")),
                 Err(_) => std::thread::sleep(std::time::Duration::from_millis(60 << i)),
@@ -606,7 +670,8 @@ impl Usage {
     /// How much an app is in use: starts, fading with the weeks since the last one.
     pub fn weight(&self, target: &str, now: u64) -> f32 {
         self.used.get(&target.to_lowercase()).map_or(0.0, |(n, t)| {
-            let weeks = now.saturating_sub(*t) as f32 / 604_800.0;
+            // (a time to come: the clock was wrong once)
+            let weeks = now.abs_diff(*t) as f32 / 604_800.0;
             (*n as f32).sqrt() / (1.0 + weeks * 0.5)
         })
     }
@@ -625,7 +690,7 @@ impl Usage {
     }
     pub fn is_new(&self, target: &str, now: u64) -> bool {
         let t = target.to_lowercase();
-        self.seen.get(&t).is_some_and(|s| *s > 0 && now.saturating_sub(*s) < NEW_FOR) && !self.used.contains_key(&t)
+        self.seen.get(&t).is_some_and(|s| *s > 0 && now.checked_sub(*s).is_some_and(|d| d < NEW_FOR)) && !self.used.contains_key(&t)
     }
 }
 
@@ -757,5 +822,26 @@ mod tests {
         assert!(u.is_new("b", 2000) && !u.is_new("b", 2000 + NEW_FOR));
         u.hit("B", 2100);
         assert!(!u.is_new("b", 2100));
+    }
+    #[test]
+    fn one_unknown_value_costs_only_itself() {
+        let d = dir("mend");
+        let p = d.join("config.json");
+        std::fs::write(&p, r#"{"layout":"Morgen","rows":9,"columns":"viele","widgets":["clock","Zukunft"],"pages":[{"id":3,"name":"P","when":"Irgendwann"}],"pins":[{"name":"G","items":[{"target":"a.lnk"},{"target":5},{"target":"b.lnk","name":7}]}],"neu":{"x":1}}"#).unwrap();
+        let l = load_from(&p);
+        assert!(!l.locked && !l.fresh && d.join("config.bad.json").exists());
+        let (c, want) = (l.cfg, Config::default());
+        assert_eq!((c.layout, c.rows, c.columns, c.widgets.clone()), (want.layout, 9, want.columns, vec![Widget::Clock]));
+        assert_eq!((c.pages.len(), c.pages[0].name.as_str()), (1, "P"));
+        assert_eq!(c.all_pins().map(|p| p.target.as_str()).collect::<Vec<_>>(), ["a.lnk", "b.lnk"]);
+        assert!(parse(b"[]").is_none() && parse(b"null").is_none());
+        let _ = std::fs::remove_dir_all(d);
+    }
+    #[test]
+    fn a_clock_that_was_wrong_once() {
+        let mut u = Usage::default();
+        u.seen.insert("x".into(), 5_000_000);
+        u.used.insert("y".into(), (4, 900_000_000));
+        assert!(!u.is_new("x", 1000) && u.weight("y", 1000) < 0.1);
     }
 }

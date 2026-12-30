@@ -164,7 +164,8 @@ pub struct Gfx {
     rt: ID2D1DCRenderTarget,
     brush: ID2D1SolidColorBrush,
     fonts: HashMap<(Fnt, Al), IDWriteTextFormat>,
-    pics: HashMap<u64, (ID2D1Bitmap, u32)>,
+    /// picture, last drawn in frame, bytes
+    pics: HashMap<u64, (ID2D1Bitmap, u32, usize)>,
     frame: u32,
     pub scale: f32,
     ui: PCWSTR,
@@ -215,7 +216,11 @@ impl Gfx {
         unsafe {
             let r = RECT { left: 0, top: 0, right: s.w, bottom: s.h };
             if self.rt.BindDC(s.dc, &r).is_err() {
-                return false;
+                self.renew();
+                if let Err(e) = self.rt.BindDC(s.dc, &r) {
+                    util::log(&format!("drawing: {e}"));
+                    return false;
+                }
             }
             self.scale = scale;
             self.sharp = sharp;
@@ -227,14 +232,11 @@ impl Gfx {
         true
     }
     pub fn end(&mut self) -> bool {
-        let ok = unsafe { self.rt.EndDraw(None, None) }.is_ok();
-        if !ok {
-            // the target is gone: a new one, the next picture is drawn with it
-            if let Ok((rt, b)) = target(&self.fac) {
-                self.rt = rt;
-                self.brush = b;
-            }
-            self.pics.clear();
+        let r = unsafe { self.rt.EndDraw(None, None) };
+        let ok = r.is_ok();
+        if let Err(e) = r {
+            util::log(&format!("drawing: {e}"));
+            self.renew();
         }
         // pictures not used for a while go
         if self.frame % 64 == 0 {
@@ -242,6 +244,14 @@ impl Gfx {
             self.pics.retain(|_, p| f - p.1 < 128);
         }
         ok
+    }
+    /// The target is gone: a new one, the next picture is drawn with it.
+    fn renew(&mut self) {
+        if let Ok((rt, b)) = target(&self.fac) {
+            self.rt = rt;
+            self.brush = b;
+        }
+        self.pics.clear();
     }
     /// Frees the pictures (the menu closed).
     pub fn trim(&mut self) {
@@ -407,6 +417,18 @@ impl Gfx {
         self.measure(s, k, 10_000.0).0
     }
 
+    /// Makes room for `n` bytes: the previews of the settings are new pictures each time.
+    fn room(&mut self, n: usize) {
+        const MOST: usize = 32 << 20;
+        let mut sum: usize = n + self.pics.values().map(|p| p.2).sum::<usize>();
+        while sum > MOST {
+            // what this picture uses stays
+            let Some((id, size)) = self.pics.iter().filter(|p| p.1.1 != self.frame).min_by_key(|p| p.1.1).map(|(k, p)| (*k, p.2)) else { return };
+            self.pics.remove(&id);
+            sum -= size;
+        }
+    }
+
     /// Draws a picture. At its own size it lands on whole pixels, untouched.
     pub fn image(&mut self, i: &Img, r: Rect, alpha: f32) {
         if i.w == 0 || i.h == 0 || i.px.len() < (i.w * i.h) as usize {
@@ -421,7 +443,8 @@ impl Gfx {
             None => unsafe {
                 let p = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0 };
                 let Ok(b) = self.rt.CreateBitmap(D2D_SIZE_U { width: i.w, height: i.h }, Some(i.px.as_ptr() as *const _), i.w * 4, &p) else { return };
-                self.pics.insert(i.id, (b.clone(), f));
+                self.room(i.px.len() * 4);
+                self.pics.insert(i.id, (b.clone(), f, i.px.len() * 4));
                 b
             },
         };
@@ -469,14 +492,19 @@ pub fn load_picture(path: &str, max: u32) -> Option<Img> {
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let d = f.CreateDecoderFromFilename(PCWSTR(p.as_ptr()), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
-        // an icon file holds several sizes: the largest
-        let mut best: Option<(u32, IWICBitmapFrameDecode)> = None;
-        for i in 0..d.GetFrameCount().ok()?.min(64) {
+        let kind = d.GetContainerFormat().unwrap_or_default();
+        // an icon file holds several sizes: the largest, with the most colours. Of others the first page
+        let mut best: Option<((u32, u16), IWICBitmapFrameDecode)> = None;
+        let icon = kind == GUID_ContainerFormatIco;
+        let head = if icon { std::fs::read(util::expand(path)).unwrap_or_default() } else { Vec::new() };
+        for i in 0..if icon { d.GetFrameCount().ok()?.min(64) } else { 1 } {
             let Ok(fr) = d.GetFrame(i) else { continue };
             let (mut w, mut h) = (0, 0);
             let _ = fr.GetSize(&mut w, &mut h);
-            if best.as_ref().is_none_or(|b| w > b.0) {
-                best = Some((w, fr));
+            let at = 6 + 16 * i as usize + 6;
+            let bits = head.get(at..at + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+            if best.as_ref().is_none_or(|b| (w, bits) > b.0) {
+                best = Some(((w, bits), fr));
             }
         }
         let fr = best?.1;
@@ -485,7 +513,18 @@ pub fn load_picture(path: &str, max: u32) -> Option<Img> {
         if w == 0 || h == 0 {
             return None;
         }
+        let turn = orientation(&fr);
         let mut src: IWICBitmapSource = fr.cast().ok()?;
+        let whole = |s: &IWICBitmapSource| -> Option<IWICBitmapSource> {
+            let c = f.CreateFormatConverter().ok()?;
+            c.Initialize(s, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+            c.cast().ok()
+        };
+        // transparency has to be worked in before shrinking, or its hidden colour gets into the
+        // edges. A photo has none and shrinks much faster as it is
+        if kind != GUID_ContainerFormatJpeg {
+            src = whole(&src)?;
+        }
         if w.max(h) > max {
             let k = max as f64 / w.max(h) as f64;
             (w, h) = (((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1));
@@ -493,12 +532,45 @@ pub fn load_picture(path: &str, max: u32) -> Option<Img> {
             s.Initialize(&src, w, h, WICBitmapInterpolationModeFant).ok()?;
             src = s.cast().ok()?;
         }
-        let c = f.CreateFormatConverter().ok()?;
-        c.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        let c = whole(&src)?;
         let mut px = vec![0u32; (w * h) as usize];
         c.CopyPixels(std::ptr::null(), w * 4, std::slice::from_raw_parts_mut(px.as_mut_ptr() as *mut u8, px.len() * 4)).ok()?;
-        Some(Img::new(w, h, px))
+        Some(turned(Img::new(w, h, px), turn))
     }
+}
+/// How a camera was held: 1 = upright, up to 8 (EXIF).
+fn orientation(fr: &windows::Win32::Graphics::Imaging::IWICBitmapFrameDecode) -> u16 {
+    use windows::Win32::System::Com::StructuredStorage::*;
+    unsafe {
+        let mut v = PROPVARIANT::default();
+        match fr.GetMetadataQueryReader().and_then(|q| q.GetMetadataByName(w!("/app1/ifd/{ushort=274}"), &mut v)) {
+            Ok(()) => PropVariantToUInt16WithDefault(&v, 1),
+            Err(_) => 1,
+        }
+    }
+}
+fn turned(i: Img, how: u16) -> Img {
+    if !(2..=8).contains(&how) {
+        return i;
+    }
+    let (w, h) = if how > 4 { (i.h, i.w) } else { (i.w, i.h) };
+    let (r, b) = (i.w - 1, i.h - 1);
+    let mut px = Vec::with_capacity(i.px.len());
+    for y in 0..h {
+        for x in 0..w {
+            let (sx, sy) = match how {
+                2 => (r - x, y),
+                3 => (r - x, b - y),
+                4 => (x, b - y),
+                5 => (y, x),
+                6 => (y, b - x),
+                7 => (r - y, b - x),
+                _ => (r - y, x),
+            };
+            px.push(i.px[(sy * i.w + sx) as usize]);
+        }
+    }
+    Img::new(w, h, px)
 }
 
 /// Writes a PNG (straight alpha), for the pictures in the README and tests.
@@ -530,5 +602,85 @@ pub fn save_png(path: &std::path::Path, w: u32, h: u32, px: &[u32]) -> Result<()
         fr.WritePixels(h, w * 4, &straight)?;
         fr.Commit()?;
         e.Commit()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::*;
+
+    fn jpeg(p: &std::path::Path, w: u32, h: u32, bgr: &[u8]) -> Result<()> {
+        let n = util::wide_os(p.as_os_str());
+        unsafe {
+            let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let s = f.CreateStream()?;
+            s.InitializeFromFilename(PCWSTR(n.as_ptr()), windows::Win32::Foundation::GENERIC_WRITE.0)?;
+            let e = f.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null())?;
+            e.Initialize(&s, WICBitmapEncoderNoCache)?;
+            let mut fr = None;
+            e.CreateNewFrame(&mut fr, std::ptr::null_mut())?;
+            let fr = fr.unwrap();
+            fr.Initialize(None)?;
+            fr.SetSize(w, h)?;
+            fr.SetPixelFormat(&mut GUID_WICPixelFormat24bppBGR.clone())?;
+            fr.WritePixels(h, w * 3, bgr)?;
+            fr.Commit()?;
+            e.Commit()
+        }
+    }
+    #[test]
+    fn photos_stand_upright() {
+        std::thread::spawn(|| {
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
+            let p = std::env::temp_dir().join(format!("gimbo-start-{}.jpg", std::process::id()));
+            // red on the left, blue on the right; the camera was held on its side
+            let px: Vec<u8> = (0..32 * 64).flat_map(|i| if i % 64 < 32 { [0, 0, 255] } else { [255, 0, 0] }).collect();
+            jpeg(&p, 64, 32, &px).unwrap();
+            let b = std::fs::read(&p).unwrap();
+            let exif = b"\xFF\xE1\x00\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+            std::fs::write(&p, [&b[..2], exif, &b[2..]].concat()).unwrap();
+            let i = load_picture(&p.to_string_lossy(), 32).unwrap();
+            assert_eq!((i.w, i.h), (16, 32));
+            let (top, low) = (i.px[8 + 16 * 4], i.px[8 + 16 * 28]);
+            assert!(top >> 16 & 255 > 200 && top & 255 < 60 && low & 255 > 200 && low >> 16 & 255 < 60, "{top:x} {low:x}");
+            std::fs::remove_file(&p).unwrap();
+        })
+        .join()
+        .unwrap();
+    }
+    #[test]
+    fn all_ways_to_hold_a_camera() {
+        // the same letter seen in every way: upright it is 1 2 / 3 4 / 5 6
+        let want = [1, 2, 3, 4, 5, 6];
+        for (how, w, h, px) in [(1, 2, 3, [1, 2, 3, 4, 5, 6]), (2, 2, 3, [2, 1, 4, 3, 6, 5]), (3, 2, 3, [6, 5, 4, 3, 2, 1]), (4, 2, 3, [5, 6, 3, 4, 1, 2]), (5, 3, 2, [1, 3, 5, 2, 4, 6]), (6, 3, 2, [2, 4, 6, 1, 3, 5]), (7, 3, 2, [6, 4, 2, 5, 3, 1]), (8, 3, 2, [5, 3, 1, 6, 4, 2])] {
+            let i = turned(Img::new(w, h, px.to_vec()), how);
+            assert_eq!((i.w, i.h, i.px.as_slice()), (2, 3, &want[..]), "{how}");
+        }
+    }
+    #[test]
+    fn transparent_edges_carry_no_hidden_colour() {
+        std::thread::spawn(|| {
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
+            let p = std::env::temp_dir().join(format!("gimbo-start-{}.png", std::process::id()));
+            save_png(&p, 9, 9, &(0..81).map(|i| if i % 9 < 5 { 0 } else { 0xFF000000 }).collect::<Vec<u32>>()).unwrap();
+            let i = load_picture(&p.to_string_lossy(), 4).unwrap();
+            assert!(i.px.iter().all(|c| c & 0xFFFFFF == 0) && i.px.iter().any(|c| *c != 0));
+            std::fs::remove_file(&p).unwrap();
+        })
+        .join()
+        .unwrap();
+    }
+    #[test]
+    fn pictures_no_longer_shown_give_their_memory_back() {
+        let mut g = Gfx::new().unwrap();
+        let s = Surface::new(64, 64).unwrap();
+        for _ in 0..60 {
+            assert!(g.begin(&s, 1.0, false));
+            g.image(&Img::new(500, 1000, vec![0; 500_000]), rc(0.0, 0.0, 64.0, 64.0), 1.0);
+            assert!(g.end());
+        }
+        assert!(g.pics.values().map(|p| p.2).sum::<usize>() <= 32 << 20 && !g.pics.is_empty());
     }
 }

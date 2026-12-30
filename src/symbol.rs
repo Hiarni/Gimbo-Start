@@ -404,6 +404,8 @@ pub fn from_picture(img: &Img, state: u32, n: u32) -> Img {
     let top = ch * state.min(k - 1) as f32;
     let scale = (n as f32 / cw).min(n as f32 / ch);
     let (ox, oy) = ((n as f32 - cw * scale) / 2.0, (n as f32 - ch * scale) / 2.0);
+    // at its own size every pixel stays what it is
+    let (top, ox, oy) = if (scale - 1.0).abs() < 1e-3 { (top.round(), ox.floor(), oy.floor()) } else { (top, ox, oy) };
     let mut px = vec![0u32; (n * n) as usize];
     for y in 0..n {
         for x in 0..n {
@@ -494,5 +496,15 @@ mod tests {
         assert_eq!(over(0xFF102030, 0), 0xFF102030);
         assert_eq!(over(0xFF102030, 0xFFFFFFFF), 0xFFFFFFFF);
         assert_eq!(over(0, 0x80404040), 0x80404040);
+    }
+    #[test]
+    fn a_picture_of_the_right_size_stays_sharp() {
+        let line = |y: u32| if y % 2 == 0 { 0xFF000000 } else { 0xFFFFFFFF };
+        for (w, h, n) in [(24, 21, 24), (19, 56, 19)] {
+            let i = Img::new(w, h, (0..h).flat_map(|y| vec![line(y); w as usize]).collect());
+            for state in 0..3 {
+                assert!(from_picture(&i, state, n).px.iter().all(|c| [0, 0xFF000000, 0xFFFFFFFF].contains(c)), "{w}x{h} {state}");
+            }
+        }
     }
 }

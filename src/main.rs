@@ -43,7 +43,7 @@ fn say(s: &str) {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let has = |n: &str| args.iter().any(|a| a == n);
     let after = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1));
     if has("--help") || has("-h") {
@@ -84,17 +84,29 @@ fn main() {
             None => w!("Local\\GimboStart"),
         };
         let m = CreateMutexW(None, false, name);
-        let first = m.is_ok() && WaitForSingleObject(*m.as_ref().unwrap(), 0) != WAIT_TIMEOUT;
+        // Taken without a window: a copy that just starts or ends, or one that pins something. The
+        // Explorer starts one per file chosen, all at the same moment
+        let mut first = false;
+        let mut other = None;
+        for i in 0..100 {
+            first = m.as_ref().is_ok_and(|m| WaitForSingleObject(*m, if i == 0 { 0 } else { 100 }) != WAIT_TIMEOUT);
+            other = if first { None } else { FindWindowW(app::CLASS, None).ok() };
+            if first || other.is_some() || m.is_err() {
+                break;
+            }
+        }
         if let Some(p) = after("--pin") {
-            shellmenu::send(p, !first);
+            match other {
+                Some(h) => shellmenu::send(h, p),
+                None if first => shellmenu::write(p),
+                None => util::log("--pin: another copy is busy"),
+            }
             return;
         }
         if !first {
-            if !has("--autostart") {
+            if let Some(h) = other.filter(|_| !has("--autostart")) {
                 let _ = AllowSetForegroundWindow(ASFW_ANY);
-                if let Ok(h) = FindWindowW(app::CLASS, None) {
-                    let _ = PostMessageW(Some(h), app::WM_CMD, WPARAM(cmd), LPARAM(0));
-                }
+                let _ = PostMessageW(Some(h), app::WM_CMD, WPARAM(cmd), LPARAM(0));
             }
             return;
         }

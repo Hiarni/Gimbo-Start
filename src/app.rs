@@ -125,9 +125,13 @@ pub enum Fx {
 pub struct User {
     pub name: String,
     pub picture: Option<Arc<Img>>,
+    /// the same at the size drawn last
+    pub small: Option<Arc<Img>>,
 }
 
-type Scanned = (Option<Vec<apps::App>>, User);
+type Scanned = (Vec<apps::App>, bool);
+/// A picture on its way from a worker: for which key, and what came of it.
+type Coming = Arc<Mutex<Option<(String, Option<Img>)>>>;
 
 /// Pins, side bar and pages, as they were.
 pub type Kept = (Vec<Group>, Vec<Side>, Vec<Page>);
@@ -164,18 +168,27 @@ pub struct App {
     pub meter: crate::widgets::Meter,
     pub peek: crate::peek::Peek,
     texture_of: String,
-    got_texture: Arc<Mutex<Option<(String, Option<Img>)>>>,
+    got_texture: Coming,
     asked_texture: bool,
+    /// the own picture of the start button, its key, and whether it is on its way
+    button: Option<Arc<Img>>,
+    button_of: String,
+    got_button: Coming,
+    asked_button: bool,
+    got_user: Arc<Mutex<Option<User>>>,
+    asked_user: bool,
     pub user: User,
     pub demo: bool,
     pub fx: Vec<Fx>,
     pub bar: Option<Taskbar>,
     pub update: update::Shared,
-    pub folder: Arc<Mutex<Option<(u32, PathBuf, Vec<(PathBuf, bool, String)>)>>>,
+    pub folder: Arc<Mutex<Option<crate::popup::Folder>>>,
     scanned: Arc<Mutex<Option<Scanned>>>,
     got_tasks: Arc<Mutex<Option<Vec<search::Task>>>>,
     scanning: bool,
     scan_again: bool,
+    /// lists in a row that were not whole
+    short_scans: u32,
     dirty: (bool, bool),
     slide: Option<(Instant, i32, i32, i32, i32)>,
     active: bool,
@@ -196,7 +209,7 @@ pub fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     r
 }
 /// The state alone, without doing what is queued.
-fn peek<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+pub fn peek<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
 }
 
@@ -236,7 +249,14 @@ impl App {
             texture_of: String::new(),
             got_texture: Default::default(),
             asked_texture: false,
-            user: User { name: std::env::var("USERNAME").unwrap_or_default(), picture: None },
+            button: None,
+            button_of: String::new(),
+            got_button: Default::default(),
+            asked_button: false,
+            got_user: Default::default(),
+            asked_user: false,
+            short_scans: 0,
+            user: User { name: std::env::var("USERNAME").unwrap_or_default(), ..Default::default() },
             demo: false,
             fx: Vec::new(),
             bar: None,
@@ -273,8 +293,22 @@ impl App {
 
     /// A change of the pins that is not worth taking back (a group folded up).
     pub fn quiet_change(&mut self) {
-        self.kept = keep_of(&self.cfg);
+        self.keep_quiet();
         self.changed();
+    }
+    /// Taking back an earlier change leaves the quiet ones since then alone.
+    pub fn keep_quiet(&mut self) {
+        self.kept = keep_of(&self.cfg);
+        for (pins, _, pages) in &mut self.undo {
+            for p in pages.iter_mut() {
+                if let Some(n) = self.cfg.pages.iter().find(|n| n.id == p.id) {
+                    p.name = n.name.clone();
+                }
+            }
+            for (g, n) in pins.iter_mut().zip(&self.cfg.pins).filter(|(g, n)| g.name == n.name) {
+                g.closed = n.closed;
+            }
+        }
     }
 
     pub fn do_act(&mut self, a: Act) {
@@ -289,11 +323,13 @@ impl App {
                 self.fx.push(Fx::Hide);
                 self.fx.push(Fx::Power(p, u));
             }
-            Act::Drill(d) => self.read_folder(d),
+            Act::Drill(d) => self.read_folder(d, self.popup.path.clone()),
             Act::Back => {
-                self.popup.path.pop();
-                if let Some(d) = self.popup.path.pop() {
-                    self.read_folder(d);
+                // the way counts once the folder is shown: a second click meanwhile asks the same
+                let mut way = self.popup.path.clone();
+                way.pop();
+                if let Some(d) = way.pop() {
+                    self.read_folder(d, way);
                 }
             }
             Act::Pin(t) => {
@@ -449,7 +485,7 @@ impl App {
             }
             Act::SideAdd(t) => {
                 // known places sort in at the end; twice makes no sense, lines do
-                if t == "-" || !self.cfg.side.iter().any(|s| s.target.eq_ignore_ascii_case(&t)) {
+                if self.cfg.side.len() < crate::cfg::MAX_SIDE && (t == "-" || !self.cfg.side.iter().any(|s| s.target.eq_ignore_ascii_case(&t))) {
                     self.cfg.side.push(side(&t));
                     self.cfg.tidy();
                     self.changed();
@@ -496,19 +532,17 @@ impl App {
         });
         self.mtheme = Theme::menu(&self.cfg);
         self.theme = Theme::from(&self.cfg);
-        if self.cfg.wallpaper && !self.demo {
+        if !self.demo {
             // read ahead: the menu opens without waiting for it
             self.load_texture();
-        } else if !self.demo && self.texture_of != self.picture_key() {
-            self.texture = None;
-        }
-        if !self.demo {
             crate::shellmenu::renew();
             hook::WIN_KEY.store(self.cfg.win_key, Relaxed);
             hook::CTRL_ESC.store(self.cfg.ctrl_esc, Relaxed);
             hook::SHIFT_NATIVE.store(self.cfg.shift_native, Relaxed);
-            if let Some(b) = &self.bar {
-                b.set_look(Look::from(&self.cfg));
+            self.load_button();
+            // while its picture is on the way the button stays as it is
+            if let Some(b) = self.bar.as_ref().filter(|_| !self.asked_button) {
+                b.set_look(self.look());
             }
         }
         self.set.stale = true;
@@ -529,7 +563,63 @@ impl App {
             format!("{:?}|0|{}", self.cfg.effect, self.cfg.picture)
         }
     }
-    /// An own picture is in memory only while it is seen; the wallpaper, small as it is, stays.
+    /// The start button as it is to look now.
+    pub fn look(&self) -> Look {
+        let mut l = Look::from(&self.cfg, self.button.clone());
+        // Windows' own rather than a symbol nobody chose, for the moment until the picture is there
+        l.on &= !(self.asked_button && self.button.is_none());
+        l
+    }
+    fn button_key(&self) -> String {
+        let p = &self.cfg.button_picture;
+        if self.cfg.button_style != crate::symbol::Style::Image || p.is_empty() {
+            return String::new();
+        }
+        let file = util::expand(p);
+        let changed = if util::is_remote(&file) { None } else { std::fs::metadata(&file).and_then(|m| m.modified()).ok() };
+        format!("{changed:?}|{p}")
+    }
+    /// Reads the picture of the start button once, on a worker: it may be large or far away.
+    pub fn load_button(&mut self) {
+        let key = self.button_key();
+        if key.is_empty() {
+            self.button = None;
+            return self.button_of.clear();
+        }
+        if key == self.button_of && self.button.is_some() {
+            return;
+        }
+        let path = self.cfg.button_picture.clone();
+        if self.demo {
+            self.button = crate::gfx::load_picture(&path, 768).map(Arc::new);
+            self.button_of = key;
+            return;
+        }
+        if std::mem::replace(&mut self.asked_button, true) {
+            return;
+        }
+        let (slot, h) = (self.got_button.clone(), self.main.0 as isize);
+        util::spawn_com("picture", move || {
+            let i = crate::gfx::load_picture(&path, 768);
+            *slot.lock().unwrap() = Some((key, i));
+            post(h, WM_ICONS, 0);
+        });
+    }
+    fn button_came(&mut self) {
+        let Some((key, i)) = self.got_button.lock().unwrap().take() else { return };
+        self.asked_button = false;
+        if key != self.button_key() {
+            self.load_button();
+        } else {
+            self.button = i.map(Arc::new);
+            self.button_of = key;
+        }
+        if let Some(b) = self.bar.as_ref().filter(|_| !self.asked_button) {
+            b.set_look(self.look());
+        }
+        self.repaint_set();
+    }
+    /// The picture behind the menu, no larger than needed; it stays, so opening waits for nothing.
     pub fn load_texture(&mut self) {
         if self.demo && self.cfg.wallpaper {
             return;
@@ -543,7 +633,7 @@ impl App {
             return;
         }
         let (path, e) = (key.splitn(3, '|').nth(2).unwrap_or_default().to_string(), self.cfg.effect);
-        if !self.cfg.wallpaper && (self.demo || !util::is_slow(&path)) {
+        if self.demo {
             self.texture = crate::looks::read(&path, e).map(Arc::new);
             self.texture_of = key;
             return;
@@ -573,6 +663,9 @@ impl App {
             self.set.stale = true;
             self.repaint_set();
             self.repaint_menu();
+        } else if !self.cfg.wallpaper {
+            // not the one chosen before
+            self.texture = None;
         }
     }
 
@@ -596,23 +689,38 @@ impl App {
         self.scanning = true;
         let (slot, h) = (self.scanned.clone(), self.main.0 as isize);
         util::spawn_com("apps", move || {
-            let r = (apps::scan(), crate::user::read());
+            let r = apps::scan();
             *slot.lock().unwrap() = Some(r);
             post(h, WM_LIST, 0);
         });
+        // on its own: it may ask the network
+        if !std::mem::replace(&mut self.asked_user, true) {
+            let slot = self.got_user.clone();
+            util::spawn_com("user", move || {
+                *slot.lock().unwrap() = Some(crate::user::read());
+                post(h, WM_ICONS, 0);
+            });
+        }
     }
     fn scan_done(&mut self) {
         self.scanning = false;
-        let Some((list, user)) = self.scanned.lock().unwrap().take() else { return };
-        self.user = user;
+        let Some((v, whole)) = self.scanned.lock().unwrap().take() else { return };
         let first = !self.ready;
-        self.ready = true;
-        if let Some(v) = list {
+        // right after signing in the shell may have little to tell: ask again, a few times
+        self.short_scans = if whole { 0 } else { self.short_scans + 1 };
+        let again = (1..6).contains(&self.short_scans);
+        if again {
+            unsafe { SetTimer(Some(self.main), T_SCAN, 1500 << self.short_scans, None) };
+        }
+        self.ready |= !again || !v.is_empty();
+        // a list with holes never takes the place of a good one
+        if !v.is_empty() && (whole || self.apps.is_empty()) {
             let changed = v != self.apps;
             self.apps = v;
             if changed {
                 let now = util::unix_now();
-                let mut dirty = self.usage.note(self.apps.iter().map(|a| a.target.clone()), now);
+                // what only comes later is not new
+                let mut dirty = whole && self.usage.note(self.apps.iter().map(|a| a.target.clone()), now);
                 let wanted: Vec<String> = self.cfg.all_pins().map(|p| p.target.clone()).chain(self.cfg.side.iter().map(|s| s.target.clone())).filter(|t| apps::is_packaged(t)).collect();
                 for t in wanted {
                     if let Some(n) = self.find_app(&t).map(|a| a.name.clone()) {
@@ -627,11 +735,11 @@ impl App {
                     self.icons.reset();
                 }
             }
-            if self.fresh && self.cfg.pins.is_empty() {
+            if self.fresh && !again && self.cfg.pins.is_empty() {
                 self.first_pins();
             }
         }
-        self.fresh = false;
+        self.fresh &= again;
         if self.scan_again {
             self.scan_again = false;
             self.scan();
@@ -717,10 +825,15 @@ fn exec(x: Fx) {
             unsafe { SetTimer(Some(main), T_SAVE, 600, None) };
         }
         Fx::Apply => {
-            with(|a| {
+            let new = with(|a| {
+                let was = a.theme;
                 a.apply();
                 a.repaint_set();
+                was != a.theme
             });
+            if new == Some(true) {
+                crate::settings::redress();
+            }
         }
         Fx::Hide => hide(),
         Fx::Go(g) => launch::go(g),
@@ -790,7 +903,8 @@ pub fn popup_hide() {
         unsafe {
             let _ = ShowWindow(h, SW_HIDE);
         }
-        with(|a| {
+        // (peek: what is queued waits, a menu that closes has to be gone first)
+        peek(|a| {
             a.repaint_menu();
             a.repaint_set();
         });
@@ -895,6 +1009,10 @@ pub fn show(tray: Option<isize>, view: View) {
             let _ = GetCursorPos(&mut p);
             a.mtheme = Theme::menu(&a.cfg);
             a.load_texture();
+            // a picture on the network may be there by now
+            if a.button.is_none() {
+                a.load_button();
+            }
             a.build();
             let (w, h) = a.menu_px();
             let b = f.map(|f| {
@@ -965,7 +1083,8 @@ pub fn hide() {
     });
     popup_hide();
     if let Some(Some(h)) = r {
-        with(|a| a.peek.want.clear());
+        // only peek until it is gone: a dialog waiting in the queue would open with the menu in front
+        peek(|a| a.peek.want.clear());
         crate::peek::hide();
         unsafe {
             let _ = KillTimer(Some(h), T_FRONT);
@@ -984,9 +1103,6 @@ pub fn hide() {
             a.finder.stop();
             a.gfx.trim();
             if a.set.h.is_invalid() {
-                if !a.cfg.wallpaper && !util::is_slow(&a.cfg.picture) {
-                    a.texture = None;
-                }
                 let keep: std::collections::HashSet<String> =
                     a.cfg.all_pins().flat_map(|p| [p.target.clone(), p.icon.clone()]).chain(a.cfg.side.iter().map(|s| s.target.clone())).chain(a.cfg.side.iter().filter_map(|s| crate::known::find(&s.target)).map(crate::menu::known_icon)).chain(a.apps.iter().map(|x| x.target.clone())).collect();
                 a.icons.trim(|t| keep.contains(t));
@@ -1244,7 +1360,9 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             WM_NATIVE => {
                 // Windows' own menu came although the key is ours: a program with administrator
                 // rights is in front and we did not see the key
-                if peek(|a| a.cfg.button && a.cfg.win_key) == Some(true) && matches!(hook::front_program().as_str(), "startmenuexperiencehost.exe" | "searchhost.exe" | "searchapp.exe") {
+                // (or somebody clicked Windows' button on a screen where it was left alone)
+                let meant = peek(|a| a.cfg.button && a.cfg.win_key && (a.cfg.button_all || !crate::taskbar::on_other_bar()));
+                if meant == Some(true) && matches!(hook::front_program().as_str(), "startmenuexperiencehost.exe" | "searchhost.exe" | "searchapp.exe") {
                     hook::send(&[(VK_ESCAPE, false), (VK_ESCAPE, true)]);
                     toggle(None);
                 }
@@ -1252,6 +1370,12 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             WM_ICONS => {
                 with(|a| {
                     a.texture_came();
+                    a.button_came();
+                    if let Some(u) = a.got_user.lock().unwrap().take() {
+                        a.asked_user = false;
+                        a.user = u;
+                        a.repaint_menu();
+                    }
                     if a.icons.collect() {
                         a.repaint_menu();
                         if a.popup.shown {
@@ -1294,6 +1418,11 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 });
             }
             WM_SHELL => {
+                // what it says does not matter, but its memory has to be given back
+                let l = SHChangeNotification_Lock(HANDLE(w.0 as *mut _), l.0 as u32, None, None);
+                if !l.is_invalid() {
+                    let _ = SHChangeNotification_Unlock(l);
+                }
                 // installing brings many of these: read once it is quiet
                 SetTimer(Some(h), T_SCAN, 2500, None);
             }
@@ -1342,6 +1471,8 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             }
             WM_ENDSESSION => {
                 if w.0 != 0 {
+                    // a name being typed is kept
+                    hide();
                     save();
                 }
             }
@@ -1451,7 +1582,8 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
         // an ordinary window, never shown: message-only ones get no broadcasts
         let h = CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!("Gimbo Start"), WS_POPUP, 0, 0, 0, 0, None, None, None, None)?;
         // the second copy may run without administrator rights, this one with
-        for m in [WM_CMD] {
+        EXPLORER.store(RegisterWindowMessageW(w!("TaskbarCreated")), Relaxed);
+        for m in [WM_CMD, WM_COPYDATA, EXPLORER.load(Relaxed)] {
             let _ = ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, None);
         }
         let mut l = load();
@@ -1463,7 +1595,7 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
         (a.menu.h, a.popup.h) = windows_of_app(h)?;
         a.peek.h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GimboStartPeek"), w!(""), WS_POPUP, 0, 0, 10, 10, Some(a.menu.h), None, None, None)?;
         a.apply();
-        a.bar = Some(Taskbar::start(Look::from(&a.cfg), h, WM_CLICK));
+        a.bar = Some(Taskbar::start(a.look(), h, WM_CLICK));
         if fresh {
             a.dirty.0 = true;
         }
@@ -1472,13 +1604,12 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
         hook::start(h, WM_TOGGLE);
         let _watch = hook::watch_native(WM_NATIVE);
         let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
-        EXPLORER.store(RegisterWindowMessageW(w!("TaskbarCreated")), Relaxed);
         watch_shell(h);
         SetTimer(Some(h), T_UPDATE, 60_000, None);
         if fresh {
             SetTimer(Some(h), T_SAVE, 600, None);
         }
-        update::cleanup();
+        with(|a| update::cleanup(&a.update));
         if first_settings || (fresh && open == 0) {
             crate::settings::open(0);
         } else if open == 1 {
@@ -1828,5 +1959,40 @@ mod tests {
         // no taskbar found: still somewhere sensible
         let (x, y) = placement(&c, &r(0, 0, 1920, 1080), &r(0, 0, 1920, 1080), None, 330, 470, 1.0, true);
         assert_eq!((x, y), (795, 601));
+    }
+    #[test]
+    fn a_list_with_holes() {
+        let mut a = demo(0);
+        let app = |n: &str| apps::App { key: n.into(), name: n.into(), target: format!("{n}.lnk"), folder: String::new(), aumid: String::new() };
+        let say = |a: &mut App, v: Vec<apps::App>, whole| {
+            *a.scanned.lock().unwrap() = Some((v, whole));
+            a.scan_done();
+        };
+        a.usage = Default::default();
+        a.fresh = true;
+        say(&mut a, vec![], false);
+        assert!(!a.ready && a.fresh);
+        say(&mut a, vec![app("editor")], false);
+        assert!(a.ready && a.fresh && a.apps.len() == 1 && a.cfg.pins.is_empty() && a.usage.seen.is_empty());
+        say(&mut a, vec![app("editor"), app("paint")], true);
+        assert!(!a.fresh && a.apps.len() == 2 && a.cfg.is_pinned("paint.lnk") && !a.usage.is_new("paint.lnk", util::unix_now()));
+        say(&mut a, vec![app("editor")], false);
+        assert_eq!(a.apps.len(), 2);
+        // it stays that way: then that is all there is
+        for _ in 0..6 {
+            say(&mut a, vec![], false);
+        }
+        assert!(a.short_scans > 5 && a.apps.len() == 2);
+    }
+    #[test]
+    fn taking_back_leaves_quiet_changes() {
+        let mut a = demo(3);
+        let id = a.cfg.add_page("Seite").unwrap();
+        a.changed();
+        a.do_act(Act::Unpin("demo!1".into()));
+        a.cfg.pages[0].name = "Arbeit".into();
+        a.keep_quiet();
+        a.do_act(Act::Undo);
+        assert!(a.cfg.is_pinned("demo!1") && a.cfg.pages[0].id == id && a.cfg.pages[0].name == "Arbeit");
     }
 }

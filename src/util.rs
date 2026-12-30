@@ -72,10 +72,6 @@ pub fn is_away(m: &std::fs::Metadata) -> bool {
     // OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
     std::os::windows::fs::MetadataExt::file_attributes(m) & (0x1000 | 0x40000 | 0x400000) != 0
 }
-/// Reading this file may take long.
-pub fn is_slow(p: &str) -> bool {
-    is_remote(p) || std::fs::metadata(expand(p)).is_ok_and(|m| is_away(&m))
-}
 /// Is it a folder? For the network the name decides, so no window waits.
 pub fn is_dir(p: &std::path::Path) -> bool {
     if is_remote(&p.to_string_lossy()) { p.extension().is_none() } else { p.is_dir() }
@@ -217,7 +213,8 @@ pub fn fold(s: &str) -> String {
             'ç' => out.push('c'),
             'ñ' => out.push('n'),
             'ß' => out.push_str("ss"),
-            '\u{307}' => {}
+            // signs of a letter written in two parts, as the Mac does
+            '\u{300}'..='\u{36F}' => {}
             _ => out.push(c),
         }
     }
@@ -279,5 +276,9 @@ mod tests {
         write_safe(&p, b"bb").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"bb");
         std::fs::remove_file(&p).unwrap();
+    }
+    #[test]
+    fn letters_in_two_parts() {
+        assert_eq!(fold("U\u{308}bung e\u{301}"), fold("\u{dc}bung \u{e9}"));
     }
 }

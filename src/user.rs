@@ -13,13 +13,17 @@ use windows::core::PWSTR;
 use crate::app::User;
 use crate::util;
 
-/// May ask the network (accounts of a company), so never on the thread of the windows.
+/// May ask the network (accounts of a company), so never on the thread of the windows. The name is
+/// asked for once.
 pub fn read() -> User {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    User { name: NAME.get_or_init(name).clone(), picture: picture().map(Arc::new), small: None }
+}
+fn name() -> String {
     let mut b = [0u16; 256];
     let mut n = b.len() as u32;
     let full = if unsafe { GetUserNameExW(NameDisplay, Some(PWSTR(b.as_mut_ptr())), &mut n) } { util::from_wide(&b) } else { String::new() };
-    let name = if full.trim().is_empty() { std::env::var("USERNAME").unwrap_or_default() } else { full };
-    User { name, picture: picture().map(Arc::new) }
+    if full.trim().is_empty() { std::env::var("USERNAME").unwrap_or_default() } else { full }
 }
 
 fn sid() -> Option<String> {

@@ -64,6 +64,17 @@ pub struct Popup {
     pub from_settings: bool,
     /// a folder is being read; answers to older questions are ignored
     pub asked: u32,
+    /// text, view and page of the menu when a folder was asked for
+    pub during: (String, crate::menu::View, u32),
+}
+
+/// A folder that was read: which question it answers, the way there, what is in it (path, is it
+/// a folder, name) and how many more there are.
+pub struct Folder {
+    turn: u32,
+    dir: PathBuf,
+    way: Vec<PathBuf>,
+    items: std::io::Result<(Vec<(PathBuf, bool, String)>, usize)>,
 }
 
 const ROW: f32 = 32.0;
@@ -119,47 +130,67 @@ impl App {
     /// Reads a folder on another thread; the menu opens when the answer is there.
     pub fn folder_popup(&mut self, dir: PathBuf, r: Rect) {
         self.anchor_popup(r, self.menu.h, self.menu.scale, false);
-        self.popup.path.clear();
-        self.read_folder(dir);
+        self.read_folder(dir, Vec::new());
     }
-    pub fn read_folder(&mut self, dir: PathBuf) {
+    /// `way`: the folders walked through before this one.
+    pub fn read_folder(&mut self, dir: PathBuf, way: Vec<PathBuf>) {
         self.popup.asked += 1;
+        self.popup.during = (self.menu.q.text(), self.menu.view, self.menu.page);
         let (turn, slot, h) = (self.popup.asked, self.folder.clone(), self.main.0 as isize);
         crate::util::spawn_com("folder", move || {
-            let v = list(&dir)
-                .into_iter()
-                .map(|(p, is_dir)| {
+            let items = list(&dir).map(|(v, more)| {
+                let v = v.into_iter().map(|(p, is_dir)| {
                     let n = if is_dir { None } else { crate::apps::item(&p.to_string_lossy()).ok().map(|i| crate::apps::display_name(&i)).filter(|n| !n.is_empty()) };
                     let n = n.unwrap_or_else(|| name(&p));
                     (p, is_dir, n)
-                })
-                .collect();
-            *slot.lock().unwrap() = Some((turn, dir, v));
+                });
+                (v.collect(), more)
+            });
+            {
+                // a slow answer never takes the place of a later one
+                let mut s = slot.lock().unwrap();
+                if s.as_ref().is_none_or(|f| f.turn < turn) {
+                    *s = Some(Folder { turn, dir, way, items });
+                }
+            }
             unsafe {
                 let _ = PostMessageW(Some(HWND(h as *mut _)), crate::app::WM_FOLDER, WPARAM(0), LPARAM(0));
             }
         });
     }
     pub fn folder_ready(&mut self) {
-        let Some((turn, dir, v)) = self.folder.lock().unwrap().take() else { return };
-        if turn != self.popup.asked || !(self.menu.shown || self.popup.shown) {
+        let Some(Folder { turn, dir, way, items: got }) = self.folder.lock().unwrap().take() else { return };
+        // typed on or gone elsewhere meanwhile: nobody waits for it any more
+        let same = self.popup.during == (self.menu.q.text(), self.menu.view, self.menu.page);
+        if turn != self.popup.asked || !same || !(self.menu.shown || self.popup.shown) {
             return;
         }
         let mut items = Vec::new();
+        self.popup.path = way;
         if let Some(up) = self.popup.path.last() {
             items.push(Item::new('\u{E72B}', &name(up), Act::Back));
         }
         items.push(Item::new('\u{E838}', tr("Ordner öffnen", "Open folder"), Act::Go(Go::Open(dir.to_string_lossy().into_owned()))));
-        let empty = v.is_empty();
-        for (i, (p, is_dir, label)) in v.into_iter().enumerate() {
+        let line = match &got {
+            Ok((v, _)) if v.is_empty() => Some(tr("Der Ordner ist leer", "The folder is empty").to_string()),
+            Ok((_, 0)) => None,
+            Ok((_, n)) => Some(format!("{n} {}", tr("weitere im Ordner", "more in the folder"))),
+            Err(e) => {
+                crate::util::log(&format!("{}: {e}", dir.display()));
+                Some(tr("Der Ordner ist nicht erreichbar", "The folder cannot be reached").to_string())
+            }
+        };
+        let more = got.as_ref().is_ok_and(|g| g.1 > 0);
+        for (i, (p, is_dir, label)) in got.map(|g| g.0).unwrap_or_default().into_iter().enumerate() {
             let s = p.to_string_lossy().into_owned();
             let mut it = Item::new('\u{E8B7}', &label, if is_dir { Act::Drill(p) } else { Act::Go(Go::Open(s.clone())) });
             it.icon = s;
             it.sep = i == 0;
             items.push(it);
         }
-        if empty {
-            items.push(Item::new(' ', tr("Der Ordner ist leer", "The folder is empty"), Act::Nothing).line());
+        if let Some(l) = line {
+            let to = if more { Act::Go(Go::Open(dir.to_string_lossy().into_owned())) } else { Act::Nothing };
+            items.push(Item::new(if more { '\u{E838}' } else { ' ' }, &l, to).line());
         }
         self.popup.path.push(dir.clone());
         self.fill_popup(items, &name(&dir));
@@ -352,23 +383,27 @@ impl App {
     }
 }
 
+const MANY: usize = 300;
+
 fn name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned())
 }
 
-/// Folders first, both by name; hidden and system files stay out.
-fn list(dir: &Path) -> Vec<(PathBuf, bool)> {
+/// Folders first, both by name; hidden and system files stay out. The number: what is left out.
+fn list(dir: &Path) -> std::io::Result<(Vec<(PathBuf, bool)>, usize)> {
     use std::os::windows::fs::MetadataExt;
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut v: Vec<(bool, String, PathBuf)> = rd
+    let mut v: Vec<(bool, String, PathBuf)> = std::fs::read_dir(dir)?
         .flatten()
         .filter_map(|e| {
             let m = e.metadata().ok()?;
-            (m.file_attributes() & 0x6 == 0).then(|| (!m.is_dir(), crate::util::fold(&e.file_name().to_string_lossy()), e.path()))
+            // (a linked folder is one too)
+            let a = m.file_attributes();
+            (a & 0x6 == 0).then(|| (a & 0x10 == 0, crate::util::fold(&e.file_name().to_string_lossy()), e.path()))
         })
         .collect();
     v.sort();
-    v.into_iter().take(300).map(|(file, _, p)| (p, !file)).collect()
+    let more = v.len().saturating_sub(MANY);
+    Ok((v.into_iter().take(MANY).map(|(file, _, p)| (p, !file)).collect(), more))
 }
 
 #[cfg(test)]
@@ -379,8 +414,37 @@ mod tests {
         std::fs::create_dir_all(d.join("zz")).unwrap();
         std::fs::write(d.join("Ä.txt"), "").unwrap();
         std::fs::write(d.join("b.txt"), "").unwrap();
-        let v: Vec<_> = super::list(&d).into_iter().map(|(p, dir)| (super::name(&p), dir)).collect();
+        let (v, more) = super::list(&d).unwrap();
+        assert_eq!(more, 0);
+        let v: Vec<_> = v.into_iter().map(|(p, dir)| (super::name(&p), dir)).collect();
         assert_eq!(v, [("zz".into(), true), ("Ä.txt".into(), false), ("b.txt".into(), false)]);
-        let _ = std::fs::remove_dir_all(d);
+        for i in 0..302 {
+            std::fs::write(d.join(format!("x{i}")), "").unwrap();
+        }
+        let (v, more) = super::list(&d).unwrap();
+        assert_eq!((v.len(), more), (300, 5));
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(super::list(&d).is_err());
+    }
+    #[test]
+    fn an_answer_nobody_waits_for_any_more() {
+        use super::*;
+        let mut a = App::new(HWND::default(), crate::cfg::Loaded { cfg: Default::default(), locked: true, fresh: false }).unwrap();
+        a.demo = true;
+        a.menu.shown = true;
+        a.popup.asked = 3;
+        let say = |a: &mut App, turn, way: &[&str]| {
+            *a.folder.lock().unwrap() = Some(Folder { turn, dir: "B".into(), way: way.iter().map(PathBuf::from).collect(), items: Err(std::io::ErrorKind::NotFound.into()) });
+            a.folder_ready();
+            std::mem::take(&mut a.fx).iter().any(|f| matches!(f, Fx::PopupShow))
+        };
+        assert!(!say(&mut a, 2, &[]));
+        a.menu.q.insert("x");
+        assert!(!say(&mut a, 3, &[]));
+        a.menu.q.clear();
+        assert!(say(&mut a, 3, &["A"]));
+        // the way back is there, and nobody claims the folder were empty
+        assert_eq!(a.popup.path, [PathBuf::from("A"), "B".into()]);
+        assert!(a.popup.items.iter().any(|i| matches!(i.act, Act::Back)) && a.popup.items.last().unwrap().label != tr("Der Ordner ist leer", "The folder is empty"));
     }
 }

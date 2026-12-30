@@ -53,7 +53,9 @@ fn each(folder: &IShellItem, mut f: impl FnMut(IShellItem)) -> windows::core::Re
         loop {
             let mut got = [None];
             let mut n = 0;
-            if e.Next(&mut got, Some(&mut n)).is_err() || n == 0 {
+            // at the end it answers with nothing, not with an error
+            e.Next(&mut got, Some(&mut n))?;
+            if n == 0 {
                 return Ok(());
             }
             if let Some(i) = got[0].take() {
@@ -71,10 +73,17 @@ pub fn menu_folders() -> Vec<PathBuf> {
 pub fn clutter(name: &str, path: &str) -> bool {
     let n = util::fold(name);
     let p = path.to_ascii_lowercase();
-    if p.ends_with(".url") || p.ends_with(".ini") || p.ends_with(".txt") || p.ends_with(".html") || p.ends_with(".chm") || p.ends_with(".pdf") {
+    if p.ends_with(".ini") || p.ends_with(".txt") || p.ends_with(".html") || p.ends_with(".chm") || p.ends_with(".pdf") {
         return true;
     }
     ["uninstall", "deinstall", "entfernen", "remove "].iter().any(|w| n.starts_with(w)) || n.ends_with(" uninstall") || n.ends_with(" deinstallieren") || n.ends_with(" uninstaller")
+}
+
+/// A shortcut to a web page. Those of games lead to their launcher (steam://…) and are programs.
+fn web_page(url_file: &str) -> bool {
+    let b = std::fs::read(url_file).unwrap_or_default();
+    let to = String::from_utf8_lossy(&b).lines().find_map(|l| l.trim().split_once('=').filter(|(k, _)| k.trim().eq_ignore_ascii_case("url")).map(|(_, v)| v.trim().to_ascii_lowercase()));
+    to.is_none_or(|u| !u.contains(':') || ["http:", "https:", "file:", "mailto:"].iter().any(|p| u.starts_with(p)))
 }
 
 fn walk(dir: &Path, folder: &str, depth: u32, out: &mut Vec<App>) {
@@ -93,15 +102,16 @@ fn walk(dir: &Path, folder: &str, depth: u32, out: &mut Vec<App>) {
         } else if p.extension().is_some_and(|x| ["lnk", "url", "appref-ms", "exe"].iter().any(|k| x.eq_ignore_ascii_case(k))) {
             let name = item(&s).map(|i| display_name(&i)).unwrap_or_default();
             let name = name.trim_end_matches(".lnk").to_string();
-            if !name.is_empty() && !clutter(&name, &s) {
+            let web = p.extension().is_some_and(|x| x.eq_ignore_ascii_case("url")) && web_page(&s);
+            if !name.is_empty() && !web && !clutter(&name, &s) {
                 out.push(App { key: util::fold(&name), name, target: s, folder: folder.into(), aumid: String::new() });
             }
         }
     }
 }
 
-/// None when the shell gave nothing at all: that is an error, not a PC without programs.
-pub fn scan() -> Option<Vec<App>> {
+/// The programs, and whether that is all: right after signing in the shell may not be ready yet.
+pub fn scan() -> (Vec<App>, bool) {
     let mut out = Vec::new();
     for d in menu_folders() {
         walk(&d, "", 0, &mut out);
@@ -109,8 +119,8 @@ pub fn scan() -> Option<Vec<App>> {
     // names → app id, and the packaged apps themselves
     let mut ids: HashMap<String, String> = HashMap::new();
     let mut packaged = Vec::new();
-    if let Ok(f) = item("shell:AppsFolder") {
-        let r = each(&f, |i| {
+    let r = item("shell:AppsFolder").and_then(|f| {
+        each(&f, |i| {
             let (n, id) = (display_name(&i), parsing_name(&i));
             if n.is_empty() || id.is_empty() {
                 return;
@@ -120,10 +130,10 @@ pub fn scan() -> Option<Vec<App>> {
             } else {
                 ids.insert(n, id);
             }
-        });
-        if let Err(e) = r {
-            util::log(&format!("app folder: {e}"));
-        }
+        })
+    });
+    if let Err(e) = &r {
+        util::log(&format!("app folder: {e}"));
     }
     for a in &mut out {
         if let Some(id) = ids.get(&a.name) {
@@ -133,11 +143,9 @@ pub fn scan() -> Option<Vec<App>> {
     // a packaged app with its own shortcut appears once
     let have: HashSet<String> = out.iter().map(|a| a.key.clone()).collect();
     out.extend(packaged.into_iter().filter(|a| !have.contains(&a.key)));
-    if out.is_empty() {
-        return None;
-    }
     tidy(&mut out);
-    Some(out)
+    let whole = r.is_ok() && !out.is_empty();
+    (out, whole)
 }
 
 /// Sorted by name; the same program from both Start menu folders appears once.
@@ -243,18 +251,28 @@ mod tests {
     fn targets() {
         assert!(is_packaged("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
         assert!(!is_packaged(r"C:\Wow!\x.lnk"));
-        assert!(clutter("Uninstall Foo", "x.lnk") && clutter("Foo Website", "x.url") && !clutter("Foo", "x.lnk"));
+        assert!(clutter("Uninstall Foo", "x.lnk") && !clutter("Foo", "x.lnk"));
         assert!(!clutter("Uninstallator Pro", "x.exe") || clutter("Uninstall", "x.lnk"));
     }
     #[test]
     fn scans_this_pc() {
         std::thread::spawn(|| unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let v = scan().unwrap();
+            let (v, whole) = scan();
+            assert!(whole);
             assert!(v.len() > 5);
             assert!(v.iter().any(|a| is_packaged(&a.target)));
         })
         .join()
         .unwrap();
+    }
+    #[test]
+    fn games_are_no_web_pages() {
+        let p = std::env::temp_dir().join(format!("gimbo-start-{}.url", std::process::id()));
+        for (s, web) in [("[InternetShortcut]\r\nURL=steam://rungameid/730\r\n", false), ("[InternetShortcut]\r\nurl = https://x.org\r\n", true), ("[InternetShortcut]\r\nIconIndex=0\r\n", true)] {
+            std::fs::write(&p, s).unwrap();
+            assert_eq!(web_page(&p.to_string_lossy()), web, "{s}");
+        }
+        std::fs::remove_file(&p).unwrap();
     }
 }

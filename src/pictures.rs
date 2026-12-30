@@ -179,7 +179,7 @@ fn demo(icons: &Path) -> Result<App, String> {
     a.demo = true;
     a.ready = true;
     a.usage = Usage::default();
-    a.user = User { name: "Alex".into(), picture: None };
+    a.user = User { name: "Alex".into(), ..Default::default() };
     let mut v: Vec<PathBuf> = std::fs::read_dir(icons).map_err(|e| format!("{}: {e}", icons.display()))?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "png")).collect();
     v.sort();
     for p in &v {
@@ -193,7 +193,7 @@ fn demo(icons: &Path) -> Result<App, String> {
         a.apps.push(apps::App { key: util::fold(&name), name, target: target.clone(), folder: String::new(), aumid: String::new() });
         a.cfg.pin(&target);
     }
-    if a.apps.len() < 9 {
+    if a.apps.len() < 12 {
         return Err(format!("{}: PNG?", icons.display()));
     }
     a.apps.sort_by(|x, y| x.key.cmp(&y.key));

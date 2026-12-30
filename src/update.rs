@@ -53,12 +53,14 @@ pub struct State {
     pub status: Status,
     /// when GitHub last answered, unix seconds
     pub checked: u64,
+    /// where the program replaced by the update lies now
+    old: Option<PathBuf>,
     stop: Arc<AtomicBool>,
 }
 pub type Shared = Arc<Mutex<State>>;
 
 pub fn shared() -> Shared {
-    Arc::new(Mutex::new(State { status: Status::Idle, checked: 0, stop: Arc::new(AtomicBool::new(false)) }))
+    Arc::new(Mutex::new(State { status: Status::Idle, checked: 0, old: None, stop: Arc::new(AtomicBool::new(false)) }))
 }
 
 pub fn parse_version(s: &str) -> Option<Ver> {
@@ -100,14 +102,15 @@ pub fn check(state: &Shared, hwnd: HWND, msg: u32, quiet: bool) {
     spawn("update-check", move || {
         let r = fetch_latest();
         let mut s = st.lock().unwrap();
-        if r.is_ok() {
+        if matches!(r, Ok(Some(_))) {
             s.checked = util::unix_now();
         }
         // an update started meanwhile goes on
         if !busy(&s.status) || s.status == Status::Checking {
             s.status = match r {
                 Ok(Some(rel)) if rel.version > current() => Status::Available(rel),
-                Ok(_) => Status::Current,
+                Ok(Some(_)) => Status::Current,
+                Ok(None) => Status::Failed(tr("Auf GitHub liegt noch kein passendes Paket", "There is no matching package on GitHub yet").into()),
                 Err(e) => {
                     util::log(&format!("update check: {e}"));
                     if quiet && s.status != Status::Checking { s.status.clone() } else { Status::Failed(e) }
@@ -142,7 +145,8 @@ pub fn parse_release(j: &Value, key: &str) -> Option<Release> {
         return None;
     }
     let tag = j["tag_name"].as_str()?;
-    let version = parse_version(tag)?;
+    // "v1.3.0-beta" is not 1.3.0
+    let version = parse_version(tag).filter(|_| !tag.contains('-'))?;
     let notes = j["body"].as_str().unwrap_or("");
     for a in j["assets"].as_array()? {
         let (name, url) = (a["name"].as_str().unwrap_or(""), a["browser_download_url"].as_str().unwrap_or(""));
@@ -279,7 +283,7 @@ pub fn fetch(state: &Shared, rel: Release, hwnd: HWND, msg: u32, now: bool) {
     };
     let (st, h) = (state.clone(), hwnd.0 as isize);
     spawn("update-load", move || {
-        let r = stage(&st, &rel, h, msg, &stop).and_then(|exe| if now { put_in_place(&exe).map(|_| Status::Placed) } else { Ok(Status::Staged(rel, exe)) });
+        let r = stage(&st, &rel, h, msg, &stop).and_then(|exe| if now { put_in_place(&exe).map(|old| { st.lock().unwrap().old = Some(old); Status::Placed }) } else { Ok(Status::Staged(rel, exe)) });
         st.lock().unwrap().status = r.unwrap_or_else(|e| {
             util::log(&format!("update: {e}"));
             Status::Failed(e)
@@ -294,14 +298,40 @@ pub fn cancel(state: &Shared) {
 pub fn place_staged(state: &Shared) -> bool {
     let mut s = state.lock().unwrap();
     let Status::Staged(_, exe) = &s.status else { return false };
-    s.status = match put_in_place(exe) {
-        Ok(()) => Status::Placed,
+    let r = put_in_place(exe);
+    s.old = r.as_ref().ok().cloned();
+    s.status = match r {
+        Ok(_) => Status::Placed,
         Err(e) => {
             util::log(&format!("update: {e}"));
             Status::Failed(e)
         }
     };
     s.status == Status::Placed
+}
+
+/// The new version cannot be started: the one running gets its place back.
+pub fn take_back(state: &Shared) -> bool {
+    let Some(old) = state.lock().unwrap().old.take() else { return false };
+    let exe = util::exe_path();
+    let back = back(&old, &exe);
+    if let Err(e) = &back {
+        util::log(&format!("update: not taken back: {e}"));
+    } else {
+        set_display_version(&ver_text(current()));
+    }
+    back.is_ok()
+}
+fn back(old: &Path, exe: &Path) -> std::io::Result<()> {
+    let mut aside = exe.as_os_str().to_owned();
+    aside.push(".new");
+    // the virus scanner may have taken the new one away
+    let moved = std::fs::rename(exe, &aside).is_ok();
+    std::fs::rename(old, exe).inspect_err(|_| {
+        if moved {
+            let _ = std::fs::rename(&aside, exe);
+        }
+    })
 }
 
 fn exe_dir() -> PathBuf {
@@ -364,7 +394,10 @@ fn stage(st: &Shared, rel: &Release, h: isize, msg: u32, stop: &AtomicBool) -> R
 fn unzip(zip: &Path, to: &Path) -> bool {
     use std::os::windows::process::CommandExt;
     let tar = PathBuf::from(util::expand(r"%windir%\System32\tar.exe"));
-    std::process::Command::new(tar).arg("-xf").arg(zip).arg("-C").arg(to).creation_flags(0x0800_0000).status().is_ok_and(|s| s.success())
+    // (names below its folder: tar does not understand every sign in a user's name)
+    let at = zip.parent().unwrap_or(Path::new("."));
+    let here = |p: &Path| p.strip_prefix(at).unwrap_or(p).to_path_buf();
+    std::process::Command::new(tar).current_dir(at).arg("-xf").arg(here(zip)).arg("-C").arg(here(to)).creation_flags(0x0800_0000).status().is_ok_and(|s| s.success())
 }
 
 fn file_version(exe: &Path) -> Option<Ver> {
@@ -390,19 +423,19 @@ fn file_version(exe: &Path) -> Option<Ver> {
     }
 }
 
-fn put_in_place(new: &Path) -> Result<(), String> {
+fn put_in_place(new: &Path) -> Result<PathBuf, String> {
     let v = file_version(new);
-    swap(new, &util::exe_path())?;
+    let old = swap(new, &util::exe_path())?;
     if let Some(v) = v {
         set_display_version(&ver_text(v));
     }
-    Ok(())
+    Ok(old)
 }
 
 /// Copies the new program beside the running one (".new"), then only renames: the running one
 /// aside (".old", Windows allows that), the new one in its place. Ended halfway, at worst a
-/// ".new" is left over. On any error the old one comes back.
-fn swap(new: &Path, exe: &Path) -> Result<(), String> {
+/// ".new" is left over. On any error the old one comes back. Returns where the old one lies.
+fn swap(new: &Path, exe: &Path) -> Result<PathBuf, String> {
     let with = |x: &str| {
         let mut n = exe.as_os_str().to_owned();
         n.push(x);
@@ -433,7 +466,7 @@ fn swap(new: &Path, exe: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(&fresh);
         return Err(e.to_string());
     }
-    Ok(())
+    Ok(old)
 }
 
 /// The setup's entry in "Apps" shows the new version too; a portable copy elsewhere leaves it alone.
@@ -455,9 +488,15 @@ fn leftover(name: &str, exe: &str) -> bool {
     rest == ".new" || rest.strip_suffix(".old").is_some_and(|k| k.is_empty() || k.strip_prefix('.').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())))
 }
 /// Runs once after the start.
-pub fn cleanup() {
-    spawn("update-clean", || {
+pub fn cleanup(state: &Shared) {
+    let st = state.clone();
+    spawn("update-clean", move || {
         std::thread::sleep(std::time::Duration::from_secs(5));
+        // held until all is gone: no update begins in the middle of it
+        let s = st.lock().unwrap();
+        if busy(&s.status) && s.status != Status::Checking {
+            return;
+        }
         let exe = util::exe_path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         for e in std::fs::read_dir(exe_dir()).into_iter().flatten().flatten() {
             if leftover(&e.file_name().to_string_lossy(), &exe) {
@@ -607,5 +646,32 @@ mod tests {
         // an old signed package under a newer number
         assert!(!parse_release(&j(&sha, "v9.9.10"), RELEASE_KEY).unwrap().signed);
         assert!(!is_signed(&notes, "other.zip", &sha, RELEASE_KEY));
+    }
+    #[test]
+    fn the_old_version_comes_back() {
+        let d = dir("zurueck");
+        let (new, exe) = (d.join("neu.exe"), d.join(EXE));
+        std::fs::write(&new, "neu").unwrap();
+        std::fs::write(&exe, "alt").unwrap();
+        let old = swap(&new, &exe).unwrap();
+        back(&old, &exe).unwrap();
+        assert_eq!(read(&exe), "alt");
+        // the new one is gone altogether
+        let old = swap(&new, &exe).unwrap();
+        std::fs::remove_file(&exe).unwrap();
+        back(&old, &exe).unwrap();
+        assert_eq!(read(&exe), "alt");
+        assert!(back(&d.join("weg"), &exe).is_err() && read(&exe) == "alt");
+        let _ = std::fs::remove_dir_all(d);
+    }
+    #[test]
+    fn unpacks_below_any_name() {
+        let d = dir("zip").with_file_name(format!("gimbo-\u{65e5}\u{672c}-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("neu")).unwrap();
+        std::fs::write(d.join(EXE), "x").unwrap();
+        let tar = util::expand(r"%windir%\System32\tar.exe");
+        assert!(std::process::Command::new(tar).current_dir(&d).args(["-a", "-cf", "p.zip", EXE]).status().unwrap().success());
+        assert!(unzip(&d.join("p.zip"), &d.join("neu")) && read(&d.join("neu").join(EXE)) == "x");
+        let _ = std::fs::remove_dir_all(d);
     }
 }
