@@ -321,7 +321,7 @@ impl App {
                     let label = if line { tr("Trennlinie", "Line").to_string() } else if s.name.is_empty() { self.app_name(&s.target) } else { s.name.clone() };
                     let mv = |d: i32| Act::set(move |c: &mut Config| { let to = (i as i32 + d) as usize; if i < c.side.len() && to < c.side.len() { c.side.swap(i, to) } });
                     let mut g = Vec::new();
-                    if !line && known::folder_of(&s.target).is_some_and(|d| d.is_dir()) {
+                    if !line && known::folder_of(&s.target).is_some_and(|d| util::is_dir(&d)) {
                         g.push(('\u{E8FD}', Act::SideMenu(s.target.clone()), true));
                     }
                     g.push(('\u{E70E}', mv(-1), i > 0));
@@ -452,7 +452,7 @@ impl App {
             Status::Available(r) if r.signed => vec![(tr("Jetzt aktualisieren", "Update now").to_string(), Act::Do(Do::Install), true)],
             Status::Available(_) => {
                 sub += tr(". Ohne gültige Signatur, wird nicht installiert.", ". Without a valid signature, it is not installed.");
-                vec![(tr("Seite öffnen", "Open page").to_string(), link("/releases"), false)]
+                vec![(tr("Seite öffnen", "Open page").to_string(), link("/releases"), false), button(tr("Jetzt prüfen", "Check now"), Do::Check)]
             }
             Status::Staged(..) => vec![(tr("Jetzt neu starten", "Restart now").to_string(), Act::Do(Do::Install), true)],
             Status::Loading { .. } => vec![button(tr("Abbrechen", "Cancel"), Do::Cancel)],
@@ -580,8 +580,13 @@ impl App {
         let mut y = 20.0 - self.set.at;
         self.gfx.text(pages()[self.set.page].1, rc(x, y, cw, 34.0), f(22.0).semi(), t.text, Al::L);
         y += 46.0;
-        if !self.set.note.is_empty() {
-            let n = self.set.note.clone();
+        let locked = self.locked && !self.demo;
+        if locked || !self.set.note.is_empty() {
+            let n = if locked {
+                tr("Die Datei mit den Einstellungen war beim Start gesperrt. Änderungen gelten nur, bis Gimbo Start endet. Bitte Gimbo Start neu starten.", "The settings file was locked at the start. Changes last only until Gimbo Start ends. Please restart Gimbo Start.").to_string()
+            } else {
+                self.set.note.clone()
+            };
             let hh = self.gfx.measure(&n, f(12.5).wrap(), cw - 32.0).1 + 18.0;
             self.gfx.round(rc(x, y, cw, hh), 8.0, t.link.a(0.16));
             self.gfx.text(&n, rc(x + 16.0, y + 9.0, cw - 32.0, hh), f(12.5).wrap(), t.text, Al::L);
@@ -1336,15 +1341,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         }
                         SetCapture(h);
                     }
-                    WM_LBUTTONUP => {
-                        let _ = ReleaseCapture();
-                    }
+                    WM_LBUTTONUP => {}
                     _ => app::watch_leave(h),
                 }
                 app::with(|a| {
                     let k = a.set.scale;
                     a.set_mouse(m, loword(l.0) as f32 / k, hiword(l.0) as f32 / k)
                 });
+                // afterwards: it sends WM_CAPTURECHANGED at once, which forgets what was pressed
+                if m == WM_LBUTTONUP {
+                    let _ = ReleaseCapture();
+                }
             }
             WM_MOUSELEAVE_ => {
                 app::with(|a| a.set_mouse(m, -1.0, -1.0));
@@ -1632,7 +1639,7 @@ pub fn update_tick() {
                 update::fetch(&a.update, r, a.main, app::WM_UPDATE, false);
             }
             (Updates::Auto, Status::Staged(..)) => return !a.menu.shown && a.set.h.is_invalid() && idle_secs() > 120 && update::place_staged(&a.update),
-            (_, Status::Idle | Status::Current | Status::Failed(_)) if now.saturating_sub(a.usage.update_checked) > 86_400 => {
+            (_, Status::Idle | Status::Current | Status::Failed(_) | Status::Available(_)) if now.saturating_sub(a.usage.update_checked) > 86_400 => {
                 // once a day, whatever comes of it: no storm of requests while offline
                 a.usage.update_checked = now;
                 a.fx.push(Fx::SaveUsage);

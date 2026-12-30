@@ -122,7 +122,6 @@ pub struct Menu {
     pub mouse: (f32, f32),
     pub bar: Option<(usize, f32)>,
     pub surface: Option<Surface>,
-    pub closed_at: u64,
     pub limit: f32,
 }
 
@@ -281,6 +280,14 @@ impl App {
             let full = m.cells.iter().filter(|c| c.pane == p).map(|c| c.r.bottom() - m.panes[p].r.y).fold(0.0, f32::max);
             m.panes[p].full = full;
             m.panes[p].at = keep[p].clamp(0.0, m.panes[p].max());
+        }
+        // the list may be shorter now
+        let gone = |s: Spot| matches!(s, Spot::Cell(i) if i >= m.cells.len());
+        if m.active.is_some_and(gone) {
+            m.active = None;
+        }
+        if m.down.is_some_and(|d| gone(d.0)) {
+            m.down = None;
         }
     }
 
@@ -794,7 +801,7 @@ impl App {
     }
 
     fn app_items(&mut self, v: &mut Vec<Item>, t: &str, pin: Option<(usize, usize)>) {
-        let is_dir = !crate::apps::is_packaged(t) && known::find(t).is_none() && std::path::Path::new(&util::expand(t)).is_dir();
+        let is_dir = !crate::apps::is_packaged(t) && known::find(t).is_none() && util::is_dir(std::path::Path::new(&util::expand(t)));
         let id = self.find_app(t).map(|a| a.aumid.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| {
             // a pin beside the Start menu: the program of the same name
             let k = util::fold(&self.app_name(t));
@@ -842,7 +849,7 @@ impl App {
         let Some(s) = self.cfg.side.get(n).cloned() else { return };
         v.push(Item::new('\u{E8E5}', tr("Öffnen", "Open"), Act::Launch(s.target.clone(), false)));
         let runs = matches!(known::find(&s.target), Some(k) if matches!(k.open, known::Open::Run(f, _) if f.ends_with(".exe") && f != "explorer.exe"));
-        let folder = known::folder_of(&s.target).filter(|_| !runs && !crate::apps::is_packaged(&s.target)).filter(|d| d.is_dir());
+        let folder = known::folder_of(&s.target).filter(|_| !runs && !crate::apps::is_packaged(&s.target)).filter(|d| util::is_dir(d));
         if runs || (folder.is_none() && known::find(&s.target).is_none()) {
             v.push(Item::new('\u{E7EF}', tr("Als Administrator", "As administrator"), Act::Launch(s.target.clone(), true)));
         }
@@ -1083,6 +1090,9 @@ impl App {
                 self.repaint_menu();
             }
             WM_RBUTTONUP => {
+                if self.menu.rename.is_some() {
+                    self.finish_rename(true);
+                }
                 let s = self.hit(x, y).or_else(|| self.head_at(x, y));
                 self.menu.active = s.filter(|s| !matches!(s, Spot::Cell(i) if self.menu.cells[*i].kind == Kind::Head));
                 self.context(s, rc(x, y, 0.0, 0.0));
@@ -1268,14 +1278,7 @@ impl App {
             if self.cfg.mono_icons || k.folder().is_none() && !matches!(k.open, known::Open::Run(f, _) if f.ends_with(".exe")) {
                 return self.gfx.glyph(k.glyph, r, (size * 0.8).round().max(15.0), t.text);
             }
-            let path = match &k.open {
-                known::Open::Folder(_) => k.folder().unwrap_or_default().to_string_lossy().into_owned(),
-                known::Open::Run(f, _) => ["%windir%\\", "%windir%\\System32\\", "%windir%\\System32\\WindowsPowerShell\\v1.0\\", "%localappdata%\\Microsoft\\WindowsApps\\"]
-                    .iter()
-                    .map(|d| util::expand(&format!("{d}{f}")))
-                    .find(|p| std::fs::symlink_metadata(p).is_ok())
-                    .unwrap_or_default(),
-            };
+            let path = known_icon(k);
             match self.icons.get(&path, px) {
                 Some(i) => self.gfx.image(&i, b, 1.0),
                 None => self.gfx.glyph(k.glyph, r, (size * 0.8).round().max(15.0), t.text),
@@ -1555,6 +1558,17 @@ fn has_arrow(c: &Cell) -> bool {
     c.kind == Kind::Row && matches!(c.what, What::App(..) | What::Hit(Hit::App(_) | Hit::File(..)))
 }
 
+/// The file whose icon stands for a place or tool of Windows.
+pub fn known_icon(k: &known::Known) -> String {
+    match &k.open {
+        known::Open::Folder(_) => k.folder().unwrap_or_default().to_string_lossy().into_owned(),
+        known::Open::Run(f, _) => ["%windir%\\", "%windir%\\System32\\", "%windir%\\System32\\WindowsPowerShell\\v1.0\\", "%localappdata%\\Microsoft\\WindowsApps\\"]
+            .iter()
+            .map(|d| util::expand(&format!("{d}{f}")))
+            .find(|p| std::fs::symlink_metadata(p).is_ok())
+            .unwrap_or_default(),
+    }
+}
 pub fn power_name(p: PowerDo) -> &'static str {
     match p {
         PowerDo::Menu => tr("Auswahl zeigen", "Show choices"),

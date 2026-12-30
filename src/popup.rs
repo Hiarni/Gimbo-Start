@@ -126,7 +126,14 @@ impl App {
         self.popup.asked += 1;
         let (turn, slot, h) = (self.popup.asked, self.folder.clone(), self.main.0 as isize);
         crate::util::spawn_com("folder", move || {
-            let v = list(&dir);
+            let v = list(&dir)
+                .into_iter()
+                .map(|(p, is_dir)| {
+                    let n = if is_dir { None } else { crate::apps::item(&p.to_string_lossy()).ok().map(|i| crate::apps::display_name(&i)).filter(|n| !n.is_empty()) };
+                    let n = n.unwrap_or_else(|| name(&p));
+                    (p, is_dir, n)
+                })
+                .collect();
             *slot.lock().unwrap() = Some((turn, dir, v));
             unsafe {
                 let _ = PostMessageW(Some(HWND(h as *mut _)), crate::app::WM_FOLDER, WPARAM(0), LPARAM(0));
@@ -144,9 +151,8 @@ impl App {
         }
         items.push(Item::new('\u{E838}', tr("Ordner öffnen", "Open folder"), Act::Go(Go::Open(dir.to_string_lossy().into_owned()))));
         let empty = v.is_empty();
-        for (i, (p, is_dir)) in v.into_iter().enumerate() {
+        for (i, (p, is_dir, label)) in v.into_iter().enumerate() {
             let s = p.to_string_lossy().into_owned();
-            let label = if is_dir { name(&p) } else { crate::apps::item(&s).map(|i| crate::apps::display_name(&i)).ok().filter(|n| !n.is_empty()).unwrap_or_else(|| name(&p)) };
             let mut it = Item::new('\u{E8B7}', &label, if is_dir { Act::Drill(p) } else { Act::Go(Go::Open(s.clone())) });
             it.icon = s;
             it.sep = i == 0;

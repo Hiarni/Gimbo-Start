@@ -169,7 +169,9 @@ fn number(s: &str) -> Option<f64> {
             let sep = s[i..].chars().next()?;
             let same = s.matches(sep).count();
             let whole: String = s[..i].chars().filter(char::is_ascii_digit).collect();
-            if same > 1 { s.chars().filter(char::is_ascii_digit).collect() } else { format!("{whole}.{}", &s[i + 1..]) }
+            // "1.000" is a thousand in German, "0.125" and "1.5" are not
+            let german = util::german() && sep == '.' && s.len() - i == 4 && (1..=3).contains(&whole.len()) && !whole.starts_with('0');
+            if same > 1 || german { s.chars().filter(char::is_ascii_digit).collect() } else { format!("{whole}.{}", &s[i + 1..]) }
         }
     };
     if t == "." { None } else { t.parse().ok() }
@@ -201,7 +203,7 @@ pub fn command(s: &str) -> Option<(String, String)> {
     let b = whole.as_bytes();
     // drives only: a network name would be looked up on every key
     if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
-        return Path::new(&whole).exists().then_some((whole, String::new()));
+        return (util::is_remote(&whole) || Path::new(&whole).exists()).then_some((whole, String::new()));
     }
     if whole.starts_with(r"\\") && whole.len() > 4 {
         return Some((whole, String::new()));
@@ -221,7 +223,7 @@ fn on_path(name: &str) -> Option<String> {
         if l > 0 && l < b.len() {
             let p = util::from_wide(&b);
             // without its ending the name alone may be a file of another kind
-            if [".exe", ".msc", ".cpl", ".cmd", ".bat"].iter().any(|e| p.to_ascii_lowercase().ends_with(e)) && !Path::new(&p).starts_with(std::env::current_dir().unwrap_or_default()) {
+            if [".exe", ".msc", ".cpl", ".cmd", ".bat"].iter().any(|e| p.to_ascii_lowercase().ends_with(e)) && Path::new(&p).parent() != std::env::current_dir().ok().as_deref() {
                 return Some(p);
             }
         }
@@ -542,6 +544,7 @@ mod tests {
         assert_eq!(calc(&("(".repeat(150) + "1+1")), None);
         assert_eq!(calc(&("2".to_string() + &"^-1".repeat(60))).is_some(), calc(&("2".to_string() + &"^-1".repeat(60))).is_some());
         util::set_german(true);
+        assert_eq!((calc("1.000*3"), calc("0.125*8"), calc("1.5*2")), (Some(3000.0), Some(1.0), Some(3.0)));
         assert_eq!((show_number(0.1 + 0.2), show_number(1e6), show_number(-0.0)), ("0,3".into(), "1000000".into(), "0".into()));
     }
     #[test]

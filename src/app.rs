@@ -11,7 +11,6 @@ use std::time::Instant;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
-use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -126,12 +125,14 @@ pub struct App {
     pub theme: Theme,
     pub texture: Option<Arc<Img>>,
     texture_of: String,
+    got_texture: Arc<Mutex<Option<(String, Option<Img>)>>>,
+    asked_texture: bool,
     pub user: User,
     pub demo: bool,
     pub fx: Vec<Fx>,
     pub bar: Option<Taskbar>,
     pub update: update::Shared,
-    pub folder: Arc<Mutex<Option<(u32, PathBuf, Vec<(PathBuf, bool)>)>>>,
+    pub folder: Arc<Mutex<Option<(u32, PathBuf, Vec<(PathBuf, bool, String)>)>>>,
     scanned: Arc<Mutex<Option<Scanned>>>,
     got_tasks: Arc<Mutex<Option<Vec<search::Task>>>>,
     scanning: bool,
@@ -186,6 +187,8 @@ impl App {
             theme: Theme::from(&cfg),
             texture: None,
             texture_of: String::new(),
+            got_texture: Default::default(),
+            asked_texture: false,
             user: User { name: std::env::var("USERNAME").unwrap_or_default(), picture: None },
             demo: false,
             fx: Vec::new(),
@@ -335,7 +338,19 @@ impl App {
     /// The background picture is in memory only while it is seen.
     pub fn load_texture(&mut self) {
         if self.texture.is_none() && !self.cfg.picture.is_empty() {
-            self.texture = crate::gfx::load_picture(&self.cfg.picture, 1400).map(Arc::new);
+            if !util::is_remote(&self.cfg.picture) || self.demo {
+                self.texture = crate::gfx::load_picture(&self.cfg.picture, 1400).map(Arc::new);
+                return;
+            }
+            // from the network: the menu does not wait for it
+            if std::mem::replace(&mut self.asked_texture, true) {
+                return;
+            }
+            let (p, slot, h) = (self.cfg.picture.clone(), self.got_texture.clone(), self.main.0 as isize);
+            util::spawn_com("picture", move || {
+                *slot.lock().unwrap() = Some((p.clone(), crate::gfx::load_picture(&p, 1400)));
+                post(h, WM_ICONS, 0);
+            });
         }
     }
 
@@ -618,7 +633,7 @@ pub fn show(tray: Option<isize>, view: View) {
         let found = a.bar.as_ref().map(|b| b.found()).unwrap_or_default();
         unsafe {
             let front = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
-            let on = |f: &crate::taskbar::Found| MonitorFromRect(&f.r, MONITOR_DEFAULTTOPRIMARY);
+            let on = crate::taskbar::monitor;
             // the taskbar clicked, else the one on the screen in use, else the main one
             let f = match tray {
                 Some(t) => found.iter().find(|f| f.tray == t),
@@ -704,7 +719,6 @@ pub fn hide() {
         // a name being typed is kept
         a.finish_rename(true);
         a.menu.shown = false;
-        a.menu.closed_at = unsafe { GetTickCount64() };
         if let Some(b) = &a.bar {
             b.set_open(false);
         }
@@ -722,13 +736,17 @@ pub fn hide() {
             // back to a small footprint
             a.menu.surface = None;
             a.menu.cells = Vec::new();
+            a.menu.active = None;
+            a.menu.down = None;
             a.menu.q.clear();
             a.finder.stop();
             a.gfx.trim();
             if a.set.h.is_invalid() {
-                a.texture = None;
+                if !util::is_remote(&a.cfg.picture) {
+                    a.texture = None;
+                }
                 let keep: std::collections::HashSet<String> =
-                    a.cfg.pins.iter().flat_map(|g| g.items.iter().map(|p| p.target.clone())).chain(a.cfg.side.iter().map(|s| s.target.clone())).chain(a.apps.iter().map(|x| x.target.clone())).collect();
+                    a.cfg.pins.iter().flat_map(|g| g.items.iter().map(|p| p.target.clone())).chain(a.cfg.side.iter().map(|s| s.target.clone())).chain(a.cfg.side.iter().filter_map(|s| crate::known::find(&s.target)).map(crate::menu::known_icon)).chain(a.apps.iter().map(|x| x.target.clone())).collect();
                 a.icons.trim(|t| keep.contains(t));
             }
         });
@@ -790,9 +808,7 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                     WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                         SetCapture(h);
                     }
-                    WM_LBUTTONUP => {
-                        let _ = ReleaseCapture();
-                    }
+                    WM_LBUTTONUP => {}
                     WM_MOUSEMOVE => watch_leave(h),
                     WM_RBUTTONDOWN | WM_MBUTTONDOWN => return LRESULT(0),
                     _ => {}
@@ -803,6 +819,10 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                         let (x, y) = at(l, a.menu.scale);
                         a.menu_mouse(m, x, y)
                     });
+                }
+                // afterwards: it sends WM_CAPTURECHANGED at once, which ends the dragging
+                if m == WM_LBUTTONUP {
+                    let _ = ReleaseCapture();
                 }
             }
             WM_MOUSELEAVE_ => {
@@ -891,7 +911,8 @@ fn watch_front(h: HWND) {
         let _ = GetCursorPos(&mut p);
         let over = GetAncestor(WindowFromPoint(p), GA_ROOT);
         let popup = peek(|a| a.popup.h).unwrap_or_default();
-        if GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 && over != h && over != popup {
+        // the start button closes the menu itself when it is let go
+        if GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 && over != h && over != popup && !crate::taskbar::is_button(WindowFromPoint(p)) {
             hide();
         }
     }
@@ -956,6 +977,14 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             }
             WM_ICONS => {
                 with(|a| {
+                    let got = a.got_texture.lock().unwrap().take();
+                    if let Some((p, i)) = got {
+                        a.asked_texture = false;
+                        if p == a.cfg.picture && i.is_some() {
+                            a.texture = i.map(Arc::new);
+                            a.repaint_menu();
+                        }
+                    }
                     if a.icons.collect() {
                         a.repaint_menu();
                         if a.popup.shown {
@@ -1012,7 +1041,8 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 _ => {}
             },
             WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
-                if l.0 != 0 && PCWSTR(l.0 as *const u16).to_string().is_ok_and(|s| s == "Environment") {
+                // only here it is a text; the colour message carries a number
+                if m == WM_SETTINGCHANGE && l.0 != 0 && PCWSTR(l.0 as *const u16).to_string().is_ok_and(|s| s == "Environment") {
                     // on its own thread: the network may be asked for the user's profile
                     std::thread::spawn(launch::refresh_environment);
                 }
@@ -1044,11 +1074,17 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 peek(|a| a.bar.take()).flatten().map(|b| b.stop());
                 PostQuitMessage(0);
             }
+            _ if m != 0 && m == EXPLORER.load(Relaxed) => {
+                // the Explorer started anew and knows nothing of our wish for messages
+                watch_shell(h);
+                SetTimer(Some(h), T_SCAN, 2500, None);
+            }
             _ => return DefWindowProcW(h, m, w, l),
         }
         LRESULT(0)
     }
 }
+static EXPLORER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// A click on the start button.
 fn click(kind: usize, tray: isize) {
@@ -1078,7 +1114,11 @@ fn click(kind: usize, tray: isize) {
 
 /// Asks to be told when programs are installed or removed.
 unsafe fn watch_shell(h: HWND) {
+    thread_local!(static ASKED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) });
     unsafe {
+        for id in ASKED.with(|v| v.take()) {
+            let _ = SHChangeNotifyDeregister(id);
+        }
         let names: Vec<String> = apps::menu_folders().into_iter().map(|p| p.to_string_lossy().into_owned()).chain(["shell:AppsFolder".to_string()]).collect();
         for n in names {
             let w = util::wide(&n);
@@ -1086,7 +1126,10 @@ unsafe fn watch_shell(h: HWND) {
             if SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut id, 0, None).is_ok() {
                 let e = SHChangeNotifyEntry { pidl: id, fRecursive: true.into() };
                 let what = SHCNE_CREATE | SHCNE_DELETE | SHCNE_RENAMEITEM | SHCNE_MKDIR | SHCNE_RMDIR | SHCNE_RENAMEFOLDER | SHCNE_UPDATEDIR | SHCNE_UPDATEITEM;
-                if SHChangeNotifyRegister(h, SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_RecursiveInterrupt | SHCNRF_NewDelivery, what.0 as i32, WM_SHELL, 1, &e) == 0 {
+                let id_of = SHChangeNotifyRegister(h, SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_RecursiveInterrupt | SHCNRF_NewDelivery, what.0 as i32, WM_SHELL, 1, &e);
+                if id_of != 0 {
+                    ASKED.with(|v| v.borrow_mut().push(id_of));
+                } else {
                     util::log(&format!("no change messages for {n}"));
                 }
                 windows::Win32::System::Com::CoTaskMemFree(Some(id as *const _));
@@ -1149,6 +1192,7 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
         hook::start(h, WM_TOGGLE);
         let _watch = hook::watch_native(WM_NATIVE);
         let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
+        EXPLORER.store(RegisterWindowMessageW(w!("TaskbarCreated")), Relaxed);
         watch_shell(h);
         SetTimer(Some(h), T_UPDATE, 60_000, None);
         if fresh {
@@ -1175,6 +1219,24 @@ mod tests {
     use super::*;
     fn r(l: i32, t: i32, rr: i32, b: i32) -> RECT {
         RECT { left: l, top: t, right: rr, bottom: b }
+    }
+    #[test]
+    fn a_removed_entry_is_no_longer_chosen() {
+        let mut a = App::new(HWND::default(), crate::cfg::Loaded { cfg: Config::default(), locked: true, fresh: false }).unwrap();
+        a.demo = true;
+        a.cfg.pin("demo!one");
+        a.menu.limit = 900.0;
+        a.build();
+        let n = a.menu.cells.len();
+        let last = a.cfg.side.last().unwrap().target.clone();
+        a.menu.active = Some(crate::menu::Spot::Cell(n - 1));
+        a.menu.down = Some((crate::menu::Spot::Cell(n - 1), 0.0, 0.0));
+        a.do_act(Act::SideRemove(last));
+        a.build();
+        assert!(a.menu.cells.len() < n);
+        assert!(a.menu.active.is_none() && a.menu.down.is_none());
+        a.menu_key(VK_TAB);
+        a.context(a.menu.active, crate::gfx::Rect::default());
     }
     #[test]
     fn stays_on_the_screen_at_every_edge() {

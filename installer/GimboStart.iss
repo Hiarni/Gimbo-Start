@@ -67,6 +67,8 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 de.Autostart=Mit Windows starten
 en.Autostart=Start with Windows
 de.Settings=Einstellungen und Anheftungen ebenfalls löschen?
+de.StillRunning=Gimbo Start läuft noch und lässt sich nicht beenden. Bitte beende es und starte das Setup erneut.
+en.StillRunning=Gimbo Start is still running and does not end. Please quit it and run the setup again.
 en.Settings=Delete settings and pins as well?
 
 [Tasks]
@@ -162,7 +164,8 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  EndApp();
+  if not EndApp() then
+    Result := CustomMessage('StillRunning');
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

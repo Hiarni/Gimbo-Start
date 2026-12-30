@@ -331,15 +331,32 @@ pub struct Usage {
     pub names: HashMap<String, String>,
     pub update_checked: u64,
     pub update_skip: String,
+    /// could not be read: not to be overwritten
+    #[serde(skip)]
+    pub locked: bool,
 }
 
 const NEW_FOR: u64 = 3 * 86_400;
 
 impl Usage {
     pub fn load() -> Usage {
-        std::fs::read(util::home_dir().join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        Usage::load_from(&util::home_dir().join("state.json"))
+    }
+    fn load_from(p: &std::path::Path) -> Usage {
+        for i in 0..4 {
+            match std::fs::read(p) {
+                Ok(b) => return serde_json::from_slice(&b).unwrap_or_default(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Usage::default(),
+                Err(e) if i == 3 => util::log(&format!("state.json cannot be read: {e}")),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(60 << i)),
+            }
+        }
+        Usage { locked: true, ..Default::default() }
     }
     pub fn save(&self) {
+        if self.locked {
+            return;
+        }
         if let Ok(b) = serde_json::to_vec(self) {
             if let Err(e) = util::write_safe(&util::home_dir().join("state.json"), &b) {
                 util::log(&format!("state.json not saved: {e}"));
@@ -447,7 +464,7 @@ mod tests {
         let d = dir("lock");
         let p = d.join("config.json");
         std::fs::create_dir(&p).unwrap();
-        assert!(load_from(&p).locked);
+        assert!(load_from(&p).locked && Usage::load_from(&p).locked);
         std::fs::remove_dir_all(d).unwrap();
     }
     #[test]

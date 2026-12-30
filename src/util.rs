@@ -59,6 +59,19 @@ pub fn known_folder(id: &GUID) -> Option<PathBuf> {
     }
 }
 
+/// On another computer: asking may take many seconds when that one is off.
+pub fn is_remote(p: &str) -> bool {
+    let b = p.as_bytes();
+    if p.starts_with(r"\\") {
+        return !p.starts_with(r"\\?\") && !p.starts_with(r"\\.\");
+    }
+    b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() && unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(windows::core::PCWSTR(wide(&format!("{}:\\", b[0] as char)).as_ptr())) } == 4
+}
+/// Is it a folder? For the network the name decides, so no window waits.
+pub fn is_dir(p: &std::path::Path) -> bool {
+    if is_remote(&p.to_string_lossy()) { p.extension().is_none() } else { p.is_dir() }
+}
+
 /// Settings, usage counters and log. GIMBO_START_HOME moves them (tests, second copy).
 pub fn home_dir() -> PathBuf {
     if let Some(h) = std::env::var_os("GIMBO_START_HOME").filter(|h| !h.is_empty()) {

@@ -57,6 +57,10 @@ fn main() {
         }
         return;
     }
+    // started by Windows the current folder is System32, by hand the one with the program
+    if let Some(d) = std::env::var_os("USERPROFILE") {
+        let _ = std::env::set_current_dir(d);
+    }
     std::panic::set_hook(Box::new(|i| util::log(&format!("crash: {i}"))));
     let cmd = if has("--quit") { 3 } else if has("--toggle") { 1 } else { 2 };
 

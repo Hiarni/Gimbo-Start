@@ -231,6 +231,25 @@ fn locate_thread(rx: Receiver<()>, found: Arc<Mutex<Vec<Found>>>) {
 
 // ---------------------------------------------------------------- the windows
 
+/// One of our buttons on a taskbar?
+pub fn is_button(h: HWND) -> bool {
+    class(h) == "GimboStartButton"
+}
+/// The screen a taskbar belongs to. A hidden one lies almost wholly beside its screen, so its
+/// place says nothing: the main taskbar is on the main screen, the others carry a note.
+pub fn monitor(f: &Found) -> windows::Win32::Graphics::Gdi::HMONITOR {
+    use windows::Win32::Graphics::Gdi::*;
+    unsafe {
+        let t = HWND(f.tray as *mut _);
+        if class(t) == "Shell_TrayWnd" {
+            return MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        }
+        let m = HMONITOR(GetPropW(t, w!("TaskbarMonitor")).0);
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !m.is_invalid() && GetMonitorInfoW(m, &mut i).as_bool() { m } else { MonitorFromRect(&f.r, MONITOR_DEFAULTTOPRIMARY) }
+    }
+}
+
 struct Button {
     h: HWND,
     f: Found,
@@ -622,8 +641,13 @@ unsafe extern "system" fn control(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             WM_DESTROY => PostQuitMessage(0),
             _ if m != 0 && with(|s| s.created == m) == Some(true) => {
                 // the Explorer started anew: its old windows and ours in them are gone
+                // (or only the scaling changed, then they are still there)
                 with(|s| {
-                    s.v.clear();
+                    for b in s.v.drain(..) {
+                        if IsWindow(Some(b.h)).as_bool() {
+                            let _ = DestroyWindow(b.h);
+                        }
+                    }
                     s.listen();
                 });
                 SetTimer(Some(h), T_MOVE, 700, None);
