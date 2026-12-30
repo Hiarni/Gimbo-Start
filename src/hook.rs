@@ -39,8 +39,7 @@ pub enum Do {
     /// keep the key from everyone else
     Eat,
     EatOpen,
-    /// a harmless key in between: Windows then does not see the Windows key as pressed alone
-    Mask,
+    /// with a harmless key in between: Windows then does not see the Windows key as pressed alone
     Open,
 }
 pub struct Now {
@@ -64,8 +63,8 @@ impl Keys {
                 }
                 self.win = true;
                 // with another key held already it is a combination, or meant for Windows
-                self.clean = n.win_key && !n.ctrl && !n.alt && !n.shift;
-                return if self.clean { Do::Mask } else { Do::Pass };
+                self.clean = n.win_key && !n.ctrl && !n.alt && !(n.shift && n.shift_native);
+                return Do::Pass;
             }
             let open = self.win && self.clean;
             self.win = false;
@@ -111,7 +110,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let is = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
                 let n = Now {
                     held: is(VIRTUAL_KEY(k.vkCode as u16)),
-                    shift: SHIFT_NATIVE.load(Relaxed) && is(VK_SHIFT),
+                    shift: is(VK_SHIFT),
                     ctrl: is(VK_CONTROL),
                     alt: is(VK_MENU),
                     win_key: WIN_KEY.load(Relaxed),
@@ -132,10 +131,12 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         open();
                         return LRESULT(1);
                     }
-                    Do::Mask => {
+                    Do::Open => {
+                        // Sent from in here a key arrives before the one being reported. So only at the
+                        // release it lies between press and release of the Windows key.
                         send(&[(NOTHING, false), (NOTHING, true)]);
+                        open();
                     }
-                    Do::Open => open(),
                 }
             }
         }
@@ -269,7 +270,7 @@ mod tests {
     #[test]
     fn alone_opens_combinations_do_not() {
         let mut k = Keys::default();
-        assert_eq!(k.step(VK_LWIN, true, &now()), Do::Mask);
+        assert_eq!(k.step(VK_LWIN, true, &now()), Do::Pass);
         assert_eq!(k.step(VK_LWIN, true, &Now { held: true, ..now() }), Do::Pass);
         assert_eq!(k.step(VK_LWIN, false, &now()), Do::Open);
         // Win+E
@@ -319,7 +320,7 @@ mod tests {
         k.step(VK_LWIN, true, &now());
         k.step(VK_L, true, &now());
         // the release went to the lock screen; the key is up in truth
-        assert_eq!(k.step(VK_LWIN, true, &now()), Do::Mask);
+        assert_eq!(k.step(VK_LWIN, true, &now()), Do::Pass);
         assert_eq!(k.step(VK_LWIN, false, &now()), Do::Open);
     }
     #[test]
@@ -330,7 +331,11 @@ mod tests {
         assert_eq!(k.step(VK_ESCAPE, true, &c), Do::Eat);
         assert_eq!(k.step(VK_ESCAPE, false, &now()), Do::Eat);
         assert_eq!(k.step(VK_ESCAPE, true, &now()), Do::Pass);
-        // task manager
+        // Shift+Win opens ours when Windows' own is not wanted, the task manager stays
+        let own = Now { shift: true, shift_native: false, ..now() };
+        k.step(VK_LWIN, true, &own);
+        assert_eq!(k.step(VK_LWIN, false, &own), Do::Open);
+        assert_eq!(k.step(VK_ESCAPE, true, &Now { ctrl: true, ..own }), Do::Pass);
         assert_eq!(k.step(VK_ESCAPE, true, &Now { shift: true, ..c }), Do::Pass);
     }
     #[test]
