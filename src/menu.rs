@@ -259,7 +259,8 @@ impl App {
         }
         let shown = self.groups_shown();
         let layout = self.cfg.layout;
-        let home = !self.searching() && self.menu.view == View::Home;
+        let find = self.searching();
+        let home = !find && self.menu.view == View::Home;
         let (row, side_n) = (self.row_h(), self.cfg.side.len());
         let limit = if self.menu.limit > 0.0 { self.menu.limit } else { 1400.0 };
         let top = self.search_top();
@@ -344,7 +345,7 @@ impl App {
                     spot = Some((side, y));
                     y += wh;
                 }
-                if c.all_button {
+                if c.all_button && !find {
                     m.all = rc(m.w - side - 104.0, y, 104.0, 28.0);
                 }
                 m.title = y;
@@ -375,7 +376,7 @@ impl App {
                 if wh > 0.0 {
                     spot = Some((side, end - wh));
                 }
-                if c.all_button {
+                if c.all_button && !find {
                     m.all = rc(m.w - side - 104.0, y, 104.0, 28.0);
                 }
                 m.title = y;
@@ -408,7 +409,7 @@ impl App {
                 m.panes[2].r = rc(x, m.hgt - foot + 6.0, m.power.x - 6.0 - x, 38.0);
             }
         }
-        m.cells.clear();
+        let old = std::mem::take(&mut m.cells);
         let over = layout == Layout::Tiles;
         if matches!(layout, Layout::Grid | Layout::Hub) {
             if home && tabs {
@@ -445,6 +446,9 @@ impl App {
             self.fill_all();
         } else {
             self.fill_home();
+            if self.page() == 0 && !self.menu.cells.iter().any(|c| c.pane == 0) {
+                self.fill_all();
+            }
         }
         if over {
             self.fill_pins(1, true);
@@ -456,13 +460,30 @@ impl App {
             m.panes[p].full = if p < 3 { full } else { 0.0 };
             m.panes[p].at = keep[p].clamp(0.0, m.panes[p].max());
         }
-        // the list may be shorter now
-        let gone = |s: Spot| matches!(s, Spot::Cell(i) if i >= m.cells.len());
-        if m.active.is_some_and(gone) {
-            m.active = None;
+        // the same entry may stand elsewhere now, and another one in its place
+        let now = |i: usize| {
+            let c = old.get(i)?;
+            let same = |n: &&Cell| n.what == c.what && n.kind == c.kind && n.pane == c.pane;
+            if m.cells.get(i).filter(same).is_some() {
+                return Some(i);
+            }
+            m.cells.iter().position(|n| same(&n)).or_else(|| {
+                // a pin that moved is known by its target
+                let What::App(t, Some(_)) = &c.what else { return None };
+                m.cells.iter().position(|n| n.pane == c.pane && matches!(&n.what, What::App(u, Some(_)) if u == t))
+            })
+        };
+        let spot = |s: Spot| if let Spot::Cell(i) = s { now(i).map(Spot::Cell) } else { Some(s) };
+        let (active, down) = (m.active.and_then(spot), m.down.and_then(|d| Some((spot(d.0)?, d.1, d.2))));
+        let drag = m.drag.as_ref().map(|d| now(d.cell));
+        (m.active, m.down) = (active, down);
+        match (drag, &mut m.drag) {
+            (Some(Some(i)), Some(d)) => d.cell = i,
+            (Some(None), _) => m.drag = None,
+            _ => {}
         }
-        if m.down.is_some_and(|d| gone(d.0)) {
-            m.down = None;
+        if find && m.active.is_none() {
+            m.active = m.cells.iter().position(|c| c.pane == 0 && selectable(c)).map(Spot::Cell);
         }
     }
 
@@ -473,11 +494,23 @@ impl App {
         v.extend(self.cfg.pages.iter().map(|p| (p.id, p.name.clone())));
         let plus = if v.len() <= MAX_PAGES { 28.0 } else { 0.0 };
         let ws: Vec<f32> = v.iter().map(|x| (self.gfx.width(&x.1, f(12.5).semi()) + 24.0).max(40.0)).collect();
-        let k = ((r.w - plus - 2.0 * v.len() as f32) / ws.iter().sum::<f32>()).min(1.0);
+        // only the long ones get shorter, down to an equal share
+        let (mut room, mut left, mut most) = (r.w - plus - 2.0 * v.len() as f32, ws.len(), f32::MAX);
+        let mut by: Vec<f32> = ws.clone();
+        by.sort_by(f32::total_cmp);
+        for w in by {
+            if w * left as f32 > room {
+                most = (room / left as f32).max(8.0);
+                break;
+            }
+            room -= w;
+            left -= 1;
+        }
         let mut x = r.x;
         for ((id, label), w) in v.into_iter().zip(ws) {
-            self.menu.cells.push(Cell { r: rc(x, r.y, w * k, r.h), pane: TABS, kind: Kind::Tab, what: What::Page(id), label, ..Default::default() });
-            x += w * k + 2.0;
+            let w = w.min(most);
+            self.menu.cells.push(Cell { r: rc(x, r.y, w, r.h), pane: TABS, kind: Kind::Tab, what: What::Page(id), label, ..Default::default() });
+            x += w + 2.0;
         }
         if plus > 0.0 {
             self.menu.cells.push(Cell { r: rc(x, r.y, 28.0, r.h), pane: TABS, kind: Kind::Sign, what: What::NewPage, ..Default::default() });
@@ -506,7 +539,7 @@ impl App {
                 self.push_head(0, tr("Häufig verwendet", "Most used"), What::Nothing);
                 let v: Vec<_> = v.into_iter().map(|t| (What::App(t, None), Pin::default())).collect();
                 self.push_apps(0, v, tiles);
-                if self.cfg.pins.iter().any(|g| !g.items.is_empty()) && self.cfg.pins.len() == 1 && self.cfg.pins[0].name.is_empty() && !self.cfg.pins[0].closed {
+                if self.cfg.pins.first().is_some_and(|g| !g.items.is_empty() && g.name.is_empty() && !g.closed) {
                     self.push_head(0, tr("Angeheftet", "Pinned"), What::Nothing);
                 }
             }
@@ -731,7 +764,7 @@ impl App {
         }
         if let Some((words, f)) = search::filter(&text, now, search::midnight(now)).filter(|_| self.cfg.find_files) {
             self.push_files(&util::fold(&words), Some(&f), 60);
-            if self.menu.cells.iter().all(|c| c.kind == Kind::Head) && self.finder.files.lock().unwrap().complete {
+            if self.menu.cells.iter().all(|c| c.kind == Kind::Head || c.pane != 0) && self.finder.files.lock().unwrap().complete {
                 self.push_row(0, What::Nothing, tr("Nichts gefunden", "Nothing found").into(), String::new(), 60.0).kind = Kind::Hint;
             }
             return;
@@ -805,7 +838,7 @@ impl App {
             let l = format!("{} {}", tr("Im Web suchen mit", "Search the web with"), search::engine_name(self.cfg.engine));
             self.push_row(0, What::Hit(Hit::Web), l, String::new(), row);
         }
-        if self.menu.cells.is_empty() {
+        if self.menu.cells.iter().all(|c| c.pane != 0) {
             self.push_row(0, What::Nothing, tr("Nichts gefunden", "Nothing found").into(), String::new(), 60.0).kind = Kind::Hint;
         }
     }
@@ -913,7 +946,8 @@ impl App {
             Spot::Cell(i) => self.menu.cells[i].r,
             s => self.spot_rect(s),
         };
-        let Some(from) = self.menu.active.filter(|a| all.contains(a)) else {
+        // (a group just folded out can no longer be chosen, but it is where one stands)
+        let Some(from) = self.menu.active.filter(|a| all.contains(a) || self.active_cell().is_some_and(clickable)) else {
             self.menu.active = if dy < 0.0 { all.iter().rev().find(|s| matches!(s, Spot::Cell(i) if self.menu.cells[*i].pane == 0)).copied() } else { all.first().copied() };
             self.show_active();
             return;
@@ -989,14 +1023,18 @@ impl App {
                         Some(t) => Go::Task(t.id.clone()),
                         None => return,
                     },
+                    Hit::File(p, false) if admin && runs(&p) => Go::Admin(p),
                     Hit::File(p, _) => Go::Open(p),
                     Hit::Sum(s) => Go::Copy(s),
                     Hit::Command(f, a) if a.is_empty() && admin => Go::Admin(f),
+                    Hit::Command(f, a) if admin => Go::RunAdmin(f, a),
                     Hit::Command(f, a) => Go::Run(f, a),
                     Hit::Web => Go::Run(search::web(self.cfg.engine, &self.menu.q.text()), String::new()),
                     Hit::Site(u) => Go::Run(u, String::new()),
                     Hit::Fill(s) => {
-                        self.menu.q = ui::Field::with(&s);
+                        // not marked: what is typed next belongs behind it
+                        self.menu.q.clear();
+                        self.menu.q.insert(&s);
                         return self.typed();
                     }
                     Hit::App(_) => return,
@@ -1135,7 +1173,7 @@ impl App {
                     }
                     What::Side(n) => self.side_items(&mut v, n),
                     What::Group(g) => {
-                        let n = self.cfg.pins.get(g).map_or(0, |g| g.items.len());
+                        let n = self.cfg.pins.get(g).map_or(0, |g| g.items.iter().filter(|p| !p.is_folder()).count());
                         if (2..=MANY).contains(&n) {
                             v.push(Item::new('\u{E768}', &format!("{} ({n})", tr("Alle starten", "Start all")), Act::LaunchAll(g)));
                         }
@@ -1241,7 +1279,7 @@ impl App {
         let id = self.find_app(t).map(|a| a.aumid.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| {
             // a pin beside the Start menu: the program of the same name
             let k = util::fold(&self.app_name(t));
-            self.apps.iter().find(|a| a.key == k).map(|a| a.aumid.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| crate::apps::aumid_of(t))
+            self.apps.iter().find(|a| a.key == k).map(|a| a.aumid.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| if util::is_remote(&util::expand(t)) { String::new() } else { crate::apps::aumid_of(t) })
         });
         for (n, p) in crate::apps::recent(&id).into_iter().take(6) {
             let mut i = Item::new('\u{E8A5}', &n, Act::Go(Go::Open(p.clone())));
@@ -1326,7 +1364,8 @@ impl App {
         }
         let grid = matches!(self.cfg.layout, Layout::Grid | Layout::Hub | Layout::Tiles);
         // left and right move in the text only while someone is writing in it
-        let in_text = self.searching() && !(vk == VK_RIGHT && self.menu.q.at_end()) && !(grid && self.menu.active.is_none());
+        let in_list = self.active_cell().map_or(self.menu.active.is_none(), |c| c.pane == 0);
+        let in_text = self.searching() && in_list && !(vk == VK_RIGHT && self.menu.q.at_end()) && !(grid && self.menu.active.is_none());
         match vk {
             VK_ESCAPE => {
                 if self.searching() {
@@ -1334,8 +1373,12 @@ impl App {
                     self.typed();
                 } else if self.menu.view == View::All {
                     self.toggle_all();
-                } else if self.menu.stack.take().is_some() {
+                } else if let Some(a) = self.menu.stack.take() {
+                    let some = self.menu.active.is_some();
                     self.build();
+                    if some && self.menu.active.is_none() {
+                        self.menu.active = self.menu.cells.iter().position(|c| c.what == What::Stack(a) && selectable(c)).map(Spot::Cell);
+                    }
                 } else {
                     self.fx.push(Fx::Hide);
                 }
@@ -1352,9 +1395,16 @@ impl App {
             VK_NEXT | VK_PRIOR if m.ctrl => self.step_page(vk == VK_PRIOR),
             VK_TAB if m.ctrl => self.step_page(m.shift),
             VK_NEXT | VK_PRIOR => {
-                let n = (self.menu.panes[0].r.h / self.row_h()) as i32 - 1;
-                for _ in 0..n.max(1) {
+                let h = self.active_cell().map_or(0.0, |c| c.r.h).max(self.row_h());
+                let n = (self.menu.panes[0].r.h / h) as i32 - 1;
+                for i in 0..n.max(1) {
+                    let was = (self.menu.active, self.active_cell().map(|c| c.pane));
                     self.go(0.0, if vk == VK_NEXT { 1.0 } else { -1.0 });
+                    // to the end of the list, not past it
+                    if i > 0 && self.active_cell().map(|c| c.pane) != was.1 {
+                        self.menu.active = was.0;
+                        break;
+                    }
                 }
             }
             VK_TAB => self.next_area(m.shift),
@@ -1537,6 +1587,9 @@ impl App {
                         self.drop_pin(d.from, to);
                     }
                     self.build();
+                    if self.menu.rename.is_some() {
+                        self.show_rename();
+                    }
                     return self.repaint_menu();
                 }
                 let s = self.hit(x, y);
@@ -1618,8 +1671,9 @@ impl App {
         let old = k.at;
         k.at = (k.at - delta * 72.0).clamp(0.0, k.max());
         if old != k.at {
-            if !self.menu.by_key {
-                self.menu.active = self.hit(x, y);
+            let s = self.hit(x, y);
+            if !self.menu.by_key && (s.is_some() || !self.searching()) {
+                self.menu.active = s;
             }
             self.repaint_menu();
         }
@@ -1636,7 +1690,8 @@ impl App {
                 (What::App(_, Some(a)) | What::Stack(a), Kind::Row | Kind::Tile) => (*a, c.kind == Kind::Tile),
                 (What::Group(g), _) => {
                     // onto a headline: to the front of the group
-                    if r.has(x, y) {
+                    // (scrolled away it lies below the tabs or the search field)
+                    if self.menu.panes[c.pane].r.has(x, y) && r.has(x, y) {
                         best = Some((-1.0, Drop::Before(at(*g, 0)), rc(r.x + 4.0, r.bottom() - 2.0, r.w - 8.0, 2.0)));
                     }
                     continue;
@@ -2115,6 +2170,7 @@ impl App {
             } else {
                 match self.cfg.pins.first() {
                     Some(g) if !g.name.is_empty() || g.closed => "",
+                    None => tr("Alle Programme", "All programs"),
                     _ => tr("Angeheftet", "Pinned"),
                 }
             };
@@ -2217,6 +2273,11 @@ fn selectable(c: &Cell) -> bool {
         Kind::Card => matches!(c.what, What::Widget(Widget::System | Widget::Note | Widget::Countdown)),
         _ => true,
     }
+}
+/// Files that can be started as administrator.
+fn runs(p: &str) -> bool {
+    let p = p.to_ascii_lowercase();
+    [".exe", ".lnk", ".msi", ".bat", ".cmd"].iter().any(|e| p.ends_with(e))
 }
 fn quoted(a: &str, b: &str) -> String {
     format!("{a} {}{b}{}", tr("„", "“"), tr("“", "”"))

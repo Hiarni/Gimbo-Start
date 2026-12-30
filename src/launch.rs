@@ -21,6 +21,8 @@ pub enum Go {
     Admin(String),
     /// program, parameters
     Run(String, String),
+    /// the same as administrator
+    RunAdmin(String, String),
     /// a control panel task by its item list
     Task(Vec<u8>),
     /// the Explorer with the file marked
@@ -87,6 +89,7 @@ fn run(g: &Go) -> windows::core::Result<()> {
             exec(verb, &apps::shell_name(t), "")
         }
         Go::Run(f, a) => exec("", &util::expand(f), &util::expand(a)),
+        Go::RunAdmin(f, a) => exec("runas", &util::expand(f), &util::expand(a)),
         Go::Task(id) => {
             let mut i = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOASYNC | SEE_MASK_INVOKEIDLIST, lpIDList: id.as_ptr() as *mut _, nShow: SW_SHOWNORMAL.0, ..Default::default() };
             unsafe { ShellExecuteExW(&mut i) }

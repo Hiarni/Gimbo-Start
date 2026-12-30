@@ -1520,6 +1520,86 @@ mod tests {
         assert!(!a.cfg.is_pinned("demo!one") && a.undo.is_empty());
     }
     #[test]
+    fn the_choice_stays_with_its_entry() {
+        use crate::menu::Spot;
+        use crate::cfg::{Pin, at};
+        let mut a = demo(5);
+        let inside = a.cfg.pins[0].items.split_off(3);
+        a.cfg.pins[0].items.insert(1, Pin { name: "O".into(), items: inside, ..Default::default() });
+        a.menu.stack = Some(at(0, 1));
+        a.build();
+        let last = a.menu.cells.iter().position(|c| matches!(c.what, What::App(_, Some(crate::cfg::At { j: Some(1), .. })))).unwrap();
+        a.menu.active = Some(Spot::Cell(last));
+        a.menu_key(VK_ESCAPE);
+        assert_eq!(a.active_cell().unwrap().what, What::Stack(at(0, 1)));
+        // a program installed meanwhile stands before it
+        let app = |n: &str| apps::App { key: n.into(), name: n.into(), target: format!("{n}.lnk"), folder: String::new(), aumid: String::new() };
+        a.apps = vec![app("bbb"), app("ccc")];
+        a.menu.view = View::All;
+        a.build();
+        let i = a.menu.cells.iter().rposition(|c| matches!(c.what, What::App(..))).unwrap();
+        a.menu.active = Some(Spot::Cell(i));
+        let was = a.active_cell().unwrap().what.clone();
+        a.apps.insert(0, app("aaa"));
+        a.build();
+        assert!(a.menu.active != Some(Spot::Cell(i)) && a.active_cell().unwrap().what == was);
+        // gone: nothing is chosen rather than its neighbour
+        a.apps.clear();
+        a.build();
+        assert!(a.menu.active.is_none());
+    }
+    #[test]
+    fn searching_by_keyboard() {
+        use crate::menu::Spot;
+        let mut a = demo(5);
+        (a.cfg.layout, a.cfg.all_button) = (Layout::Grid, true);
+        a.menu.q = ui::Field::with("demo");
+        a.typed();
+        assert!(a.menu.all.w == 0.0);
+        a.menu_key(VK_RIGHT);
+        assert!(a.menu.active != Some(Spot::All));
+        // from the side bar back to the hits, the caret stays at the end
+        a.cfg.layout = Layout::Slim;
+        a.menu.q.clear();
+        a.menu.q.insert("demo");
+        a.typed();
+        a.menu_key(VK_RIGHT);
+        assert!(a.active_cell().is_none_or(|c| c.pane != 0));
+        a.menu_key(VK_LEFT);
+        assert!(a.active_cell().is_some_and(|c| c.pane == 0) && a.menu.q.at_end());
+        // nothing found is said, tabs or not
+        a.cfg.add_page("S");
+        (a.cfg.layout, a.cfg.find_web, a.cfg.find_files, a.cfg.find_settings) = (Layout::Tiles, false, false, false);
+        a.menu.q = ui::Field::with("qqqqzz");
+        a.typed();
+        assert!(a.menu.cells.iter().any(|c| c.pane == 0 && c.kind == crate::menu::Kind::Hint));
+    }
+    #[test]
+    fn long_tabs_leave_room_for_short_ones() {
+        let mut a = demo(5);
+        a.cfg.add_page("A");
+        a.cfg.add_page(&"x".repeat(60));
+        a.build();
+        let w: Vec<f32> = a.menu.cells.iter().filter(|c| c.kind == crate::menu::Kind::Tab).map(|c| c.r.w).collect();
+        assert!(w[0] >= 40.0 && w[1] >= 40.0 && w[2] > w[1] && w.iter().sum::<f32>() < a.menu.w, "{w:?}");
+    }
+    #[test]
+    fn hidden_headlines_take_nothing() {
+        use crate::menu::Spot;
+        use crate::cfg::{Group, at};
+        let mut a = demo(12);
+        a.cfg.pins.push(Group { name: "B".into(), items: a.cfg.pins[0].items.clone(), ..Default::default() });
+        a.cfg.add_page("S");
+        a.menu.limit = 420.0;
+        a.build();
+        let tab = a.menu.cells.iter().position(|c| c.kind == crate::menu::Kind::Tab && c.what != What::Page(0)).unwrap();
+        let (t, head) = (a.spot_rect(Spot::Cell(tab)), a.menu.cells.iter().find(|c| c.what == What::Group(1)).unwrap().r);
+        a.menu.panes[0].at = head.y - t.y;
+        a.menu.drag = Some(crate::menu::Drag { from: at(0, 0), cell: 0, to: None, x: 0.0, y: 0.0, mark: Default::default() });
+        a.menu_mouse(WM_MOUSEMOVE, t.x + 10.0, t.y + 10.0);
+        assert!(matches!(a.menu.drag.as_ref().unwrap().to, Some(crate::menu::Drop::Page(_))));
+    }
+    #[test]
     fn dragging_a_row_by_mouse() {
         let mut a = demo(6);
         a.build();
