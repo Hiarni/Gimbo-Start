@@ -52,8 +52,9 @@ pub fn go(g: Go) {
 
 fn exec(verb: &str, file: &str, args: &str) -> windows::core::Result<()> {
     let (v, f, a) = (util::wide(verb), util::wide(file), util::wide(args));
-    // programs start in the user's folder, as from the Explorer, not in ours
-    let d = std::env::var("USERPROFILE").map(|d| util::wide(&d)).unwrap_or(vec![0]);
+    // programs start in their own folder, as from the Explorer; tools like cmd in the user's
+    let own = std::path::Path::new(file).parent().filter(|d| d.is_absolute() && !crate::search::in_path(d)).map(|d| d.to_string_lossy().into_owned());
+    let d = own.or_else(|| std::env::var("USERPROFILE").ok()).map(|d| util::wide(&d)).unwrap_or(vec![0]);
     let mut i = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_INVOKEIDLIST_IF(verb),
@@ -143,7 +144,7 @@ pub fn copy(t: &str) {
     use windows::Win32::System::Memory::*;
     let w = util::wide(t);
     unsafe {
-        for _ in 0..10 {
+        for _ in 0..25 {
             if OpenClipboard(None).is_ok() {
                 let _ = EmptyClipboard();
                 if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2) {
@@ -162,12 +163,16 @@ pub fn copy(t: &str) {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
+    util::log("clipboard in use by another program, nothing copied");
 }
 pub fn paste() -> Option<String> {
     use windows::Win32::System::DataExchange::*;
     use windows::Win32::System::Memory::*;
     unsafe {
-        OpenClipboard(None).ok()?;
+        // another program may just be reading it
+        if !(0..10).any(|i| OpenClipboard(None).is_ok() || { std::thread::sleep(std::time::Duration::from_millis(5 * i)); false }) {
+            return None;
+        }
         let r = GetClipboardData(13).ok().and_then(|h| {
             let g = HGLOBAL(h.0);
             let p = GlobalLock(g) as *const u16;

@@ -83,7 +83,9 @@ fn near(w: &str, p: &str) -> bool {
 /// "12,5*3" → 37.5. Only for texts that are a sum, not for "7-zip" or "2024".
 pub fn calc(s: &str) -> Option<f64> {
     let t: Vec<char> = s.trim().trim_end_matches('=').chars().filter(|c| !c.is_whitespace()).collect();
-    if !t.iter().any(|c| c.is_ascii_digit()) || !t.iter().skip(1).any(|c| "+-*/^x×÷:%−".contains(*c)) || t.len() > 200 {
+    // error codes (0x80070005) and dates are looked for, not worked out
+    let date = t.len() == 10 && t.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == '-' } else { c.is_ascii_digit() });
+    if date || t.starts_with(&['0', 'x']) || !t.iter().any(|c| c.is_ascii_digit()) || !t.iter().skip(1).any(|c| "+-*/^x×÷:%−".contains(*c)) || t.len() > 200 {
         return None;
     }
     let mut p = Calc { t, i: 0, deep: 0 };
@@ -112,7 +114,9 @@ impl Calc {
             if self.t.get(self.i.wrapping_sub(1)) == Some(&'%') && self.t[at..self.i - 1].iter().all(|c| c.is_ascii_digit() || ",.".contains(*c)) {
                 r *= v;
             }
-            v = if o == '+' { v + r } else { v - r };
+            let s = if o == '+' { v + r } else { v - r };
+            // 0.1+0.2-0.3 is nothing, not what binary numbers leave over
+            v = if s.abs() < 1e-15 * v.abs().max(r.abs()) { 0.0 } else { s };
         }
         Some(v)
     }
@@ -152,7 +156,7 @@ impl Calc {
             while self.t.get(self.i).is_some_and(|c| c.is_ascii_digit() || *c == ',' || *c == '.') {
                 self.i += 1;
             }
-            number(&self.t[a..self.i].iter().collect::<String>())?
+            number(&self.t[a..self.i].iter().collect::<String>(), util::german())?
         };
         while self.eat("%").is_some() {
             v /= 100.0;
@@ -161,7 +165,11 @@ impl Calc {
     }
 }
 /// "1.234,5", "1,234.5", "0,5", "1.5": the last separator is the decimal one, unless it repeats.
-fn number(s: &str) -> Option<f64> {
+fn number(s: &str, german: bool) -> Option<f64> {
+    // a telephone number
+    if s.len() > 1 && s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let last = s.rfind([',', '.']);
     let t: String = match last {
         None => s.into(),
@@ -169,15 +177,22 @@ fn number(s: &str) -> Option<f64> {
             let sep = s[i..].chars().next()?;
             let same = s.matches(sep).count();
             let whole: String = s[..i].chars().filter(char::is_ascii_digit).collect();
-            // "1.000" is a thousand in German, "0.125" and "1.5" are not
-            let german = util::german() && sep == '.' && s.len() - i == 4 && (1..=3).contains(&whole.len()) && !whole.starts_with('0');
-            if same > 1 || german { s.chars().filter(char::is_ascii_digit).collect() } else { format!("{whole}.{}", &s[i + 1..]) }
+            // "1.000" is a thousand in German, "1,000" in English; "0.125" and "1.5" are not
+            let thousand = sep == if german { '.' } else { ',' } && s.len() - i == 4 && (1..=3).contains(&whole.len()) && !whole.starts_with('0');
+            // several of them part groups of three, or it is an address like 192.168.1.1
+            if same > 1 && !s.split(sep).enumerate().all(|(n, g)| g.bytes().all(|b| b.is_ascii_digit()) && if n == 0 { (1..=3).contains(&g.len()) } else { g.len() == 3 }) {
+                return None;
+            }
+            if same > 1 || thousand { s.chars().filter(char::is_ascii_digit).collect() } else { format!("{whole}.{}", &s[i + 1..]) }
         }
     };
     if t == "." { None } else { t.parse().ok() }
 }
 pub fn show_number(v: f64) -> String {
-    let mut s = if v != 0.0 && (v.abs() >= 1e15 || v.abs() < 1e-6) { format!("{v:e}") } else { format!("{v:.10}") };
+    // no more digits than such a number holds
+    let whole = if v.abs() >= 1.0 { v.abs().log10() as usize + 1 } else { 1 };
+    let n = 15usize.saturating_sub(whole).min(10);
+    let mut s = if v != 0.0 && (v.abs() >= 1e15 || v.abs() < 1e-6) { format!("{v:e}") } else { format!("{v:.n$}") };
     if s.contains('.') && !s.contains('e') {
         s = s.trim_end_matches('0').trim_end_matches('.').to_string();
     }
@@ -314,7 +329,7 @@ pub fn filter(s: &str, now: u64, midnight: u64) -> Option<(String, Filter)> {
                 "geandert" | "geaendert" | "modified" | "datum" | "date" => {
                     f.since = Some(match v.as_str() {
                         "heute" | "today" => midnight,
-                        "gestern" | "yesterday" => midnight.saturating_sub(86_400),
+                        "gestern" | "yesterday" => self::midnight(midnight.saturating_sub(3600)),
                         "woche" | "week" => now.saturating_sub(7 * 86_400),
                         "monat" | "month" => now.saturating_sub(31 * 86_400),
                         "jahr" | "year" => now.saturating_sub(366 * 86_400),
@@ -332,9 +347,24 @@ pub fn filter(s: &str, now: u64, midnight: u64) -> Option<(String, Filter)> {
     }
     any.then(|| (rest.join(" "), f))
 }
-pub fn midnight(now: u64) -> u64 {
-    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-    now.saturating_sub(t.wHour as u64 * 3600 + t.wMinute as u64 * 60 + t.wSecond as u64)
+/// When the local day of `t` began.
+pub fn midnight(t: u64) -> u64 {
+    midnight_in(None, t).unwrap_or(t)
+}
+fn midnight_in(zone: Option<*const windows::Win32::System::Time::TIME_ZONE_INFORMATION>, t: u64) -> Option<u64> {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::*;
+    let v = t.checked_add(11_644_473_600)?.checked_mul(10_000_000)?;
+    let mut f = FILETIME { dwLowDateTime: v as u32, dwHighDateTime: (v >> 32) as u32 };
+    let (mut utc, mut here) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    unsafe {
+        FileTimeToSystemTime(&f, &mut utc).ok()?;
+        SystemTimeToTzSpecificLocalTime(zone, &utc, &mut here).ok()?;
+        (here.wHour, here.wMinute, here.wSecond, here.wMilliseconds) = (0, 0, 0, 0);
+        TzSpecificLocalTimeToSystemTime(zone, &here, &mut utc).ok()?;
+        SystemTimeToFileTime(&utc, &mut f).ok()?;
+    }
+    (((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) / 10_000_000).checked_sub(11_644_473_600)
 }
 
 // ---------------------------------------------------------------- commands
@@ -364,12 +394,31 @@ pub fn command(s: &str) -> Option<(String, String)> {
     }
     on_path(file).map(|p| (p, args.trim().to_string()))
 }
+thread_local!(static DIRS: std::cell::RefCell<(std::ffi::OsString, Vec<String>)> = Default::default());
+/// The folders of PATH that can be asked on every key: none on the network.
+fn path_dirs<R>(f: impl FnOnce(&[String]) -> R) -> R {
+    let now = std::env::var_os("PATH").unwrap_or_default();
+    DIRS.with_borrow_mut(|d| {
+        if d.0 != now || d.1.is_empty() {
+            let all = format!(r"%windir%\System32;%windir%;{}", now.to_string_lossy());
+            d.1 = all.split(';').map(|p| util::expand(p.trim().trim_matches('"'))).filter(|p| Path::new(p).is_absolute() && !util::is_remote(p)).collect();
+            d.0 = now;
+        }
+        f(&d.1)
+    })
+}
+/// Programs of these folders are tools, not something with files of its own around it.
+pub fn in_path(dir: &Path) -> bool {
+    let d = dir.to_string_lossy();
+    path_dirs(|v| v.iter().any(|p| p.trim_end_matches('\\').eq_ignore_ascii_case(d.trim_end_matches('\\'))))
+}
 fn on_path(name: &str) -> Option<String> {
+    let dirs = util::wide(&path_dirs(|v| v.join(";")));
     let mut b = vec![0u16; 1024];
     let n = util::wide(name);
     for ext in [".exe", ".msc", ".cpl", ".cmd", ".bat"] {
         let e = util::wide(ext);
-        let l = unsafe { windows::Win32::Storage::FileSystem::SearchPathW(None, PCWSTR(n.as_ptr()), PCWSTR(e.as_ptr()), Some(&mut b), None) } as usize;
+        let l = unsafe { windows::Win32::Storage::FileSystem::SearchPathW(PCWSTR(dirs.as_ptr()), PCWSTR(n.as_ptr()), PCWSTR(e.as_ptr()), Some(&mut b), None) } as usize;
         if l > 0 && l < b.len() {
             let p = util::from_wide(&b);
             // without its ending the name alone may be a file of another kind
@@ -535,7 +584,7 @@ pub struct Files {
     pub full: bool,
 }
 
-const MAX_FILES: usize = 150_000;
+pub const MAX_FILES: usize = 150_000;
 
 pub struct Finder {
     pub files: Arc<Mutex<Files>>,
@@ -774,5 +823,38 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+    #[test]
+    fn numbers_of_both_languages() {
+        for (s, de, en) in [("1,000", Some(1.0), Some(1000.0)), ("1.000", Some(1000.0), Some(1.0)), ("0,125", Some(0.125), Some(0.125)), ("1.5", Some(1.5), Some(1.5)), ("1.234.567", Some(1_234_567.0), Some(1_234_567.0)), ("1.234,5", Some(1234.5), Some(1234.5)), ("192.168.1.1", None, None), ("1.2.3", None, None), ("030", None, None), ("0", Some(0.0), Some(0.0)), ("12,5", Some(12.5), Some(12.5))] {
+            assert_eq!((number(s, true), number(s, false)), (de, en), "{s}");
+        }
+        for s in ["0x80070005", "2026-12-31", "030-1234567", "192.168.1.1/24"] {
+            assert_eq!(calc(s), None, "{s}");
+        }
+        assert_eq!((calc("3x4"), calc("2026-12"), calc("0*3")), (Some(12.0), Some(2014.0), Some(0.0)));
+    }
+    #[test]
+    fn no_leftovers_of_binary_numbers() {
+        let show = |v: f64| show_number(v).replace(',', ".");
+        assert_eq!((show(1_234_567.1), show(calc("0,1+0,2-0,3").unwrap()), show(1.0 / 3.0), show(0.1 + 0.2)), ("1234567.1".into(), "0".into(), "0.3333333333".into(), "0.3".into()));
+        assert_eq!((show(1e-7), show(123_456_789_012_345.0), show(-2.5), show(1000.0)), ("1e-7".into(), "123456789012345".into(), "-2.5".into(), "1000".into()));
+    }
+    #[test]
+    fn days_begin_at_midnight_even_when_the_clocks_change() {
+        use windows::Win32::Foundation::SYSTEMTIME;
+        use windows::Win32::System::Time::TIME_ZONE_INFORMATION;
+        let on = |m: u16, h: u16| SYSTEMTIME { wMonth: m, wDay: 5, wHour: h, ..Default::default() };
+        let z = TIME_ZONE_INFORMATION { Bias: -60, StandardDate: on(10, 3), DaylightDate: on(3, 2), DaylightBias: -60, ..Default::default() };
+        let day = |t| midnight_in(Some(&z), t).unwrap();
+        // 28 March 2027, 10:00 summer time: the day began at 00:00 winter time
+        assert_eq!(day(1_806_220_800), 1_806_188_400);
+        // 31 October 2027, 10:00 winter time: it began in summer time
+        assert_eq!(day(1_824_973_200), 1_824_933_600);
+        assert!(midnight(util::unix_now()) <= util::unix_now());
+    }
+    #[test]
+    fn tools_are_told_from_programs() {
+        assert!(in_path(Path::new(&util::expand(r"%windir%\system32"))) && !in_path(Path::new(r"D:\Projekt")));
     }
 }

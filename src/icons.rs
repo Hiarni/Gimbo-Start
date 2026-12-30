@@ -26,15 +26,16 @@ struct Queue {
 pub struct Icons {
     have: HashMap<Key, Option<Arc<Img>>>,
     asked: HashSet<Key>,
-    q: Arc<(Mutex<Queue>, Condvar)>,
-    started: bool,
+    /// one worker for this PC, one for the network, which may keep it waiting
+    q: [Arc<(Mutex<Queue>, Condvar)>; 2],
+    started: [bool; 2],
     hwnd: isize,
     msg: u32,
 }
 
 impl Icons {
     pub fn new(hwnd: HWND, msg: u32) -> Icons {
-        Icons { have: HashMap::new(), asked: HashSet::new(), q: Default::default(), started: false, hwnd: hwnd.0 as isize, msg }
+        Icons { have: HashMap::new(), asked: HashSet::new(), q: Default::default(), started: [false; 2], hwnd: hwnd.0 as isize, msg }
     }
 
     /// The icon at `px` pixels, or None while it is on its way (or there is none).
@@ -49,9 +50,10 @@ impl Icons {
             return best.and_then(|(_, i)| i.clone());
         }
         if self.asked.insert(k.clone()) {
-            self.start();
-            self.q.0.lock().unwrap().todo.push_back(k);
-            self.q.1.notify_one();
+            let n = util::is_remote(&util::expand(target)) as usize;
+            self.start(n);
+            self.q[n].0.lock().unwrap().todo.push_back(k);
+            self.q[n].1.notify_one();
         }
         None
     }
@@ -63,7 +65,7 @@ impl Icons {
 
     /// Takes over what the worker finished; true when something came.
     pub fn collect(&mut self) -> bool {
-        let done = std::mem::take(&mut self.q.0.lock().unwrap().done);
+        let done: Vec<_> = self.q.iter().flat_map(|q| std::mem::take(&mut q.0.lock().unwrap().done)).collect();
         let any = !done.is_empty();
         for (k, i) in done {
             self.asked.remove(&k);
@@ -76,19 +78,21 @@ impl Icons {
     pub fn reset(&mut self) {
         self.have.clear();
         self.asked.clear();
-        self.q.0.lock().unwrap().todo.clear();
+        for q in &self.q {
+            q.0.lock().unwrap().todo.clear();
+        }
     }
-    /// Keeps the icons in use, drops those of files found by the search.
+    /// Keeps the icons in use, drops those of files found by the search. What had none is asked
+    /// again next time: the network may be there by then.
     pub fn trim(&mut self, keep: impl Fn(&str) -> bool) {
-        self.have.retain(|k, _| keep(&k.0));
+        self.have.retain(|k, i| i.is_some() && keep(&k.0));
     }
 
-    fn start(&mut self) {
-        if self.started {
+    fn start(&mut self, n: usize) {
+        if std::mem::replace(&mut self.started[n], true) {
             return;
         }
-        self.started = true;
-        let (q, h, msg) = (self.q.clone(), self.hwnd, self.msg);
+        let (q, h, msg) = (self.q[n].clone(), self.hwnd, self.msg);
         util::spawn_com("icons", move || {
             loop {
                 let k = {
@@ -122,8 +126,10 @@ impl Icons {
 
 impl Drop for Icons {
     fn drop(&mut self) {
-        self.q.0.lock().unwrap().quit = true;
-        self.q.1.notify_all();
+        for q in &self.q {
+            q.0.lock().unwrap().quit = true;
+            q.1.notify_all();
+        }
     }
 }
 
@@ -207,5 +213,14 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+    #[test]
+    fn a_missing_icon_is_asked_for_again() {
+        use super::*;
+        let mut i = Icons::new(HWND::default(), 0);
+        i.have.insert(("a".into(), 32), None);
+        i.have.insert(("b".into(), 32), Some(Arc::new(Img::new(1, 1, vec![0]))));
+        i.trim(|_| true);
+        assert!(!i.have.contains_key(&("a".into(), 32)) && i.have.contains_key(&("b".into(), 32)));
     }
 }

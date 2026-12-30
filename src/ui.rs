@@ -347,12 +347,15 @@ impl Field {
                 Some(vk == VK_X)
             }
             VK_V if m.ctrl && !m.alt => {
-                let s = crate::launch::paste().unwrap_or_default();
-                self.insert(s.lines().next().unwrap_or(""));
-                Some(true)
+                Some(self.paste(crate::launch::paste().as_deref()))
             }
             _ => None,
         }
+    }
+    /// The first line with something in it. Without one nothing changes: what is marked stays.
+    fn paste(&mut self, s: Option<&str>) -> bool {
+        let l = s.and_then(|s| s.lines().find(|l| !l.trim().is_empty()));
+        l.map(|l| self.insert(l)).is_some()
     }
     pub fn at_end(&self) -> bool {
         self.caret == self.t.len() && self.anchor == self.caret
@@ -441,5 +444,11 @@ mod tests {
             let t = Theme::menu(&Config { color: Some(own), ..Default::default() });
             assert!(contrast(t.text, t.base) >= 3.4 && contrast(t.text2, t.base) >= 3.4, "{own:x} {}", contrast(t.text2, t.base));
         }
+    }
+    #[test]
+    fn pasting_nothing_changes_nothing() {
+        let mut f = Field::with("abc");
+        assert!(!f.paste(None) && !f.paste(Some("\r\n \r\n")) && f.text() == "abc");
+        assert!(f.paste(Some("\r\nx\r\ny")) && f.text() == "x");
     }
 }

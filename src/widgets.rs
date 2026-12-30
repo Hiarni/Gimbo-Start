@@ -35,6 +35,8 @@ pub struct Stats {
     pub ram: Option<f32>,
     pub gpu: Option<f32>,
     pub drives: Vec<Drive>,
+    /// they were asked once: what is missing now cannot be read
+    pub drives_read: bool,
 }
 
 type Stop = Arc<(Mutex<bool>, Condvar)>;
@@ -152,7 +154,10 @@ impl Meter {
             };
             if drives {
                 let v: Vec<Drive> = roots().iter().filter_map(|r| space(r)).collect();
-                data.lock().unwrap().drives = v;
+                {
+                    let mut g = data.lock().unwrap();
+                    (g.drives, g.drives_read) = (v, true);
+                }
                 crate::app::post(h, msg, 0);
             }
             if !system {
@@ -231,7 +236,11 @@ fn shifted(t: Date, months: i32) -> (i32, u32) {
 /// "24.12. Name", "24.12.2027 Name", "2027-12-24 Name" or "12/24 Name": days to go and the name.
 /// Without a year the next such day counts.
 pub fn countdown(s: &str, today: Date) -> Option<(i64, String)> {
-    let s = s.trim();
+    // "24. 12. Name"
+    let s = &match s.trim().split_once(". ") {
+        Some((d, r)) if d.len() < 3 && d.bytes().all(|b| b.is_ascii_digit()) && r.trim_start().starts_with(|c: char| c.is_ascii_digit()) => format!("{d}.{}", r.trim_start()),
+        _ => s.trim().to_string(),
+    };
     let n = s.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '/'))).unwrap_or(s.len());
     let (date, name) = s.split_at(n);
     let sep = ['.', '-', '/'].into_iter().find(|c| date.contains(*c))?;
@@ -499,7 +508,9 @@ impl App {
             self.meter.data.lock().unwrap().drives.iter().find(|d| d.root == root).cloned()
         };
         self.gfx.text(root.trim_end_matches('\\'), rc(r.x + 8.0, r.y, 24.0, r.h), f(12.0).semi(), t.text, Al::L);
-        let s = d.as_ref().map_or("…".into(), |d| format!("{} {}", size(d.free), tr("frei", "free")));
+        // locked, or gone meanwhile
+        let none = if self.meter.data.lock().unwrap().drives_read { "–" } else { "…" };
+        let s = d.as_ref().map_or(none.into(), |d| format!("{} {}", size(d.free), tr("frei", "free")));
         self.gfx.text(&s, rc(r.right() - 92.0, r.y, 86.0, r.h), f(11.5), t.text2, Al::R);
         let b = rc(r.x + 36.0, r.y + r.h / 2.0 - 2.5, r.w - 36.0 - 98.0, 5.0);
         self.gfx.round(b, 2.5, t.text.a(0.16));
@@ -578,5 +589,11 @@ mod tests {
         assert_eq!((busy((0, 0), (50, 200)), busy((5, 5), (5, 5))), (Some(75.0), None));
         assert!(memory().is_some_and(|m| m > 0.0 && m <= 100.0) && !roots().is_empty());
         assert!(space(&roots()[0]).is_some_and(|d| d.total > d.free));
+    }
+    #[test]
+    fn a_day_with_spaces() {
+        assert_eq!(countdown("24. 12. Urlaub", T).map(|c| c.1), Some("Urlaub".into()));
+        assert_eq!(countdown("24. 12. Urlaub", T), countdown("24.12. Urlaub", T));
+        assert_eq!(countdown("3. Advent", T), None);
     }
 }
