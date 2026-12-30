@@ -546,8 +546,8 @@ impl App {
         self.gfx.clear(t.base);
         const NAV: f32 = 208.0;
         self.gfx.fill(rc(0.0, 0.0, NAV, h), t.side);
-        let logo = symbol::render(Style::Arrows, 0.0, (22.0 * self.set.scale) as u32, t.text.0);
-        self.gfx.image(&logo, rc(20.0, 16.0, 22.0, 22.0), 1.0);
+        let logo = symbol::logo((24.0 * self.set.scale).round() as u32);
+        self.gfx.image(&logo, rc(19.0, 15.0, 24.0, 24.0), 1.0);
         self.gfx.text("Gimbo Start", rc(52.0, 12.0, 140.0, 30.0), f(15.0).semi(), t.text, Al::L);
         for (i, (g, n)) in pages().iter().enumerate() {
             let r = rc(10.0, 58.0 + i as f32 * 38.0 + if i >= 6 { 9.0 } else { 0.0 }, NAV - 20.0, 34.0);

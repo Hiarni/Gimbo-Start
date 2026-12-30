@@ -187,6 +187,27 @@ pub fn render(style: Style, t: f32, n: u32, rgb: u32) -> Img {
     Img::new(n, n, coverage(style, t, n).into_iter().map(|a| premul(rgb, a)).collect())
 }
 
+/// The program's own logo: a diamond in two halves, gold on a black tile (as in assets/GimboStart.ico).
+pub fn logo(n: u32) -> Img {
+    let s = n as f32;
+    let c = s / 2.0;
+    let mix = |a: u32, b: u32, t: f32| [16, 8, 0].iter().fold(0, |o, i| o << 8 | ((a >> i & 255) as f32 * (1.0 - t) + (b >> i & 255) as f32 * t) as u32);
+    let mut px = Vec::with_capacity((n * n) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let p = (x as f32 + 0.5, y as f32 + 0.5);
+            let t = (p.0 + p.1) / (2.0 * s);
+            let tile = premul(mix(0x423C42, 0x1C1A22, t), 0.5 - rbox(p, (c, c), (c, c), s * 0.22));
+            // inside the diamond and beyond the gap in its middle
+            let (dx, dy) = ((p.0 - c).abs(), (p.1 - c).abs());
+            let d = ((dx + dy - s * 0.36) * std::f32::consts::FRAC_1_SQRT_2).max(s * 0.045 - dy);
+            let a = (0.5 - d).clamp(0.0, 1.0) * if p.1 < c { 1.0 } else { 0.5 };
+            px.push(over(tile, premul(mix(0xFAD482, 0xE4A242, t), a)));
+        }
+    }
+    Img::new(n, n, px)
+}
+
 /// Premultiplied source over premultiplied destination.
 pub fn over(dst: u32, src: u32) -> u32 {
     let ia = 255 - (src >> 24);
@@ -274,6 +295,17 @@ mod tests {
                     assert!(s > (n * n) as f32 * 0.05 && s < (n * n) as f32 * 0.9, "{st:?} {t} {n}: {s}");
                 }
             }
+        }
+    }
+    #[test]
+    fn logo_is_gold_on_black() {
+        for n in [24, 36, 48] {
+            let i = logo(n);
+            let at = |x: u32, y: u32| i.px[(y * n + x) as usize];
+            assert_eq!(at(0, 0) >> 24, 0, "{n}: round corners");
+            let (up, gap, down) = (at(n / 2, n / 3), at(n / 2, n / 2), at(n / 2, n * 2 / 3));
+            assert!(up >> 16 & 255 > 200 && gap >> 16 & 255 < 110, "{n}: {up:x} {gap:x}");
+            assert!((down >> 16 & 255) < (up >> 16 & 255) && (down >> 16 & 255) > (gap >> 16 & 255), "{n}: {down:x}");
         }
     }
     #[test]
