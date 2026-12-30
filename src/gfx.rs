@@ -283,6 +283,38 @@ impl Gfx {
     pub fn circle(&self, x: f32, y: f32, r: f32, c: Color, w: f32) {
         unsafe { self.rt.DrawEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: r, radiusY: r }, self.b(c), w, None) }
     }
+    /// Part `p` (0..1) of a circle, from the top on.
+    pub fn arc(&self, x: f32, y: f32, r: f32, p: f32, c: Color, w: f32) {
+        if p >= 0.999 {
+            return self.circle(x, y, r, c, w);
+        }
+        if p <= 0.004 {
+            return;
+        }
+        let a = p * std::f32::consts::TAU;
+        let draw = || unsafe {
+            let g = self.fac.CreatePathGeometry()?;
+            let s = g.Open()?;
+            s.BeginFigure(Vector2 { X: x, Y: y - r }, D2D1_FIGURE_BEGIN_HOLLOW);
+            s.AddArc(&D2D1_ARC_SEGMENT { point: Vector2 { X: x + r * a.sin(), Y: y - r * a.cos() }, size: D2D_SIZE_F { width: r, height: r }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE, arcSize: if p > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL } });
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+            s.Close()?;
+            self.rt.DrawGeometry(&g, self.b(c), w, None);
+            Ok::<(), windows::core::Error>(())
+        };
+        let _ = draw();
+    }
+    /// From one colour at the top to another at the bottom.
+    pub fn slope(&self, r: Rect, a: Color, b: Color) {
+        unsafe {
+            let stop = |position: f32, c: Color| D2D1_GRADIENT_STOP { position, color: c.d2d() };
+            let Ok(v) = self.rt.CreateGradientStopCollection(&[stop(0.0, a), stop(1.0, b)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let p = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: r.x, Y: r.y }, endPoint: Vector2 { X: r.x + r.w * 0.35, Y: r.bottom() } };
+            if let Ok(br) = self.rt.CreateLinearGradientBrush(&p, None, &v) {
+                self.rt.FillRectangle(&r.d2d(), &br);
+            }
+        }
+    }
     /// One pixel high.
     pub fn hair(&self, x: f32, y: f32, w: f32, c: Color) {
         self.fill(rc(x, self.snap(y), w, self.px()), c);

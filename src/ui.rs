@@ -84,23 +84,33 @@ impl Theme {
     /// For the menu: with its own colour, the text follows what is readable on it.
     pub fn menu(c: &Config) -> Theme {
         let t = Theme::from(c);
-        let Some(own) = c.color else { return t };
+        let Some(own) = c.color else {
+            let ink = c.ink.map(hex).filter(|k| contrast(*k, t.base) >= 4.5).unwrap_or(t.text);
+            return Theme { text: ink, text2: if ink == t.text { t.text2 } else { readable(t.base.mix(ink, 0.72), t.base, 4.5) }, ..t };
+        };
         let own = hex(own);
-        let dark = contrast(own, hex(0xFFFFFF)) >= 3.4;
-        let ink = if dark { hex(0xFFFFFF) } else { hex(0x101115) };
+        // with two colours, the ink has to be readable on both
+        let two = [own, c.color2.map_or(own, hex)];
+        let least = |k: Color| two.iter().map(|g| contrast(k, *g)).fold(f32::MAX, f32::min);
+        let (white, black) = (hex(0xFFFFFF), hex(0x101115));
+        let dark = if c.color2.is_some() { least(white) >= least(black) } else { contrast(own, white) >= 3.4 };
+        let ink = if dark { white } else { black };
+        // an own colour of the text only as far as it can be read
+        let ink = c.ink.map(hex).filter(|k| least(*k) >= 4.5).unwrap_or(ink);
+        let hard = two[(contrast(ink, two[1]) < contrast(ink, two[0])) as usize];
         Theme {
             dark,
             base: own,
             side: own.mix(hex(0), 0.12),
             card: own.mix(ink, 0.08),
             text: ink,
-            text2: readable(own.mix(ink, 0.72), own, 4.5),
+            text2: readable(own.mix(ink, 0.72), hard, 4.5),
             line: ink.a(0.16),
             hover: ink.a(0.11),
             press: ink.a(0.18),
             field: own.mix(if dark { hex(0) } else { hex(0xFFFFFF) }, 0.45),
             seg: own.mix(ink, 0.2),
-            link: readable(t.accent, own, 4.5),
+            link: readable(t.accent, hard, 4.5),
             danger: if dark { hex(0xFF9A90) } else { hex(0x9A1B14) },
             ..t
         }
@@ -225,12 +235,14 @@ pub struct Field {
     anchor: usize,
     /// high half of a sign beyond 16 bits, waiting for the low one
     half: Option<u16>,
+    /// for addresses
+    pub long: bool,
 }
 
 impl Field {
     pub fn with(s: &str) -> Field {
         let t: Vec<char> = s.chars().collect();
-        Field { caret: t.len(), anchor: 0, t, half: None }
+        Field { caret: t.len(), anchor: 0, t, half: None, long: false }
     }
     pub fn text(&self) -> String {
         self.t.iter().collect()
@@ -246,7 +258,7 @@ impl Field {
     }
     pub fn insert(&mut self, s: &str) {
         let (a, b) = self.sel();
-        let new: Vec<char> = s.chars().filter(|c| !c.is_control()).take(300usize.saturating_sub(self.t.len() - (b - a))).collect();
+        let new: Vec<char> = s.chars().filter(|c| !c.is_control()).take(if self.long { 2000usize } else { 300 }.saturating_sub(self.t.len() - (b - a))).collect();
         self.caret = a + new.len();
         self.anchor = self.caret;
         self.t.splice(a..b, new);

@@ -18,7 +18,10 @@ macro_rules! choice {
     };
 }
 
-choice!(Layout { Slim, Columns, Grid, Tiles, Compact } Slim);
+choice!(Layout { Slim, Columns, Grid, Tiles, Compact, Hub } Slim);
+choice!(Effect { Plain, Blur, Vignette, Gray, Dim } Plain);
+choice!(Widget { Clock, System, Drives, Calendar, Countdown, Note } Clock);
+choice!(When { Never, Morning, Work, Evening, Night, Weekend } Never);
 choice!(Mode { Auto, Light, Warm, Dark } Auto);
 choice!(Glass { Acrylic, Clear, Solid } Acrylic);
 choice!(Place { Auto, Left, Center, Screen } Auto);
@@ -41,6 +44,28 @@ pub struct Pin {
     /// own name; empty = the app's
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// own icon: a picture, an icon file or a program
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    /// a folder of pins; it has no target of its own
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<Pin>,
+}
+impl Pin {
+    pub fn is_folder(&self) -> bool {
+        self.target.is_empty()
+    }
+}
+
+/// Where a pin is: group, place in it, and the place inside a folder.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct At {
+    pub g: usize,
+    pub i: usize,
+    pub j: Option<usize>,
+}
+pub const fn at(g: usize, i: usize) -> At {
+    At { g, i, j: None }
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, Default)]
@@ -48,6 +73,31 @@ pub struct Pin {
 pub struct Group {
     pub name: String,
     pub items: Vec<Pin>,
+    /// folded up to its headline
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
+    /// ids of the pages it is on; the page "All" shows every group
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<u32>,
+}
+
+/// A page (tab) of the pinned area.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Page {
+    pub id: u32,
+    pub name: String,
+    /// when the menu opens on this page by itself
+    pub when: When,
+}
+pub const MAX_PAGES: usize = 8;
+
+/// An own web shortcut: "!key words" opens `url` with the words in place of %s.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Bang {
+    pub key: String,
+    pub url: String,
 }
 
 /// One entry of the side bar: "known:downloads", "-" (line) or a path / app id.
@@ -76,6 +126,13 @@ pub struct Config {
     pub accent: Option<u32>,
     pub picture: String,
     pub picture_strength: u32,
+    /// Windows' own wallpaper behind the menu in place of `picture`
+    pub wallpaper: bool,
+    pub effect: Effect,
+    /// second colour: the ground runs from `color` to it
+    pub color2: Option<u32>,
+    /// own colour of the text, as far as it can be read
+    pub ink: Option<u32>,
     pub corner: Corner,
     pub scale: u32,
     pub icon: u32,
@@ -92,13 +149,23 @@ pub struct Config {
     pub mono_icons: bool,
 
     pub pins: Vec<Group>,
+    pub pages: Vec<Page>,
     pub side: Vec<Side>,
+
+    /// what stands above the list, and what the layout "Hub" shows
+    pub widgets: Vec<Widget>,
+    pub hub: Vec<Widget>,
+    pub note: String,
+    pub countdown: String,
 
     pub find_files: bool,
     pub find_settings: bool,
     pub find_web: bool,
     pub engine: Engine,
     pub folders: Vec<String>,
+    pub bangs: Vec<Bang>,
+    /// what is chosen in the search is shown beside the menu
+    pub peek: bool,
 
     pub button: bool,
     pub button_style: Style,
@@ -135,6 +202,10 @@ impl Default for Config {
             accent: None,
             picture: String::new(),
             picture_strength: 40,
+            wallpaper: false,
+            effect: Effect::Plain,
+            color2: None,
+            ink: None,
             corner: Corner::Round,
             scale: 100,
             icon: 24,
@@ -150,11 +221,18 @@ impl Default for Config {
             show_user: true,
             mono_icons: true,
             pins: Vec::new(),
+            pages: Vec::new(),
+            widgets: Vec::new(),
+            hub: Widget::ALL.iter().copied().filter(|w| *w != Widget::Countdown).collect(),
+            note: String::new(),
+            countdown: String::new(),
             side: ["known:documents", "known:downloads", "known:pictures", "-", "known:explorer", "known:terminal", "known:control", "known:settings"].map(side).to_vec(),
             find_files: true,
             find_settings: true,
             find_web: true,
             engine: Engine::DuckDuckGo,
+            bangs: Vec::new(),
+            peek: false,
             folders: ["desktop", "documents", "downloads", "pictures", "music", "videos"].map(|k| format!("known:{k}")).to_vec(),
             button: true,
             button_style: Style::Arrows,
@@ -186,59 +264,208 @@ impl Config {
         self.rows = self.rows.clamp(6, 24);
         self.columns = self.columns.clamp(3, 10);
         self.gap = self.gap.min(60);
+        let mut ids = Vec::new();
+        self.pages.retain(|p| p.id != 0 && !ids.contains(&p.id) && ids.len() < MAX_PAGES && { ids.push(p.id); true });
         for g in &mut self.pins {
-            g.items.retain(|p| !p.target.is_empty());
+            for p in &mut g.items {
+                // a program is no folder, and folders do not lie in folders
+                if !p.is_folder() {
+                    p.items.clear();
+                }
+                p.items.retain(|q| !q.is_folder());
+                p.items.iter_mut().for_each(|q| q.items.clear());
+            }
+            g.items.retain(|p| !p.is_folder() || !p.items.is_empty());
+            g.pages.retain(|p| ids.contains(p));
         }
+        for v in [&mut self.widgets, &mut self.hub] {
+            let mut seen = Vec::new();
+            v.retain(|w| !seen.contains(w) && { seen.push(*w); true });
+        }
+        for b in &mut self.bangs {
+            b.key = b.key.trim().trim_start_matches('!').split_whitespace().next().unwrap_or("").to_lowercase();
+        }
+        self.bangs.truncate(50);
         self.side.retain(|p| !p.target.is_empty());
         self.side.truncate(40);
     }
 
     pub fn is_pinned(&self, target: &str) -> bool {
-        self.pins.iter().any(|g| g.items.iter().any(|p| p.target.eq_ignore_ascii_case(target)))
+        self.all_pins().any(|p| p.target.eq_ignore_ascii_case(target))
+    }
+    /// Every pinned program, those in folders too, in the order shown.
+    pub fn all_pins(&self) -> impl Iterator<Item = &Pin> {
+        self.pins.iter().flat_map(|g| &g.items).flat_map(|p| if p.is_folder() { p.items.iter() } else { std::slice::from_ref(p).iter() })
     }
     pub fn pin(&mut self, target: &str) {
+        self.pin_on(target, 0);
+    }
+    /// Pins to the page with this id; 0 = the first group there is.
+    pub fn pin_on(&mut self, target: &str, page: u32) {
         if self.is_pinned(target) {
             return;
         }
-        if self.pins.is_empty() {
-            self.pins.push(Group::default());
-        }
-        self.pins[0].items.push(Pin { target: target.into(), name: String::new() });
+        let page = if self.pages.iter().any(|p| p.id == page) { page } else { 0 };
+        let g = self.pins.iter().position(|g| page == 0 || g.pages.contains(&page)).unwrap_or_else(|| {
+            self.pins.push(Group { pages: if page == 0 { Vec::new() } else { vec![page] }, ..Default::default() });
+            self.pins.len() - 1
+        });
+        self.pins[g].closed = false;
+        self.pins[g].items.push(Pin { target: target.into(), ..Default::default() });
     }
     pub fn unpin(&mut self, target: &str) {
         for g in &mut self.pins {
-            g.items.retain(|p| !p.target.eq_ignore_ascii_case(target));
+            g.items.iter_mut().for_each(|p| p.items.retain(|q| !q.target.eq_ignore_ascii_case(target)));
+            g.items.retain(|p| p.is_folder() || !p.target.eq_ignore_ascii_case(target));
         }
         self.drop_empty();
     }
     fn drop_empty(&mut self) {
+        for g in &mut self.pins {
+            g.items.retain(|p| !p.is_folder() || !p.items.is_empty());
+        }
         self.pins.retain(|g| !g.items.is_empty());
     }
-    /// Takes the pin at (group, index) out and puts it before (group, index) of the list as it was.
-    pub fn move_pin(&mut self, from: (usize, usize), mut to: (usize, usize)) -> bool {
-        if self.pins.get(from.0).is_none_or(|g| from.1 >= g.items.len()) || to.0 >= self.pins.len() {
+    pub fn at(&self, a: At) -> Option<&Pin> {
+        let p = self.pins.get(a.g)?.items.get(a.i)?;
+        match a.j {
+            Some(j) => p.items.get(j),
+            None => Some(p),
+        }
+    }
+    pub fn at_mut(&mut self, a: At) -> Option<&mut Pin> {
+        let p = self.pins.get_mut(a.g)?.items.get_mut(a.i)?;
+        match a.j {
+            Some(j) => p.items.get_mut(j),
+            None => Some(p),
+        }
+    }
+    fn take(&mut self, a: At) -> Option<Pin> {
+        self.at(a)?;
+        let v = &mut self.pins[a.g].items;
+        Some(match a.j {
+            Some(j) => v[a.i].items.remove(j),
+            None => v.remove(a.i),
+        })
+    }
+    /// Takes the pin at `from` out and puts it before `to` of the list as it was.
+    pub fn move_pin(&mut self, from: At, mut to: At) -> bool {
+        let Some(p) = self.at(from) else { return false };
+        if to.g >= self.pins.len() || from == to {
             return false;
         }
-        if from == to || (from.0 == to.0 && from.1 + 1 == to.1) {
-            return false;
+        match to.j {
+            // into a folder: only programs, and only where there is one
+            Some(_) if p.is_folder() || !self.at(at(to.g, to.i)).is_some_and(|f| f.is_folder()) => return false,
+            Some(j) if from.g == to.g && from.i == to.i && from.j.is_some_and(|k| k + 1 == j) => return false,
+            None if from.j.is_none() && from.g == to.g && from.i + 1 == to.i => return false,
+            _ => {}
         }
-        let p = self.pins[from.0].items.remove(from.1);
-        if from.0 == to.0 && from.1 < to.1 {
-            to.1 -= 1;
+        let Some(p) = self.take(from) else { return false };
+        if from.g == to.g {
+            match (from.j, &mut to.j) {
+                (None, _) if from.i < to.i => to.i -= 1,
+                (Some(k), Some(j)) if from.i == to.i && k < *j => *j -= 1,
+                _ => {}
+            }
         }
-        let g = &mut self.pins[to.0].items;
-        let at = to.1.min(g.len());
-        g.insert(at, p);
+        let v = &mut self.pins[to.g].items;
+        let (v, i) = match to.j {
+            Some(j) => (&mut v[to.i].items, j),
+            None => (v, to.i),
+        };
+        let i = i.min(v.len());
+        v.insert(i, p);
         self.drop_empty();
         true
     }
-    /// Moves a pin into a group of its own at the end.
-    pub fn pin_to_new_group(&mut self, at: (usize, usize), name: &str) {
-        if self.pins.get(at.0).is_some_and(|g| at.1 < g.items.len()) {
-            let p = self.pins[at.0].items.remove(at.1);
-            self.pins.push(Group { name: name.into(), items: vec![p] });
+    /// Lays a pin onto another one: both share a folder afterwards. Where the folder is.
+    pub fn into_folder(&mut self, from: At, onto: At, name: &str) -> Option<At> {
+        if from == onto || onto.j.is_some() || self.at(from)?.is_folder() {
+            return None;
+        }
+        let f = self.at_mut(onto)?;
+        if !f.is_folder() {
+            let first = std::mem::take(f);
+            *f = Pin { name: name.into(), items: vec![first], ..Default::default() };
+        }
+        let n = self.at(onto)?.items.len();
+        let target = self.at(from)?.target.clone();
+        self.move_pin(from, At { j: Some(n), ..onto }).then_some(())?;
+        // groups and folders before it may be gone or have moved up
+        self.pins.iter().enumerate().find_map(|(g, x)| x.items.iter().position(|p| p.items.last().is_some_and(|q| q.target == target)).map(|i| at(g, i)))
+    }
+    /// A folder around one pin.
+    pub fn wrap(&mut self, a: At, name: &str) -> bool {
+        if a.j.is_some() {
+            return false;
+        }
+        match self.at_mut(a) {
+            Some(p) if !p.is_folder() => {
+                let first = std::mem::take(p);
+                *p = Pin { name: name.into(), items: vec![first], ..Default::default() };
+                true
+            }
+            _ => false,
+        }
+    }
+    /// The programs of a folder go back into its group.
+    pub fn unwrap(&mut self, a: At) -> bool {
+        if a.j.is_some() || !self.at(a).is_some_and(|p| p.is_folder()) {
+            return false;
+        }
+        let f = self.pins[a.g].items.remove(a.i);
+        self.pins[a.g].items.splice(a.i..a.i, f.items);
+        true
+    }
+    /// Moves a pin into a group of its own at the end, on the page in use.
+    pub fn pin_to_new_group(&mut self, a: At, name: &str, page: u32) {
+        let old = self.pins.get(a.g).map(|g| g.pages.clone()).unwrap_or_default();
+        if let Some(p) = self.take(a) {
+            // seen from "All", it stays on the pages it was on
+            let pages = if self.pages.iter().any(|p| p.id == page) { vec![page] } else { old };
+            self.pins.push(Group { name: name.into(), items: vec![p], pages, ..Default::default() });
             self.drop_empty();
         }
+    }
+    /// A new page at the end; its id, or None when there are enough.
+    pub fn add_page(&mut self, name: &str) -> Option<u32> {
+        if self.pages.len() >= MAX_PAGES {
+            return None;
+        }
+        let id = (1..).find(|i| !self.pages.iter().any(|p| p.id == *i))?;
+        // an id used before must not bring old groups with it
+        self.pins.iter_mut().for_each(|g| g.pages.retain(|p| *p != id));
+        self.pages.push(Page { id, name: name.into(), when: When::Never });
+        Some(id)
+    }
+    /// Moves a pin to a page: into its first group, or a new one.
+    pub fn move_to_page(&mut self, from: At, page: u32) -> bool {
+        if !self.pages.iter().any(|p| p.id == page) || self.at(from).is_none() || self.pins[from.g].pages.contains(&page) {
+            return false;
+        }
+        match self.pins.iter().position(|g| g.pages.contains(&page)) {
+            Some(g) => self.move_pin(from, at(g, usize::MAX)),
+            None => {
+                self.pin_to_new_group(from, "", page);
+                true
+            }
+        }
+    }
+
+    pub fn widgets(&self) -> &[Widget] {
+        match self.layout {
+            Layout::Hub => &self.hub,
+            Layout::Compact => &[],
+            _ => &self.widgets,
+        }
+    }
+    /// Takes over how another configuration looks, nothing else.
+    pub fn look_like(&mut self, o: &Config) {
+        (self.mode, self.glass, self.opacity, self.color, self.color2) = (o.mode, o.glass, o.opacity, o.color, o.color2);
+        (self.ink, self.accent, self.corner, self.wallpaper, self.effect) = (o.ink, o.accent, o.corner, o.wallpaper, o.effect);
+        self.picture = o.picture.clone();
+        self.picture_strength = o.picture_strength;
     }
 }
 
@@ -413,23 +640,77 @@ mod tests {
         d
     }
     fn with(names: &[&[&str]]) -> Config {
-        Config { pins: names.iter().map(|g| Group { name: String::new(), items: g.iter().map(|t| Pin { target: t.to_string(), name: String::new() }).collect() }).collect(), ..Default::default() }
+        Config { pins: names.iter().map(|g| Group { items: g.iter().map(|t| Pin { target: t.to_string(), ..Default::default() }).collect(), ..Default::default() }).collect(), ..Default::default() }
     }
     fn flat(c: &Config) -> String {
-        c.pins.iter().map(|g| g.items.iter().map(|p| p.target.as_str()).collect::<String>()).collect::<Vec<_>>().join("|")
+        let one = |p: &Pin| if p.is_folder() { format!("({})", p.items.iter().map(|q| q.target.as_str()).collect::<String>()) } else { p.target.clone() };
+        c.pins.iter().map(|g| g.items.iter().map(one).collect::<String>()).collect::<Vec<_>>().join("|")
     }
 
     #[test]
     fn moving_pins() {
         for (from, to, want) in [((0, 0), (0, 3), "bca|xy"), ((0, 2), (0, 0), "cab|xy"), ((0, 1), (1, 0), "ac|bxy"), ((1, 1), (0, 1), "aybc|x"), ((0, 0), (0, 1), "abc|xy")] {
             let mut c = with(&[&["a", "b", "c"], &["x", "y"]]);
-            c.move_pin(from, to);
+            c.move_pin(at(from.0, from.1), at(to.0, to.1));
             assert_eq!(flat(&c), want, "{from:?} {to:?}");
         }
         let mut c = with(&[&["a"], &["x"]]);
-        assert!(!c.move_pin((5, 0), (0, 0)));
-        c.move_pin((0, 0), (1, 1));
+        assert!(!c.move_pin(at(5, 0), at(0, 0)));
+        c.move_pin(at(0, 0), at(1, 1));
         assert_eq!(flat(&c), "xa");
+    }
+    #[test]
+    fn folders_of_pins() {
+        let inside = |g, i, j| At { g, i, j: Some(j) };
+        let mut c = with(&[&["a", "b", "c", "d"], &["x"]]);
+        assert_eq!(c.into_folder(at(0, 0), at(0, 2), "F"), Some(at(0, 1)));
+        assert_eq!(flat(&c), "b(ca)d|x");
+        assert_eq!(c.into_folder(at(0, 2), at(0, 1), ""), Some(at(0, 1)));
+        assert_eq!((flat(&c), c.pins[0].items[1].name.as_str()), ("b(cad)|x".into(), "F"));
+        // no folder in a folder, none onto itself
+        assert!(c.into_folder(at(0, 1), at(1, 0), "").is_none() && !c.move_pin(at(0, 1), inside(0, 1, 0)));
+        assert!(c.is_pinned("a") && c.all_pins().count() == 5);
+        assert!(c.move_pin(inside(0, 1, 0), inside(0, 1, 3)) && !c.move_pin(inside(0, 1, 0), inside(0, 1, 1)));
+        assert_eq!(flat(&c), "b(adc)|x");
+        // the program before the folder goes in: the folder moves up meanwhile
+        assert!(c.move_pin(at(0, 0), inside(0, 1, 1)));
+        assert_eq!(flat(&c), "(abdc)|x");
+        assert!(c.move_pin(inside(0, 0, 3), at(0, 0)) && c.move_pin(inside(0, 1, 0), at(1, 9)));
+        assert_eq!(flat(&c), "c(bd)|xa");
+        c.unpin("b");
+        c.unpin("d");
+        assert_eq!(flat(&c), "c|xa");
+        assert!(c.wrap(at(1, 0), "G") && !c.wrap(at(1, 0), "G"));
+        assert_eq!(flat(&c), "c|(x)a");
+        assert!(c.unwrap(at(1, 0)) && !c.unwrap(at(1, 0)));
+        assert_eq!(flat(&c), "c|xa");
+        // an emptied folder goes with its last program
+        c.wrap(at(0, 0), "");
+        c.move_pin(inside(0, 0, 0), at(1, 0));
+        assert_eq!(flat(&c), "cxa");
+    }
+    #[test]
+    fn pages_hold_groups() {
+        let mut c = with(&[&["a", "b"]]);
+        let (p, q) = (c.add_page("P").unwrap(), c.add_page("Q").unwrap());
+        c.pin_on("c", p);
+        c.pin_on("d", p);
+        c.pin_on("e", 99);
+        assert_eq!((flat(&c), c.pins[1].pages.clone()), ("abe|cd".into(), vec![p]));
+        assert!(c.move_to_page(at(0, 0), p) && c.move_to_page(at(0, 0), q) && !c.move_to_page(at(1, 0), p));
+        assert_eq!(flat(&c), "e|cda|b");
+        // a page that is gone leaves its groups on "All"
+        c.pages.retain(|x| x.id != p);
+        c.tidy();
+        assert!(c.pins[1].pages.is_empty() && c.pins[2].pages == [q]);
+        while c.add_page("n").is_some() {}
+        assert_eq!(c.pages.len(), MAX_PAGES);
+    }
+    #[test]
+    fn odd_values_are_put_right() {
+        let mut c: Config = serde_json::from_str(r#"{"pages":[{"id":0},{"id":3},{"id":3}],"pins":[{"pages":[3,7],"items":[{"target":""},{"target":"a","items":[{"target":"z"}]},{"items":[{"target":"b"},{"items":[{"target":"c"}]}]}]}],"widgets":["clock","clock"],"bangs":[{"key":" !Ab c","url":"x"}]}"#).unwrap();
+        c.tidy();
+        assert_eq!((flat(&c), c.pages.len(), c.pins[0].pages.clone(), c.widgets.len(), c.bangs[0].key.as_str()), ("a(b)".into(), 1, vec![3], 1, "ab"));
     }
     #[test]
     fn round_trip_and_unknown_fields() {

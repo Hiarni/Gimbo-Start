@@ -207,17 +207,48 @@ pub const BANGS: &[(&str, &str, &str)] = &[
     ("t", "DeepL", "https://www.deepl.com/translator#auto/%l/"),
 ];
 /// "!yt cats" → ("YouTube", address). Without a text the site's own page.
-pub fn bang(s: &str) -> Option<(&'static str, String)> {
+/// `own` are the user's; they come first.
+pub fn bang(s: &str, own: &[crate::cfg::Bang]) -> Option<(String, String)> {
     let (k, q) = s.trim().strip_prefix('!')?.split_once(' ').unwrap_or((s.trim().strip_prefix('!')?, ""));
+    if let Some(b) = own.iter().find(|b| !b.key.is_empty() && b.key.to_lowercase() == k.to_lowercase() && !b.url.trim().is_empty()) {
+        let u = address(&b.url);
+        let n = site_name(&u);
+        if q.trim().is_empty() {
+            return Some((n, home(&u)));
+        }
+        let e = encode(q);
+        return Some((n, if u.contains("%s") { u.replace("%s", &e) } else { format!("{u}{e}") }));
+    }
     let (_, n, u) = BANGS.iter().find(|b| b.0.eq_ignore_ascii_case(k))?;
     let german = util::german();
     let u = u.replace("%l", if german { "de" } else { "en" }).replace("%t", if german { "de" } else { "com" });
     let n = if *n == "Google Bilder" && !german { "Google Images" } else { n };
     if q.trim().is_empty() {
-        let end = u[8..].find('/').map_or(u.len(), |i| i + 9);
-        return Some((n, u[..end].to_string()));
+        return Some((n.into(), home(&u)));
     }
-    Some((n, format!("{u}{}", encode(q))))
+    Some((n.into(), format!("{u}{}", encode(q))))
+}
+/// An address as typed, with https in front if nothing is. Only web addresses, never a program.
+fn address(u: &str) -> String {
+    let u = u.trim();
+    let low = u.to_ascii_lowercase();
+    if low.starts_with("https://") || low.starts_with("http://") { u.into() } else { format!("https://{u}") }
+}
+/// The page a site begins with.
+fn home(u: &str) -> String {
+    let from = u.find("://").map_or(0, |i| i + 3);
+    match u[from..].find(['/', '?', '#']) {
+        Some(i) if u[from + i..].starts_with('/') => u[..from + i + 1].into(),
+        Some(i) => u[..from + i].into(),
+        None => u.into(),
+    }
+}
+/// "https://www.example.org/x" → "example.org"
+pub fn site_name(u: &str) -> String {
+    let u = address(u);
+    let h = home(&u);
+    let h = &h[h.find("://").map_or(0, |i| i + 3)..];
+    h.trim_end_matches('/').trim_start_matches("www.").to_string()
 }
 
 // ---------------------------------------------------------------- conditions for files
@@ -695,8 +726,13 @@ mod tests {
     }
     #[test]
     fn web_shortcuts() {
-        assert_eq!(bang("!yt a b"), Some(("YouTube", "https://www.youtube.com/results?search_query=a%20b".into())));
-        assert_eq!(bang("!gh"), Some(("GitHub", "https://github.com/".into())));
+        let own = [crate::cfg::Bang { key: "yt".into(), url: "example.org/s?q=%s&x=1".into() }, crate::cfg::Bang { key: "ö".into(), url: "http://www.Test.de?q=".into() }, Default::default()];
+        let two = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(bang("!yt a b", &own), two("example.org", "https://example.org/s?q=a%20b&x=1"));
+        assert_eq!((bang("!YT", &own), bang("!Ö ä", &own), bang("!ö", &own)), (two("example.org", "https://example.org/"), two("Test.de", "http://www.Test.de?q=%C3%A4"), two("Test.de", "http://www.Test.de")));
+        let bang = |s: &str| super::bang(s, &[]);
+        assert_eq!(bang("!yt a b"), two("YouTube", "https://www.youtube.com/results?search_query=a%20b"));
+        assert_eq!(bang("!gh"), two("GitHub", "https://github.com/"));
         assert!(bang("!w x").unwrap().1.contains(".wikipedia.org/") && !bang("!w x").unwrap().1.contains('%'));
         assert_eq!((bang("!nix da"), bang("yt a"), bang("!")), (None, None, None));
         for b in BANGS {

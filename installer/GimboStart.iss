@@ -94,6 +94,9 @@ Filename: "{app}\{#AppExe}"; Parameters: "--autostart"; Flags: nowait; Check: St
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "GimboStart"; ValueData: """{app}\{#AppExe}"" --autostart"; Tasks: autostart; Check: AutostartAsked
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "GimboStart"; Flags: deletevalue; Tasks: not autostart; Check: AutostartAsked
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "GimboStart"; Flags: uninsdeletevalue
+; "Pin to Gimbo Start" in the Explorer, switched on in the app
+Root: HKCU; Subkey: "Software\Classes\AllFilesystemObjects\shell\GimboStart.Pin"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Drive\shell\GimboStart.Pin"; ValueType: none; Flags: dontcreatekey uninsdeletekey
 
 [UninstallDelete]
 ; made by the app itself when it updates

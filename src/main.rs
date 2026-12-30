@@ -9,25 +9,29 @@ mod hook;
 mod icons;
 mod known;
 mod launch;
+mod looks;
 mod menu;
 mod net;
+mod peek;
 mod pictures;
 mod popup;
 mod search;
 mod settings;
+mod shellmenu;
 mod symbol;
 mod taskbar;
 mod ui;
 mod update;
 mod user;
 mod util;
+mod widgets;
 
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
-const HELP: &str = "GimboStart.exe [--toggle | --settings | --quit | --check | --bilder <folder> <icons>]\n";
+const HELP: &str = "GimboStart.exe [--toggle | --settings | --quit | --pin <path> | --check | --bilder <folder> <icons>]\n";
 
 /// Text for whoever started us from a console.
 fn say(s: &str) {
@@ -81,6 +85,10 @@ fn main() {
         };
         let m = CreateMutexW(None, false, name);
         let first = m.is_ok() && WaitForSingleObject(*m.as_ref().unwrap(), 0) != WAIT_TIMEOUT;
+        if let Some(p) = after("--pin") {
+            shellmenu::send(p, !first);
+            return;
+        }
         if !first {
             if !has("--autostart") {
                 let _ = AllowSetForegroundWindow(ASFW_ANY);

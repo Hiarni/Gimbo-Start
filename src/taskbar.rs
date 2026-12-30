@@ -45,7 +45,8 @@ impl Look {
             picture,
             size: c.button_size,
             color: match c.button_tone {
-                Tone::Auto => None,
+                // the logo is gold, on every taskbar
+                Tone::Auto => (c.button_style == Style::Split).then_some(crate::symbol::GOLD),
                 Tone::Accent => Some(c.accent.unwrap_or_else(util::windows_accent)),
                 Tone::Custom => Some(c.button_color),
             },

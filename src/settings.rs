@@ -19,7 +19,7 @@ use crate::launch::Go;
 use crate::menu::{WM_MOUSELEAVE_, power_name};
 use crate::popup::Item;
 use crate::symbol::{self, Img, STYLES, Style};
-use crate::ui::{self, Theme, hiword, loword};
+use crate::ui::{self, Field, Theme, hiword, loword};
 use crate::update::{self, Status};
 use crate::util::{self, tr};
 use crate::{known, search};
@@ -29,6 +29,19 @@ pub enum Paint {
     Menu,
     Accent,
     Button,
+    Second,
+    Ink,
+}
+
+/// What is typed in the settings.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Txt {
+    Find,
+    Note,
+    Countdown,
+    Page(u32),
+    Key(usize),
+    Url(usize),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -36,12 +49,14 @@ pub enum Do {
     Page(usize),
     Fold(String),
     Autostart(bool),
+    ShellMenu(bool),
     MenuPicture,
     ButtonPicture,
     Colour(Paint),
     AddFile,
     AddFolder,
     AddSearchFolder,
+    PinIcon(At, String),
     Export,
     Import,
     Reset,
@@ -59,6 +74,7 @@ pub enum Do {
 enum Hot {
     Act(Act),
     Choice(Vec<Item>),
+    Text(Txt, String),
     Slide { v: u32, min: u32, max: u32, step: u32, set: Rc<dyn Fn(&mut Config, u32)> },
 }
 
@@ -86,6 +102,15 @@ pub struct Set {
     sure: bool,
     note: String,
     mouse: (f32, f32),
+    find: String,
+    /// the field being typed in
+    edit: Option<(Txt, Field)>,
+    /// what stood in it
+    before: String,
+    /// the designs in small, and the size they were drawn for
+    samples: (u32, Vec<Arc<Img>>),
+    /// load and drives as last measured for the preview
+    measured: (bool, bool),
 }
 
 enum Ctl {
@@ -98,7 +123,10 @@ enum Ctl {
     Choice(String, Vec<Item>),
     Colours(Option<u32>, bool, Rc<dyn Fn(&mut Config, Option<u32>)>, Paint),
     Glyphs(Vec<(char, Act, bool)>),
+    /// fields: what, now, hint, width; then small buttons
+    Texts(Vec<(Txt, String, &'static str, f32)>, Vec<(char, Act, bool)>),
     Layouts,
+    Designs,
     Styles,
     Bar,
     Fold(String, Vec<String>, Vec<(String, String)>),
@@ -150,6 +178,7 @@ pub fn layouts() -> Vec<(Layout, char, &'static str)> {
         (Layout::Grid, '\u{E80A}', tr("Raster", "Grid")),
         (Layout::Tiles, '\u{ECA5}', tr("Liste und Kacheln", "List and tiles")),
         (Layout::Compact, '\u{E721}', tr("Suchleiste", "Search bar")),
+        (Layout::Hub, '\u{E80F}', tr("Zentrale", "Hub")),
     ]
 }
 pub fn style_name(s: Style) -> &'static str {
@@ -161,6 +190,18 @@ pub fn style_name(s: Style) -> &'static str {
         Style::Ring => tr("Ring", "Ring"),
         Style::Bars => tr("Striche", "Bars"),
         Style::Image => tr("Eigenes Bild", "Own picture"),
+        Style::Split => tr("Geteilte Raute", "Split diamond"),
+        Style::Chevrons => tr("Doppelpfeil", "Double arrow"),
+        Style::Triangle => tr("Dreieck", "Triangle"),
+        Style::Circle => tr("Pfeil im Kreis", "Arrow in circle"),
+        Style::Menu => tr("Menükreuz", "Menu cross"),
+        Style::Plus => tr("Plus", "Plus"),
+        Style::Hex => tr("Wabe", "Honeycomb"),
+        Style::Spark => tr("Funke", "Spark"),
+        Style::Orbit => tr("Umlauf", "Orbit"),
+        Style::Layers => tr("Ebenen", "Layers"),
+        Style::Levels => tr("Pegel", "Levels"),
+        Style::Blocks => tr("Bausteine", "Blocks"),
     }
 }
 
@@ -241,15 +282,58 @@ impl App {
                     look.push(row('\u{E80A}', tr("Spalten", "Columns"), "", slide(c.columns, 3, 10, 1, "", |c, v| c.columns = v)));
                 }
                 look.push(row('\u{E91B}', tr("Größe der Symbole", "Icon size"), "", slide(c.icon, 16, 48, 4, " px", |c, v| c.icon = v)));
+                let hub = c.layout == Layout::Hub;
+                let names = [
+                    (Widget::Clock, '\u{E823}', tr("Uhr und Datum", "Clock and date"), ""),
+                    (Widget::System, '\u{E9D9}', tr("Auslastung", "Load"), tr("CPU, RAM und Grafikkarte. Misst nur, solange das Menü offen ist.", "CPU, RAM and graphics card. Measures only while the menu is open.")),
+                    (Widget::Drives, '\u{EDA2}', tr("Laufwerke", "Drives"), tr("Freier Platz. Ein Klick öffnet das Laufwerk.", "Free space. A click opens the drive.")),
+                    (Widget::Calendar, '\u{E787}', tr("Kalender", "Calendar"), tr("Der Monat, mit dem Mausrad weiter und zurück", "The month; the mouse wheel moves on and back")),
+                    (Widget::Countdown, '\u{E916}', "Countdown", ""),
+                    (Widget::Note, '\u{E70B}', tr("Notiz", "Note"), ""),
+                ];
+                let mut extra = Vec::new();
+                for (w, g, n, sub) in names {
+                    let on = if hub { c.hub.contains(&w) } else { c.widgets.contains(&w) };
+                    extra.push(row(g, n, sub, Ctl::Toggle(on, Act::set(move |c| {
+                        let v = if hub { &mut c.hub } else { &mut c.widgets };
+                        if on { v.retain(|x| *x != w) } else { v.push(w) }
+                        // always in the same order
+                        v.sort_by_key(|x| Widget::ALL.iter().position(|y| y == x));
+                    }))));
+                    if on && w == Widget::Countdown {
+                        extra.push(row(' ', tr("Datum und Name", "Date and name"), "", Ctl::Texts(vec![(Txt::Countdown, c.countdown.clone(), tr("24.12. Heiligabend", "12/24 Christmas Eve"), 260.0)], vec![])).of(true));
+                    }
+                    if on && w == Widget::Note {
+                        extra.push(row(' ', "Text", tr("Geht auch direkt im Menü", "Also right in the menu"), Ctl::Texts(vec![(Txt::Note, c.note.clone(), "", 300.0)], vec![])).of(true));
+                    }
+                }
+                if c.layout == Layout::Compact {
+                    extra = vec![row('\u{E946}', tr("Bei „Suchleiste“ ist dafür kein Platz", "There is no room for them with “Search bar”"), tr("Alle anderen Einteilungen zeigen sie über den Programmen", "All other arrangements show them above the programs"), Ctl::None)];
+                }
+                let mut tabs = Vec::new();
+                let n = c.pages.len();
+                for (i, p) in c.pages.iter().enumerate() {
+                    let id = p.id;
+                    let mv = |d: i32| Act::PageMove(id, d);
+                    tabs.push(row('\u{E7C3}', "", "", Ctl::Texts(vec![(Txt::Page(id), p.name.clone(), tr("Name", "Name"), 200.0)], vec![('\u{E70E}', mv(-1), i > 0), ('\u{E70D}', mv(1), i + 1 < n), ('\u{E711}', Act::PageRemove(id), true)])));
+                    let v = crate::menu::when_names();
+                    let now = v.iter().find(|x| x.0 == p.when).map_or("", |x| x.1);
+                    tabs.push(row(' ', tr("Beim Öffnen", "On opening"), &p.name, Ctl::Choice(now.into(), v.into_iter().map(|(w, n)| Item::new(' ', n, Act::set(move |c| if let Some(p) = c.pages.iter_mut().find(|p| p.id == id) { p.when = w })).check(w == p.when)).collect())).of(true));
+                }
+                if n < MAX_PAGES {
+                    tabs.push(row('\u{E710}', tr("Neue Seite", "New page"), tr("Reiter über den Anheftungen, etwa „Arbeit“ und „Spielen“. Programme per Rechtsklick oder Ziehen auf den Reiter dorthin.", "Tabs above the pins, such as “Work” and “Games”. Programs get there by right-clicking or by dragging them onto the tab."), Ctl::Buttons(vec![(tr("Hinzufügen", "Add").into(), Act::set(|c| { c.add_page(tr("Seite", "Page")); }), false)])));
+                }
                 vec![
                     (tr("Aufbau", "Layout").into(), look),
+                    (if hub { tr("Anzeigen in der Zentrale", "Shown in the hub") } else { tr("Anzeigen über den Programmen", "Shown above the programs") }.into(), extra),
+                    (tr("Seiten", "Pages").into(), tabs),
                     (
                         tr("Inhalt", "Contents").into(),
                         vec![
                             row('\u{E71D}', tr("Knopf „Alle Programme“", "Button “All programs”"), tr("Ohne ihn bleiben Suche und Anheftungen", "Without it, search and pins remain"), toggle(c.all_button, |c, v| c.all_button = v)),
                             row('\u{E81C}', tr("Häufig verwendete zeigen", "Show most used"), tr("Zählt nur auf diesem PC, was du hier startest", "Counts only on this PC what you start here"), toggle(c.most_used, |c, v| c.most_used = v)),
                             row('\u{E734}', tr("Neue Programme markieren", "Mark new programs"), tr("Mit einem Punkt, drei Tage lang oder bis zum ersten Start", "With a dot, for three days or until first started"), toggle(c.mark_new, |c, v| c.mark_new = v)),
-                            row('\u{E77B}', tr("Konto zeigen", "Show account"), tr("Bei „Zwei Spalten“ und „Raster“", "With “Two columns” and “Grid”"), toggle(c.show_user, |c, v| c.show_user = v)),
+                            row('\u{E77B}', tr("Konto zeigen", "Show account"), tr("Bei „Zwei Spalten“, „Raster“ und „Zentrale“", "With “Two columns”, “Grid” and “Hub”"), toggle(c.show_user, |c, v| c.show_user = v)),
                             row('\u{E721}', tr("Suchfeld", "Search box"), "", seg(c.search_pos, &[(SearchPos::Auto, tr("Automatisch", "Automatic")), (SearchPos::Top, tr("Oben", "Top")), (SearchPos::Bottom, tr("Unten", "Bottom"))], |c, v| c.search_pos = v)),
                         ],
                     ),
@@ -267,20 +351,31 @@ impl App {
                 let mut look = vec![
                     row('\u{E793}', tr("Design", "Theme"), "", seg(c.mode, &modes, |c, v| c.mode = v)),
                     row('\u{E790}', tr("Farbe des Menüs", "Menu colour"), tr("Die Schrift wird von selbst hell oder dunkel", "The text turns light or dark by itself"), Ctl::Colours(c.color, true, Rc::new(|c, v| c.color = v), Paint::Menu)),
+                    row(' ', tr("Verläuft nach", "Runs into"), "", Ctl::Colours(c.color2, true, Rc::new(|c, v| c.color2 = v), Paint::Second)).of(c.color.is_some()),
+                    row('\u{E8D2}', tr("Farbe der Schrift", "Text colour"), tr("Gilt nur, wenn sie auf dem Menü gut lesbar ist", "Counts only where it is easy to read on the menu"), Ctl::Colours(c.ink, true, Rc::new(|c, v| c.ink = v), Paint::Ink)),
                     row('\u{E771}', tr("Akzentfarbe", "Accent colour"), "", Ctl::Colours(c.accent, true, Rc::new(|c, v| c.accent = v), Paint::Accent)),
                 ];
                 look.push(row('\u{E81E}', tr("Hintergrund", "Background"), if c.glass == Glass::Acrylic && ui::glass_now(Glass::Acrylic) != Glass::Acrylic { tr("In Windows sind die Transparenzeffekte aus, darum deckend", "Transparency effects are off in Windows, so it is solid") } else { "" }, seg(c.glass, &[(Glass::Acrylic, tr("Milchglas", "Frosted")), (Glass::Clear, tr("Durchsichtig", "Clear")), (Glass::Solid, tr("Deckend", "Solid"))], |c, v| c.glass = v)));
                 look.push(row(' ', tr("Deckkraft", "Opacity"), "", slide(c.opacity, 10, 100, 5, " %", |c, v| c.opacity = v)).of(c.glass != Glass::Solid));
+                look.push(row('\u{E7B5}', tr("Hintergrundbild von Windows", "Windows’ wallpaper"), tr("Liegt hinter dem Menü und wechselt mit", "Lies behind the menu and changes along"), toggle(c.wallpaper, |c, v| c.wallpaper = v)));
                 let mut pic = vec![button(if c.picture.is_empty() { tr("Auswählen …", "Choose …") } else { tr("Ändern …", "Change …") }, Do::MenuPicture)];
                 if !c.picture.is_empty() {
                     pic.push((tr("Entfernen", "Remove").into(), Act::set(|c| c.picture.clear()), false));
                 }
                 let name = std::path::Path::new(&c.picture).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 look.push(row('\u{E91B}', tr("Bild im Hintergrund", "Background picture"), &name, Ctl::Buttons(pic)));
-                if !c.picture.is_empty() {
+                look.last_mut().unwrap().dim = c.wallpaper;
+                if !c.picture.is_empty() || c.wallpaper {
+                    let fx = [(Effect::Plain, tr("Ohne", "None")), (Effect::Blur, tr("Milchglas", "Frosted")), (Effect::Vignette, tr("Dunkler Rand", "Dark edge")), (Effect::Gray, tr("Grau", "Grey")), (Effect::Dim, tr("Dunkler", "Dimmed"))];
+                    look.push(row(' ', tr("Wirkung", "Effect"), "", seg(c.effect, &fx, |c, v| c.effect = v)).of(true));
                     look.push(row(' ', tr("Stärke des Bildes", "Picture strength"), "", slide(c.picture_strength, 5, 100, 5, " %", |c, v| c.picture_strength = v)).of(true));
                 }
+                let mut ready = vec![row('\u{E790}', tr("Mit einem Klick", "With one click"), tr("Ändert nur Farben, Hintergrund und Ecken. „Standard“ ist das Aussehen vom Anfang.", "Changes only colours, background and corners. “Standard” is the look from the beginning."), Ctl::Designs)];
+                if self.old_look.is_some() {
+                    ready.push(row('\u{E7A7}', tr("Voriges Aussehen", "Previous look"), "", Ctl::Buttons(vec![(tr("Zurückholen", "Bring back").into(), Act::Design(None), false)])));
+                }
                 vec![
+                    (tr("Fertige Designs", "Ready designs").into(), ready),
                     (tr("Farben", "Colours").into(), look),
                     (
                         tr("Form", "Shape").into(),
@@ -349,6 +444,14 @@ impl App {
                     fl.push(row(' ', &name, "", Ctl::Glyphs(vec![('\u{E711}', Act::set(move |c| if i < c.folders.len() { c.folders.remove(i); }), true)])).of(c.find_files));
                 }
                 fl.push(row(' ', tr("Weiterer Ordner", "Another folder"), "", Ctl::Buttons(vec![button(tr("Hinzufügen …", "Add …"), Do::AddSearchFolder)])).of(c.find_files));
+                fl.push(row('\u{E8FF}', tr("Vorschau neben dem Menü", "Preview beside the menu"), tr("Bild, erste Zeilen, Größe und Datum der gewählten Datei", "Picture, first lines, size and date of the chosen file"), toggle(c.peek, |c, v| c.peek = v)).of(c.find_files));
+                let mut own = Vec::new();
+                for (i, b) in c.bangs.iter().enumerate() {
+                    own.push(row('!', "", "", Ctl::Texts(vec![(Txt::Key(i), b.key.clone(), tr("Kürzel", "Letters"), 84.0), (Txt::Url(i), b.url.clone(), "https://example.org/?q=%s", 330.0)], vec![('\u{E711}', Act::set(move |c| if i < c.bangs.len() { c.bangs.remove(i); }), true)])));
+                }
+                if c.bangs.len() < 50 {
+                    own.push(row('\u{E710}', tr("Neues Kürzel", "New shortcut"), tr("„!k katzen“ sucht dann dort. %s steht für den Suchtext. Eingebaut sind schon !g, !yt, !w und mehr: im Menü „!“ tippen.", "“!k cats” then searches there. %s stands for the text. Built in are !g, !yt, !w and more: type “!” in the menu."), Ctl::Buttons(vec![(tr("Hinzufügen", "Add").into(), Act::set(|c| c.bangs.push(Default::default())), false)])));
+                }
                 let en: Vec<_> = Engine::ALL.iter().map(|e| (*e, search::engine_name(*e))).collect();
                 vec![
                     (tr("Dateien", "Files").into(), fl),
@@ -360,6 +463,7 @@ impl App {
                             row(' ', tr("Suchmaschine", "Search engine"), "", choice(c.engine, &en, |c, v| c.engine = v)).of(c.find_web),
                         ],
                     ),
+                    (tr("Eigene Webkürzel", "Own web shortcuts").into(), own),
                     (
                         tr("Gut zu wissen", "Good to know").into(),
                         vec![row('\u{E8EF}', tr("Rechnen", "Calculate"), tr("„12,5*3“ oder „(2+3)^2“ eintippen, Eingabe kopiert das Ergebnis", "Type “12.5*3” or “(2+3)^2”, Enter copies the result"), Ctl::None), row('\u{E756}', tr("Befehle", "Commands"), tr("„ping 1.1.1.1“, „cmd“ oder einen Pfad eintippen. Strg+Umschalt+Eingabe startet als Administrator.", "Type “ping 1.1.1.1”, “cmd” or a path. Ctrl+Shift+Enter starts as administrator."), Ctl::None)],
@@ -407,11 +511,13 @@ impl App {
             }
             7 => {
                 let auto = autostart();
+                let sm = crate::shellmenu::on();
                 vec![
                     (
                         "Start".into(),
                         vec![
                             row('\u{E7E8}', tr("Mit Windows starten", "Start with Windows"), "", Ctl::Toggle(auto, act(Do::Autostart(!auto)))),
+                            row('\u{E718}', tr("„An Gimbo Start anheften“ im Explorer", "“Pin to Gimbo Start” in the Explorer"), tr("Rechtsklick auf Programme, Dateien, Ordner und Laufwerke. In Windows 11 unter „Weitere Optionen anzeigen“ oder mit Umschalt und Rechtsklick.", "Right-click programs, files, folders and drives. In Windows 11 below “Show more options” or with Shift and right-click."), Ctl::Toggle(sm, act(Do::ShellMenu(!sm)))),
                             row('\u{F2B7}', tr("Sprache", "Language"), "", seg(c.lang, &[(Lang::Auto, tr("Wie Windows", "Like Windows")), (Lang::De, "Deutsch"), (Lang::En, "English")], |c, v| c.lang = v)),
                         ],
                     ),
@@ -419,7 +525,7 @@ impl App {
                         tr("Daten", "Data").into(),
                         vec![
                             row('\u{E74E}', tr("Einstellungen sichern", "Back up settings"), tr("Eine Datei mit allen Einstellungen und Anheftungen", "One file with all settings and pins"), Ctl::Buttons(vec![button(tr("Sichern …", "Back up …"), Do::Export), button(tr("Wiederherstellen …", "Restore …"), Do::Import)])),
-                            row('\u{E72C}', tr("Auf Anfang", "Start over"), tr("Alle Einstellungen zurücksetzen. Anheftungen und Symbolleiste bleiben.", "Resets all settings. Pins and side bar stay."), Ctl::Buttons(vec![(if self.set.sure { tr("Wirklich zurücksetzen", "Really reset") } else { tr("Zurücksetzen", "Reset") }.into(), act(Do::Reset), self.set.sure)])),
+                            row('\u{E72C}', tr("Auf Anfang", "Start over"), tr("Alle Einstellungen zurücksetzen. Anheftungen, Seiten, Symbolleiste und eigene Texte bleiben.", "Resets all settings. Pins, pages, side bar and your own texts stay."), Ctl::Buttons(vec![(if self.set.sure { tr("Wirklich zurücksetzen", "Really reset") } else { tr("Zurücksetzen", "Reset") }.into(), act(Do::Reset), self.set.sure)])),
                             row('\u{E838}', tr("Ordner mit den Einstellungen", "Folder with the settings"), &home, Ctl::Buttons(vec![button(tr("Öffnen", "Open"), Do::OpenHome)])),
                         ],
                     ),
@@ -501,6 +607,7 @@ impl App {
             Ctl::Choice(s, _) => (self.gfx.width(s, f(12.5)).ceil() + 46.0).max(150.0),
             Ctl::Colours(_, none, _, _) => (SWATCH.len() + 1 + *none as usize) as f32 * 26.0,
             Ctl::Glyphs(v) => v.len() as f32 * 32.0,
+            Ctl::Texts(v, g) => v.iter().map(|x| x.3 + 8.0).sum::<f32>() + g.len() as f32 * 32.0 - if g.is_empty() { 8.0 } else { 0.0 },
             _ => 9999.0,
         }
     }
@@ -539,7 +646,8 @@ impl App {
             self.set.preview = self.preview(290.0, h - 110.0);
         }
         self.set.hot.clear();
-        let rows = self.rows_of(self.set.page);
+        let find = self.set.find.trim().to_string();
+        let rows = if find.is_empty() { self.rows_of(self.set.page) } else { self.rows_found(&find) };
         if !self.gfx.begin(s, self.set.scale, true) {
             return;
         }
@@ -550,11 +658,11 @@ impl App {
         self.gfx.image(&logo, rc(19.0, 15.0, 24.0, 24.0), 1.0);
         self.gfx.text("Gimbo Start", rc(52.0, 12.0, 140.0, 30.0), f(15.0).semi(), t.text, Al::L);
         for (i, (g, n)) in pages().iter().enumerate() {
-            let r = rc(10.0, 58.0 + i as f32 * 38.0 + if i >= 6 { 9.0 } else { 0.0 }, NAV - 20.0, 34.0);
+            let r = rc(10.0, 96.0 + i as f32 * 38.0 + if i >= 6 { 9.0 } else { 0.0 }, NAV - 20.0, 34.0);
             if i == 6 {
                 self.gfx.hair(20.0, r.y - 7.0, NAV - 40.0, t.line);
             }
-            let on = self.set.page == i;
+            let on = self.set.page == i && find.is_empty();
             let (over, _) = self.hot(r, Hot::Act(Act::Do(Do::Page(i))), false);
             if on || over {
                 self.gfx.round(r, 6.0, if on { t.press } else { t.hover });
@@ -567,6 +675,8 @@ impl App {
             self.gfx.text(n, rc(r.x + 42.0, r.y, r.w - 44.0, r.h), k, t.text, Al::L);
             self.focus_ring(r, 6.0, &t);
         }
+        self.draw_field(Txt::Find, self.set.find.clone(), tr("Einstellung suchen", "Find a setting"), rc(12.0, 54.0, NAV - 24.0, 32.0), false, &t);
+        self.focus_ring(rc(12.0, 54.0, NAV - 24.0, 32.0), 6.0, &t);
         let b = rc(14.0, h - 48.0, NAV - 28.0, 34.0);
         self.push_button(b, tr("Menü zeigen", "Show menu"), Act::Do(Do::ShowMenu), false, false, &t);
         self.set.nav = self.set.hot.len();
@@ -578,8 +688,11 @@ impl App {
         let x = area.x + (area.w - cw) / 2.0;
         self.gfx.clip(area);
         let mut y = 20.0 - self.set.at;
-        self.gfx.text(pages()[self.set.page].1, rc(x, y, cw, 34.0), f(22.0).semi(), t.text, Al::L);
+        self.gfx.text(if find.is_empty() { pages()[self.set.page].1 } else { tr("Gefunden", "Found") }, rc(x, y, cw, 34.0), f(22.0).semi(), t.text, Al::L);
         y += 46.0;
+        if rows.is_empty() {
+            self.gfx.text(tr("Dazu gibt es keine Einstellung", "There is no setting for that"), rc(x + 2.0, y, cw, 24.0), f(13.0), t.text2, Al::L);
+        }
         let locked = self.locked && !self.demo;
         if locked || !self.set.note.is_empty() {
             let n = if locked {
@@ -643,6 +756,14 @@ impl App {
         self.menu.view = Default::default();
         self.menu.q.clear();
         self.menu.active = None;
+        (self.menu.stack, self.menu.month) = (None, 0);
+        self.menu.roots.clear();
+        self.mtheme = Theme::menu(&self.cfg);
+        let w_ = self.cfg.widgets();
+        let (system, drives) = (w_.contains(&Widget::System), w_.contains(&Widget::Drives));
+        if !self.demo && (system || drives) && std::mem::replace(&mut self.set.measured, (system, drives)) != (system, drives) {
+            self.meter.start(system, drives, self.main.0 as isize, app::WM_STATS, true);
+        }
         self.build();
         let z = (w / self.menu.w).min(h / self.menu.hgt).min(1.0);
         let mut s = self.picture_of_menu(k * z, 900.0)?;
@@ -679,7 +800,7 @@ impl App {
 
     fn below(&mut self, r: &Row, w: f32) -> bool {
         let c = self.ctl_w(&r.ctl);
-        c > 0.0 && (c > (w - 70.0) * 0.66 || matches!(r.ctl, Ctl::Layouts | Ctl::Styles | Ctl::Bar))
+        c > 0.0 && (c > (w - 70.0) * 0.66 || matches!(r.ctl, Ctl::Layouts | Ctl::Designs | Ctl::Styles | Ctl::Bar))
     }
     fn text_w(&mut self, r: &Row, w: f32) -> f32 {
         let left = if r.glyph == ' ' && r.icon.is_empty() && !r.indent { 16.0 } else { 52.0 };
@@ -713,6 +834,7 @@ impl App {
         if self.below(r, w) {
             h += match r.ctl {
                 Ctl::Layouts => (((w - 68.0) / 124.0).floor().max(1.0), layouts().len()).rows() * 104.0,
+                Ctl::Designs => (((w - 68.0) / 124.0).floor().max(1.0), crate::looks::designs().len()).rows() * 96.0,
                 Ctl::Styles => (((w - 68.0) / 84.0).floor().max(1.0), STYLES.len()).rows() * 78.0,
                 Ctl::Bar => 58.0,
                 _ => 36.0,
@@ -729,6 +851,13 @@ impl App {
             Ctl::Buttons(v) => v.iter().for_each(|x| add(Hot::Act(x.1.clone()))),
             Ctl::Glyphs(v) => v.iter().filter(|x| x.2).for_each(|x| add(Hot::Act(x.1.clone()))),
             Ctl::Choice(_, v) => add(Hot::Choice(v.clone())),
+            Ctl::Texts(v, g) => {
+                v.iter().for_each(|x| add(Hot::Text(x.0, x.1.clone())));
+                g.iter().filter(|x| x.2).for_each(|x| add(Hot::Act(x.1.clone())));
+            }
+            Ctl::Layouts => layouts().into_iter().for_each(|(l, ..)| add(Hot::Act(Act::set(move |c| c.layout = l)))),
+            Ctl::Designs => (0..crate::looks::designs().len()).for_each(|i| add(Hot::Act(Act::Design(Some(i))))),
+            Ctl::Styles => STYLES.into_iter().for_each(|s| add(Hot::Act(Act::set(move |c| c.button_style = s)))),
             Ctl::Slide(v, min, max, step, _, set) => add(Hot::Slide { v: *v, min: *min, max: *max, step: *step, set: set.clone() }),
             Ctl::Fold(n, ..) => add(Hot::Act(Act::Do(Do::Fold(n.clone())))),
             Ctl::Colours(now, none, set, which) => colours(*now, *none, set, *which).into_iter().for_each(|x| add(Hot::Act(x.2))),
@@ -903,21 +1032,47 @@ impl App {
                     x += 26.0;
                 }
             }
-            Ctl::Glyphs(v) => {
+            Ctl::Texts(v, g) => {
                 let mut x = at.x;
-                for (g, a, on) in v {
-                    let p = rc(x + 1.0, mid - 15.0, 30.0, 30.0);
-                    let (over, _) = self.hot(p, Hot::Act(a), r.dim || !on);
-                    if over {
-                        self.gfx.round(p, 5.0, t.hover);
+                // a narrow window shortens the last field
+                let short = (cw - at.w).max(0.0);
+                let n = v.len();
+                for (i, (id, now, hint, w)) in v.into_iter().enumerate() {
+                    let w = if i + 1 == n { (w - short).max(60.0) } else { w };
+                    self.draw_field(id, now, hint, rc(x, mid - 15.0, w, 30.0), r.dim, t);
+                    x += w + 8.0;
+                }
+                self.draw_glyphs(g, x, mid, r.dim, t);
+            }
+            Ctl::Designs => {
+                let cols = ((at.w + 8.0) / 124.0).floor().max(1.0) as usize;
+                let px = ((100.0 * self.gfx.scale) as u32, (52.0 * self.gfx.scale) as u32);
+                if self.set.samples.0 != px.0 {
+                    self.set.samples = (px.0, (0..crate::looks::designs().len()).filter_map(|i| crate::looks::sample(i, px.0, px.1)).map(Arc::new).collect());
+                }
+                for (i, (n, _)) in crate::looks::designs().into_iter().enumerate() {
+                    let p = rc(at.x + (i % cols) as f32 * 124.0, at.y + (i / cols) as f32 * 96.0, 116.0, 88.0);
+                    let Some(d) = crate::looks::design(i) else { continue };
+                    let on = { let mut x = self.cfg.clone(); x.look_like(&d); x == self.cfg };
+                    let (over, _) = self.hot(p, Hot::Act(Act::Design(Some(i))), false);
+                    self.gfx.round(p, 8.0, if over || on { t.press } else { t.hover });
+                    if on {
+                        self.gfx.frame(p, 8.0, t.link, 1.8);
                     }
-                    self.gfx.glyph(g, p, 12.0, if on { ink2 } else { t.text2.a(0.3) });
-                    if on && !r.dim {
-                        self.focus_ring(p, 5.0, t);
+                    let b = rc(p.x + 8.0, p.y + 8.0, 100.0, 52.0);
+                    let m = Theme::menu(&d);
+                    if let Some(s) = self.set.samples.1.get(i).cloned() {
+                        self.gfx.image_round(&s, b, if d.corner == Corner::Square { 0.0 } else { 5.0 }, 1.0);
                     }
-                    x += 32.0;
+                    self.gfx.text("Aa", rc(b.x + 10.0, b.y + 6.0, 40.0, 24.0), f(15.0).semi(), m.text, Al::L);
+                    self.gfx.round(rc(b.x + 10.0, b.y + 34.0, 44.0, 3.0), 1.5, m.text2);
+                    self.gfx.round(rc(b.x + 10.0, b.y + 41.0, 30.0, 3.0), 1.5, m.text2.a(0.7));
+                    self.gfx.dot(b.right() - 16.0, b.bottom() - 15.0, 6.0, m.accent);
+                    self.gfx.text(n, rc(p.x + 2.0, p.bottom() - 25.0, p.w - 4.0, 22.0), f(11.0), if on { t.text } else { t.text2 }, Al::C);
+                    self.focus_ring(p, 8.0, t);
                 }
             }
+            Ctl::Glyphs(v) => self.draw_glyphs(v, at.x, mid, r.dim, t),
             Ctl::Layouts => {
                 let cols = ((at.w + 8.0) / 124.0).floor().max(1.0) as usize;
                 for (i, (l, _, n)) in layouts().into_iter().enumerate() {
@@ -959,6 +1114,78 @@ impl App {
             Ctl::Bar => self.draw_bar(rc(at.x, at.y, at.w, 44.0), k),
             Ctl::None | Ctl::Fold(..) => {}
         }
+    }
+
+    fn draw_glyphs(&mut self, v: Vec<(char, Act, bool)>, mut x: f32, mid: f32, dim: bool, t: &Theme) {
+        for (g, a, on) in v {
+            let p = rc(x + 1.0, mid - 15.0, 30.0, 30.0);
+            let (over, _) = self.hot(p, Hot::Act(a), dim || !on);
+            if over {
+                self.gfx.round(p, 5.0, t.hover);
+            }
+            self.gfx.glyph(g, p, 12.0, if on { t.text2.a(if dim { 0.45 } else { 1.0 }) } else { t.text2.a(0.3) });
+            if on && !dim {
+                self.focus_ring(p, 5.0, t);
+            }
+            x += 32.0;
+        }
+    }
+    fn draw_field(&mut self, id: Txt, now: String, hint: &str, p: Rect, dim: bool, t: &Theme) {
+        self.hot(p, Hot::Text(id, now.clone()), dim);
+        let left = if id == Txt::Find { 32.0 } else { 10.0 };
+        let r = rc(p.x + left, p.y, p.w - left - 10.0, p.h);
+        let k = f(12.5);
+        self.gfx.round(p, 6.0, t.field);
+        if id == Txt::Find {
+            self.gfx.glyph('\u{E721}', rc(p.x + 6.0, p.y, 22.0, p.h), 12.0, t.text2);
+        }
+        let edit = self.set.edit.take();
+        let on = edit.as_ref().is_some_and(|e| e.0 == id);
+        self.gfx.frame(p, 6.0, if on { t.link } else { t.line }, if on { 1.5 } else { self.gfx.px() });
+        match &edit {
+            Some((_, e)) if on => {
+                if e.is_empty() {
+                    self.gfx.text(hint, r, k, t.text2.a(0.6), Al::L);
+                }
+                e.draw(&mut self.gfx, r, k, t, true);
+            }
+            _ if now.is_empty() => self.gfx.text(hint, r, k, t.text2.a(0.75), Al::L),
+            _ => self.gfx.text(&now, r, k, t.text.a(if dim { 0.45 } else { 1.0 }), Al::L),
+        }
+        self.set.edit = edit;
+    }
+
+    /// Rows of all pages that hold every word looked for.
+    fn rows_found(&self, q: &str) -> Vec<Group> {
+        let q = util::fold(q);
+        let words: Vec<&str> = q.split_whitespace().collect();
+        let names = pages();
+        let mut out = Vec::new();
+        for (p, page) in names.iter().enumerate() {
+            for (title, rows) in self.rows_of(p) {
+                let head = util::fold(&format!("{} {title}", page.1));
+                let v: Vec<Row> = rows
+                    .into_iter()
+                    .filter(|r| {
+                        let more = match &r.ctl {
+                            Ctl::Seg(v) => v.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(" "),
+                            Ctl::Buttons(v) => v.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(" "),
+                            Ctl::Choice(_, v) => v.iter().map(|x| x.label.as_str()).collect::<Vec<_>>().join(" "),
+                            Ctl::Layouts => layouts().iter().map(|x| x.2).collect::<Vec<_>>().join(" "),
+                            Ctl::Designs => crate::looks::designs().iter().map(|x| x.0).collect::<Vec<_>>().join(" "),
+                            Ctl::Styles => STYLES.iter().map(|s| style_name(*s)).collect::<Vec<_>>().join(" "),
+                            _ => String::new(),
+                        };
+                        let own = util::fold(&format!("{} {} {more}", r.label, r.sub));
+                        !r.label.is_empty() && words.iter().any(|w| own.contains(w)) && words.iter().all(|w| own.contains(w) || head.contains(w))
+                    })
+                    .collect();
+                if !v.is_empty() {
+                    out.push((format!("{} › {title}", page.1), v));
+                }
+            }
+        }
+        out
     }
 
     /// The three states of the start button on a piece of taskbar.
@@ -1036,6 +1263,19 @@ impl App {
                     g.round(rc(b.x + 48.0 + (i % 3) as f32 * 15.0, b.y + 6.0 + (i / 3) as f32 * 15.0, 13.0, 13.0), 2.0, ink.a(0.5));
                 }
             }
+            Layout::Hub => {
+                let b = rc(mid(72.0), r.y, 72.0, r.h);
+                g.round(b, 4.0, bg);
+                g.dot(b.x + 9.0, b.y + 8.0, 4.0, hi);
+                g.round(rc(b.x + 16.0, b.y + 6.0, 20.0, 3.0), 1.5, ink.a(0.4));
+                g.round(rc(b.x + 5.0, b.y + 15.0, 62.0, 6.0), 2.0, hi.a(0.6));
+                for i in 0..5 {
+                    g.round(rc(b.x + 7.0 + i as f32 * 12.5, b.y + 25.0, 7.0, 6.0), 1.5, ink);
+                }
+                for x in [5.0, 38.0] {
+                    g.round(rc(b.x + x, b.y + 36.0, 29.0, 17.0), 2.5, ink.a(0.25));
+                }
+            }
             Layout::Compact => {
                 let b = rc(r.x + 4.0, r.y + 6.0, r.w - 8.0, r.h - 14.0);
                 g.round(b, 4.0, bg);
@@ -1062,6 +1302,10 @@ impl App {
         match h {
             Hot::Act(a) => self.do_act(a),
             Hot::Choice(v) => self.open_choice(v, r),
+            Hot::Text(id, now) => {
+                self.set.focus = Some(i);
+                self.begin_edit(id, &now);
+            }
             Hot::Slide { .. } => {}
         }
         self.repaint_set();
@@ -1092,6 +1336,19 @@ impl App {
                 self.set.focus = None;
                 self.set.over = self.set_hit(x, y);
                 self.set.down = self.set.over;
+                let hit = self.set.over.and_then(|i| self.set.hot.get(i)).cloned();
+                match hit {
+                    // a second click puts the caret there
+                    Some((r, Hot::Text(id, _))) if self.set.edit.as_ref().is_some_and(|e| e.0 == id) => {
+                        let left = if id == Txt::Find { 32.0 } else { 10.0 };
+                        if let Some((_, e)) = &mut self.set.edit {
+                            e.click(&mut self.gfx, rc(r.x + left, r.y, r.w - left - 10.0, r.h), f(12.5), x);
+                        }
+                        self.set.focus = self.set.over;
+                        self.set.down = None;
+                    }
+                    _ => self.set.edit = None,
+                }
                 if let Some(i) = self.set.down {
                     self.set_slide(i, x);
                 }
@@ -1117,29 +1374,107 @@ impl App {
             self.repaint_set();
         }
     }
+    fn begin_edit(&mut self, id: Txt, now: &str) {
+        let mut e = Field::with(now);
+        e.long = matches!(id, Txt::Url(_));
+        self.set.before = now.into();
+        self.set.edit = Some((id, e));
+    }
+    /// Typed text counts at once.
+    fn typed_in(&mut self) {
+        let Some((id, s)) = self.set.edit.as_ref().map(|e| (e.0, e.1.text())) else { return };
+        match id {
+            Txt::Find => {
+                self.set.find = s;
+                self.set.at = 0.0;
+                return;
+            }
+            Txt::Note => self.cfg.note = s,
+            Txt::Countdown => self.cfg.countdown = s,
+            Txt::Page(id) => {
+                // left empty, the old name stays
+                let s = if s.trim().is_empty() { self.set.before.clone() } else { s.trim().into() };
+                if let Some(p) = self.cfg.pages.iter_mut().find(|p| p.id == id) {
+                    p.name = s;
+                }
+                self.kept = app::keep_of(&self.cfg);
+            }
+            Txt::Key(i) | Txt::Url(i) => {
+                if let Some(b) = self.cfg.bangs.get_mut(i) {
+                    if matches!(id, Txt::Key(_)) { b.key = s } else { b.url = s.trim().into() }
+                }
+                self.cfg.tidy();
+            }
+        }
+        self.changed();
+    }
+    fn set_char(&mut self, u: u16) {
+        // letters of a shortcut are one word
+        if matches!(self.set.edit, Some((Txt::Key(_), _))) && (u == 32 || u == 33) {
+            return;
+        }
+        if self.set.edit.as_mut().is_some_and(|e| e.1.char(u)) {
+            self.typed_in();
+            self.repaint_set();
+        }
+    }
+    fn step_focus(&mut self, vk: VIRTUAL_KEY, n: usize) {
+        let back = vk == VK_UP || (vk == VK_TAB && ui::key_down(VK_SHIFT));
+        let i = match self.set.focus {
+            None => self.set.page,
+            Some(i) if back => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+        };
+        self.set.focus = Some(i);
+        if i >= self.set.nav {
+            let r = self.set.hot[i].0;
+            if r.y < 60.0 {
+                self.set_scroll(r.y - 90.0);
+            } else if r.bottom() > self.set.hgt - 20.0 {
+                self.set_scroll(r.bottom() - self.set.hgt + 60.0);
+            }
+        }
+        if let Some((_, Hot::Text(id, now))) = self.set.focus.and_then(|i| self.set.hot.get(i)).cloned() {
+            self.begin_edit(id, &now);
+        }
+    }
     fn set_key(&mut self, vk: VIRTUAL_KEY) {
         let n = self.set.hot.len();
-        match vk {
-            VK_ESCAPE => self.fx.push(Fx::Settings(usize::MAX)),
-            VK_TAB | VK_DOWN | VK_UP if n > 0 => {
-                let back = vk == VK_UP || (vk == VK_TAB && ui::key_down(VK_SHIFT));
-                let i = match self.set.focus {
-                    None => self.set.page,
-                    Some(i) if back => (i + n - 1) % n,
-                    Some(i) => (i + 1) % n,
-                };
-                self.set.focus = Some(i);
-                if i >= self.set.nav {
-                    let r = self.set.hot[i].0;
-                    if r.y < 60.0 {
-                        self.set_scroll(r.y - 90.0);
-                    } else if r.bottom() > self.set.hgt - 20.0 {
-                        self.set_scroll(r.bottom() - self.set.hgt + 60.0);
+        let m = ui::mods();
+        if vk == VK_F && m.ctrl && !m.alt {
+            let i = self.set.hot.iter().position(|h| matches!(h.1, Hot::Text(Txt::Find, _)));
+            self.set.focus = i;
+            self.set.edit = Some((Txt::Find, Field::with(&self.set.find)));
+            return self.repaint_set();
+        }
+        if let Some((id, e)) = &mut self.set.edit {
+            match vk {
+                VK_ESCAPE | VK_RETURN => {
+                    if *id == Txt::Find && vk == VK_ESCAPE {
+                        self.set.find.clear();
+                    }
+                    self.set.edit = None;
+                }
+                VK_TAB | VK_DOWN | VK_UP => {
+                    self.set.edit = None;
+                    self.step_focus(vk, n);
+                }
+                _ => {
+                    if e.key(vk, &m) == Some(true) {
+                        self.typed_in();
                     }
                 }
             }
+            return self.repaint_set();
+        }
+        match vk {
+            VK_ESCAPE if !self.set.find.is_empty() => self.set.find.clear(),
+            VK_ESCAPE => self.fx.push(Fx::Settings(usize::MAX)),
+            VK_TAB | VK_DOWN | VK_UP if n > 0 => self.step_focus(vk, n),
             VK_RETURN | VK_SPACE => {
-                if let Some(i) = self.set.focus {
+                // a space would land in the field right after
+                let field = self.set.focus.and_then(|i| self.set.hot.get(i)).is_some_and(|h| matches!(h.1, Hot::Text(..)));
+                if let Some(i) = self.set.focus.filter(|_| vk == VK_RETURN || !field) {
                     self.set_run(i);
                 }
             }
@@ -1220,6 +1555,7 @@ impl Rows for (f32, usize) {
 
 const ACCENTS: [u32; 8] = [0xF3A552, 0xE0637A, 0xB07CE8, 0x5B8DEF, 0x2FA5C9, 0x2FA58C, 0x7CB342, 0xD9A21B];
 const SWATCH: [u32; 8] = [0x0F1012, 0x3A3D44, 0x24476B, 0x1F5F57, 0x5A2F52, 0xF3A552, 0xD9DEE6, 0xF3E6D2];
+const INKS: [u32; 8] = [0xFFFFFF, 0xF3CD86, 0xF7B7A3, 0xD9C2F5, 0xB5D8F7, 0xB8E8D0, 0x33291A, 0x101115];
 enum Swatch {
     Colour(u32),
     None,
@@ -1234,7 +1570,11 @@ fn colours(now: Option<u32>, none: bool, set: &Rc<dyn Fn(&mut Config, Option<u32
     if none {
         out.push((Swatch::None, now.is_none(), act(None)));
     }
-    let list = if which == Paint::Menu { SWATCH } else { ACCENTS };
+    let list = match which {
+        Paint::Menu | Paint::Second => SWATCH,
+        Paint::Ink => INKS,
+        _ => ACCENTS,
+    };
     out.extend(list.iter().map(|c| (Swatch::Colour(*c), now == Some(*c), act(Some(*c)))));
     let own = now.filter(|c| !list.contains(c));
     out.push((Swatch::Own(own), own.is_some(), Act::Do(Do::Colour(which))));
@@ -1257,6 +1597,10 @@ pub fn open(page: usize) {
         if !h.is_invalid() {
             app::with(|a| {
                 a.set.page = page.min(8);
+                a.set.find.clear();
+                a.set.edit = None;
+                a.set.at = 0.0;
+                a.set.stale = true;
                 a.repaint_set();
             });
             if IsIconic(h).as_bool() {
@@ -1290,6 +1634,7 @@ pub fn open(page: usize) {
 pub fn redress() {
     app::with(|a| {
         if !a.set.h.is_invalid() {
+            a.set.samples = Default::default();
             ui::dress_frame(a.set.h, &a.theme, a.theme.base);
         }
     });
@@ -1327,6 +1672,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             }
             WM_ACTIVATE => {
+                if loword(w.0 as isize) == 0 {
+                    // the menu may change the same text meanwhile
+                    app::with(|a| {
+                        if a.set.edit.as_ref().is_some_and(|e| e.0 != Txt::Find) {
+                            a.set.edit = None;
+                            a.repaint_set();
+                        }
+                    });
+                }
                 if loword(w.0 as isize) == 0 && app::with(|a| a.popup.from_settings) == Some(true) {
                     app::popup_hide();
                 }
@@ -1369,6 +1723,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let vk = VIRTUAL_KEY(w.0 as u16);
                 app::with(|a| if a.popup.shown { a.popup_key(vk) } else { a.set_key(vk) });
             }
+            WM_CHAR => {
+                app::with(|a| if !a.popup.shown { a.set_char(w.0 as u16) });
+            }
             WM_CLOSE => {
                 let _ = DestroyWindow(h);
             }
@@ -1380,7 +1737,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     a.icons.reset();
                     a.gfx.trim();
                     if !a.menu.shown {
-                        a.texture = None;
+                        if !a.cfg.wallpaper && !util::is_slow(&a.cfg.picture) {
+                            a.texture = None;
+                        }
                         a.menu.cells = Vec::new();
                     }
                 });
@@ -1396,6 +1755,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 
 enum Pick {
     Picture,
+    Icon,
     Program,
     Folder,
     Save(String),
@@ -1419,6 +1779,7 @@ fn pick(owner: HWND, title: &str, what: Pick) -> Option<String> {
         };
         match &what {
             Pick::Picture => set(w!("PNG, JPG, BMP, GIF, ICO"), w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico;*.webp")),
+            Pick::Icon => set(w!("ICO, PNG, JPG, EXE"), w!("*.ico;*.png;*.jpg;*.jpeg;*.bmp;*.exe")),
             // the shortcut itself, not what it leads to
             Pick::Program => o |= FOS_NODEREFERENCELINKS,
             Pick::Folder => o |= FOS_PICKFOLDERS,
@@ -1468,6 +1829,8 @@ pub fn perform(d: Do) {
         Do::Page(p) => {
             app::with(|a| {
                 a.set.page = p;
+                a.set.find.clear();
+                a.set.edit = None;
                 a.set.at = 0.0;
                 a.set.stale = true;
                 a.repaint_set();
@@ -1480,6 +1843,12 @@ pub fn perform(d: Do) {
                 }
                 a.repaint_set();
             });
+        }
+        Do::ShellMenu(on) => {
+            if !crate::shellmenu::set(on) {
+                note(tr("Windows hat die Änderung nicht angenommen", "Windows did not accept the change").into());
+            }
+            app::with(|a| a.repaint_set());
         }
         Do::Autostart(on) => {
             if !set_autostart(on) {
@@ -1501,12 +1870,16 @@ pub fn perform(d: Do) {
                 Paint::Menu => c.color.unwrap_or(0x24476B),
                 Paint::Accent => c.accent.unwrap_or_else(util::windows_accent),
                 Paint::Button => c.button_color,
+                Paint::Second => c.color2.unwrap_or(0x141217),
+                Paint::Ink => c.ink.unwrap_or(0xF3CD86),
             };
             if let Some(n) = colour(h, now) {
                 set(&|c| match w {
                     Paint::Menu => c.color = Some(n),
                     Paint::Accent => c.accent = Some(n),
                     Paint::Button => c.button_color = n,
+                    Paint::Second => c.color2 = Some(n),
+                    Paint::Ink => c.ink = Some(n),
                 });
             }
         }
@@ -1519,6 +1892,12 @@ pub fn perform(d: Do) {
         Do::AddSearchFolder => {
             if let Some(p) = pick(h, tr("Ordner für die Suche", "Folder to search"), Pick::Folder) {
                 set(&|c| if !c.folders.contains(&p) { c.folders.push(p.clone()) });
+            }
+        }
+        Do::PinIcon(a, target) => {
+            if let Some(p) = pick(h, tr("Symbol auswählen", "Choose an icon"), Pick::Icon) {
+                // the pins may have been put in another order meanwhile
+                set(&|c| if let Some(x) = c.at_mut(a).filter(|x| x.target == target) { x.icon = p.clone() });
             }
         }
         Do::Export => {
@@ -1550,7 +1929,7 @@ pub fn perform(d: Do) {
         Do::Reset => {
             let go = app::with(|a| std::mem::replace(&mut a.set.sure, true)) == Some(true);
             if go {
-                set(&|c| *c = Config { pins: std::mem::take(&mut c.pins), side: std::mem::take(&mut c.side), first_done: true, ..Default::default() });
+                set(&|c| *c = Config { pins: std::mem::take(&mut c.pins), side: std::mem::take(&mut c.side), pages: std::mem::take(&mut c.pages), note: std::mem::take(&mut c.note), countdown: std::mem::take(&mut c.countdown), bangs: std::mem::take(&mut c.bangs), first_done: true, ..Default::default() });
                 app::with(|a| a.set.sure = false);
                 note(tr("Alle Einstellungen stehen wieder am Anfang", "All settings are back to the start").into());
             }

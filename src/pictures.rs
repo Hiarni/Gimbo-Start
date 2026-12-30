@@ -154,9 +154,9 @@ impl Scene {
         let n = 7;
         let x0 = w / 2.0 - (n as f32 * 44.0) / 2.0;
         a.gfx.round(rc(x0 + 4.0, 4.0, 36.0, 36.0), 5.0, hex(ink).a(0.10));
-        let i = symbol::render(style, t, (23.0 * Z) as u32, ink);
+        let i = symbol::render(style, t, (23.0 * Z) as u32, if style == Style::Split { symbol::GOLD } else { ink });
         a.gfx.image(&i, rc(x0 + 10.5, 10.5, 23.0, 23.0), 1.0);
-        for (k, p) in a.cfg.pins[0].items.clone().into_iter().take(n - 1).enumerate() {
+        for (k, p) in a.cfg.all_pins().cloned().collect::<Vec<_>>().into_iter().take(n - 1).enumerate() {
             let th = a.mtheme;
             a.draw_icon(&p.target, rc(x0 + 44.0 * (k + 1) as f32, 0.0, 44.0, 44.0), 24.0, &th);
         }
@@ -306,7 +306,7 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
                 c.columns = 4;
                 let rest = c.pins[0].items.split_off(8);
                 c.pins[0].name = tr("Täglich", "Every day").into();
-                c.pins.push(Group { name: tr("Werkzeuge", "Tools").into(), items: rest });
+                c.pins.push(Group { name: tr("Werkzeuge", "Tools").into(), items: rest, ..Default::default() });
             }),
             ("suchleiste", 0, 560.0, |c| {
                 c.layout = Layout::Compact;
@@ -325,6 +325,99 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
             let y = if a.cfg.layout == Layout::Compact { (h - 44.0 - a.menu.hgt) / 2.0 } else { h - 54.0 - a.menu.hgt };
             s.put(&mut m, (w - a.menu.w) / 2.0, y, radius(&a), a.border(), a.cfg.glass);
             s.save(&name(n))?;
+        }
+
+        // the layout "Hub"
+        if want("zentrale") {
+            let mut a = fresh()?;
+            a.cfg.layout = Layout::Hub;
+            a.cfg.icon = 36;
+            a.cfg.columns = 6;
+            a.cfg.note = tr("Milch, Batterien, Paket abholen", "Milk, batteries, collect parcel").into();
+            a.cfg.color = Some(0x16233A);
+            a.cfg.opacity = 70;
+            let mut m = a.demo_menu(760.0)?;
+            let (w, h) = (960.0, a.menu.hgt + 90.0);
+            let mut s = wall(&mut a, w, h, 1)?;
+            s.bar(&mut a, Style::Split, 2.0, w, h);
+            s.put(&mut m, (w - a.menu.w) / 2.0, h - 54.0 - a.menu.hgt, 8.0, a.border(), a.cfg.glass);
+            s.save(&name("zentrale"))?;
+        }
+
+        // small displays above the list
+        if want("anzeigen") {
+            let mut a = fresh()?;
+            a.cfg.widgets = Widget::ALL.to_vec();
+            a.cfg.note = tr("Milch, Batterien, Paket abholen", "Milk, batteries, collect parcel").into();
+            a.cfg.countdown = tr("1.4. Urlaub", "4/1 Holiday").into();
+            a.cfg.pins[0].items.truncate(9);
+            a.cfg.rows = 9;
+            let mut m = a.demo_menu(1000.0)?;
+            let mut b = fresh()?;
+            b.cfg.layout = Layout::Tiles;
+            b.cfg.columns = 5;
+            b.cfg.widgets = vec![Widget::Clock, Widget::System, Widget::Drives, Widget::Calendar];
+            b.cfg.pins[0].items.truncate(15);
+            b.cfg.accent = Some(0x5FCE9A);
+            let mut n = b.demo_menu(720.0)?;
+            let (w, h) = (1240.0, a.menu.hgt + 60.0);
+            let mut s = wall(&mut a, w, h, 2)?;
+            s.put(&mut m, 40.0, 30.0, 8.0, a.border(), a.cfg.glass);
+            s.put(&mut n, w - 40.0 - b.menu.w, 30.0, 8.0, b.border(), b.cfg.glass);
+            s.save(&name("anzeigen"))?;
+        }
+
+        // pages and an open folder
+        if want("seiten") {
+            let mut a = fresh()?;
+            a.cfg.layout = Layout::Grid;
+            a.cfg.icon = 36;
+            a.cfg.look_like(&crate::looks::design(9).unwrap());
+            let work = a.cfg.add_page(tr("Arbeit", "Work")).unwrap();
+            a.cfg.add_page(tr("Spielen", "Games"));
+            a.cfg.add_page(tr("Medien", "Media"));
+            let g = &mut a.cfg.pins[0];
+            g.pages = vec![work];
+            let rest = g.items.split_off(11);
+            let inside = g.items.split_off(7);
+            g.items.insert(3, Pin { name: tr("Büro", "Office").into(), items: inside, ..Default::default() });
+            a.cfg.pins.push(Group { name: tr("Projekte", "Projects").into(), items: rest, pages: vec![work], ..Default::default() });
+            (a.menu.page, a.menu.stack) = (work, Some(at(0, 3)));
+            let mut m = a.demo_menu(720.0)?;
+            let (w, h) = (960.0, a.menu.hgt + 90.0);
+            let mut s = wall(&mut a, w, h, 0)?;
+            s.bar(&mut a, Style::Hex, 2.0, w, h);
+            s.put(&mut m, (w - a.menu.w) / 2.0, h - 54.0 - a.menu.hgt, 8.0, a.border(), a.cfg.glass);
+            s.save(&name("seiten"))?;
+        }
+
+        // ready designs side by side
+        if want("designs") {
+            let (w, h, z) = (1240.0, 380.0, 0.56);
+            let mut a = fresh()?;
+            let mut s = wall(&mut a, w, h, 3)?;
+            let mut x = 24.0;
+            for n in [1, 3, 5, 6, 8, 10] {
+                let mut a = fresh()?;
+                a.cfg.pins[0].items.truncate(9);
+                a.cfg.rows = 13;
+                a.cfg.look_like(&crate::looks::design(n).unwrap());
+                if n < 6 {
+                    a.cfg.widgets = vec![Widget::Clock, Widget::System];
+                }
+                if a.cfg.wallpaper {
+                    let v = symbol::glow(400, 620, 0x27507A, &[(0.15, 0.95, 0.8, 0xE8834A), (0.9, 0.15, 0.8, 0x35B3A2), (0.75, 1.0, 0.6, 0xF2C04E), (0.35, 0.1, 0.5, 0x5B7BD0)]);
+                    let i = crate::looks::apply(symbol::Img::new(400, 620, v), a.cfg.effect);
+                    a.texture_range = crate::looks::range(&i);
+                    a.texture = Some(std::sync::Arc::new(i));
+                }
+                a.mtheme = ui::Theme::menu(&a.cfg);
+                let mut m = a.picture_of_menu(Z * z, 560.0).ok_or("menu")?;
+                let mw = a.menu.w * z;
+                s.put(&mut m, x, (h - a.menu.hgt * z) / 2.0 - 6.0, radius(&a) * z, a.border(), a.cfg.glass);
+                x += mw + (w - 48.0 - 6.0 * mw) / 5.0;
+            }
+            s.save(&name("designs"))?;
         }
 
         // searching
@@ -359,23 +452,25 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
         // the symbols of the start button in their three states
         if want("symbole") {
         let mut a = fresh()?;
-        let (w, h) = (960.0, 200.0);
+        let (w, h) = (1240.0, 300.0);
         let mut s = wall(&mut a, w, h, 0)?;
         let styles: Vec<Style> = symbol::STYLES.into_iter().filter(|s| *s != Style::Image).collect();
-        let step = (w - 60.0) / styles.len() as f32;
-        let mut p = Surface::new(((w - 60.0) * Z) as i32, (130.0 * Z) as i32).ok_or("surface")?;
+        let cols = styles.len().div_ceil(2);
+        let step = (w - 60.0) / cols as f32;
+        let mut p = Surface::new(((w - 60.0) * Z) as i32, (236.0 * Z) as i32).ok_or("surface")?;
         a.gfx.begin(&p, Z, false);
         a.gfx.clear(hex(0x1A1B20).a(0.8));
-        for (i, st) in styles.iter().enumerate() {
+        for (n, st) in styles.iter().enumerate() {
+            let (i, y) = (n % cols, (n / cols) as f32 * 106.0);
             for (k, t) in [0.0, 1.0, 2.0].into_iter().enumerate() {
-                let r = rc(i as f32 * step + step / 2.0 - 60.0 + k as f32 * 40.0, 30.0, 40.0, 40.0);
+                let r = rc(i as f32 * step + step / 2.0 - 60.0 + k as f32 * 40.0, y + 24.0, 40.0, 40.0);
                 if k > 0 {
                     a.gfx.round(r.inset(2.0, 2.0), 5.0, hex(0xFFFFFF).a(if k == 1 { 0.10 } else { 0.06 }));
                 }
-                let im = symbol::render(*st, t, (24.0 * Z) as u32, if i % 2 == 0 { 0xFFFFFF } else { 0xF3A552 });
+                let im = symbol::render(*st, t, (24.0 * Z) as u32, if *st == Style::Split { symbol::GOLD } else if n % 2 == 0 { 0xFFFFFF } else { 0xF3A552 });
                 a.gfx.image(&im, rc(r.x + 8.0, r.y + 8.0, 24.0, 24.0), 1.0);
             }
-            a.gfx.text(crate::settings::style_name(*st), rc(i as f32 * step, 84.0, step, 22.0), f(12.5), hex(0xFFFFFF).a(0.85), Al::C);
+            a.gfx.text(crate::settings::style_name(*st), rc(i as f32 * step, y + 76.0, step, 22.0), f(12.5), hex(0xFFFFFF).a(0.85), Al::C);
         }
         a.gfx.end();
         s.put(&mut p, 30.0, 30.0, 10.0, 0xFF50535C, Glass::Acrylic);

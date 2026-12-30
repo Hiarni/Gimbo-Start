@@ -30,27 +30,50 @@ pub enum Hit {
     Fill(String),
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Default)]
 pub enum What {
+    #[default]
     Nothing,
-    App(String, Option<(usize, usize)>),
+    App(String, Option<At>),
+    /// a folder of the Start menu in the list of all programs
     Folder(String),
+    /// a folder of pins
+    Stack(At),
+    /// "Start all" of a folder of pins
+    StartAll(At),
     Side(usize),
     Hit(Hit),
     Group(usize),
+    /// a tab, 0 = all groups
+    Page(u32),
+    NewPage,
+    Widget(Widget),
+    /// the calendar one month back or on
+    Month(i32),
+    /// a drive
+    Place(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Kind {
+    #[default]
     Row,
     Tile,
     Head,
     Icon,
     Line,
     Hint,
+    Tab,
+    /// a small button with a sign only
+    Sign,
+    Link,
+    /// around an open folder
+    Frame,
+    Card,
+    Drive,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Cell {
     /// where it is with nothing scrolled
     pub r: Rect,
@@ -59,6 +82,8 @@ pub struct Cell {
     pub what: What,
     pub label: String,
     pub sub: String,
+    /// own icon of a pin
+    pub icon: String,
     pub new: bool,
     pub indent: bool,
 }
@@ -91,12 +116,19 @@ pub enum View {
     All,
 }
 
+/// Where a pin being dragged would land.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Drop {
+    Before(At),
+    Onto(At),
+    Page(u32),
+}
 pub struct Drag {
-    pub from: (usize, usize),
+    pub from: At,
     pub cell: usize,
     pub x: f32,
     pub y: f32,
-    pub to: Option<(usize, usize)>,
+    pub to: Option<Drop>,
     pub mark: Rect,
 }
 
@@ -110,7 +142,18 @@ pub struct Menu {
     pub view: View,
     pub q: Field,
     pub cells: Vec<Cell>,
-    pub panes: [Pane; 3],
+    pub panes: [Pane; PANES],
+    /// height of the headline of the grid
+    pub title: f32,
+    pub page: u32,
+    /// the open folder of pins
+    pub stack: Option<At>,
+    /// months from this one the calendar shows
+    pub month: i32,
+    /// the time shown last
+    pub minute: String,
+    /// the drives of this PC
+    pub roots: Vec<String>,
     pub search: Rect,
     pub power: Rect,
     pub more: Rect,
@@ -129,6 +172,10 @@ pub struct Menu {
     pub limit: f32,
 }
 
+/// Lists: 0 programs, 1 pins beside them, 2 side bar; then the tabs and the widgets.
+const PANES: usize = 5;
+pub const TABS: usize = 3;
+pub const WIDGETS: usize = 4;
 const PAD: f32 = 8.0;
 const BAR: f32 = 38.0;
 
@@ -166,25 +213,87 @@ impl App {
         (if cut { p.file_stem() } else { p.file_name() }).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| target.to_string())
     }
 
+    /// The page (tab) in use; 0 = all groups.
+    pub fn page(&self) -> u32 {
+        // the search bar has no tabs to get back with
+        if self.cfg.layout != Layout::Compact && self.cfg.pages.iter().any(|p| p.id == self.menu.page) { self.menu.page } else { 0 }
+    }
+    /// The groups on the page in use.
+    fn groups_shown(&self) -> Vec<usize> {
+        let p = self.page();
+        (0..self.cfg.pins.len()).filter(|g| p == 0 || self.cfg.pins[*g].pages.contains(&p)).collect()
+    }
+    /// The group shown above this one.
+    pub fn group_above(&self, g: usize) -> Option<usize> {
+        let v = self.groups_shown();
+        let i = v.iter().position(|x| *x == g)?;
+        v.get(i.checked_sub(1)?).copied()
+    }
+    /// Scrolls to the name being typed.
+    pub fn show_rename(&mut self) {
+        self.build();
+        let i = self.menu.rename.as_ref().and_then(|r| self.menu.cells.iter().rposition(|c| c.what == r.0));
+        if i.is_some() {
+            self.menu.active = i.map(Spot::Cell);
+            self.show_active();
+        }
+    }
+    /// As many widgets as fit into `room`.
+    fn plan_widgets(&self, w: f32, room: f32) -> (Vec<(Widget, Rect)>, f32) {
+        // the layout "Hub" has its clock at the top
+        let mut v: Vec<Widget> = self.cfg.widgets().iter().copied().filter(|k| self.cfg.layout != Layout::Hub || *k != Widget::Clock).collect();
+        let drives = if self.demo { 2 } else { self.menu.roots.len() };
+        loop {
+            let r = crate::widgets::arrange(&v, w, drives);
+            if r.1 <= room || v.is_empty() {
+                return r;
+            }
+            v.pop();
+        }
+    }
+
     /// Places everything for the layout chosen; `limit` is the height of the screen.
     pub fn build(&mut self) {
-        let c = &self.cfg;
-        let (row, side_n) = (self.row_h(), c.side.len());
+        if self.menu.roots.is_empty() && !self.demo && self.cfg.widgets().contains(&Widget::Drives) {
+            self.menu.roots = crate::widgets::roots();
+        }
+        let shown = self.groups_shown();
+        let layout = self.cfg.layout;
+        let home = !self.searching() && self.menu.view == View::Home;
+        let (row, side_n) = (self.row_h(), self.cfg.side.len());
         let limit = if self.menu.limit > 0.0 { self.menu.limit } else { 1400.0 };
         let top = self.search_top();
+        // the list keeps room for a few rows, whatever stands above it
+        let cell = self.cfg.icon.max(32) as f32 + 58.0;
+        let cols = self.cfg.columns as f32;
+        let (widgets, wh) = match layout {
+            Layout::Slim => self.plan_widgets(270.0, limit - 5.0 * row - 110.0),
+            Layout::Columns => self.plan_widgets(300.0, limit - 5.0 * row - 150.0),
+            Layout::Tiles => self.plan_widgets(cols * 88.0 - 10.0, limit - 2.0 * 88.0 - 90.0),
+            Layout::Grid => self.plan_widgets((cols * 100.0).max(428.0), limit - 1.5 * cell - 230.0),
+            Layout::Hub => self.plan_widgets((cols * 100.0).max(496.0), limit - 1.3 * cell - 260.0),
+            Layout::Compact => (Vec::new(), 0.0),
+        };
+        let tabs = !self.cfg.pages.is_empty() && layout != Layout::Compact;
+        // in the grid the tabs stand in the line of the headline
+        let th = if tabs && !matches!(layout, Layout::Grid | Layout::Hub) { 40.0 } else { 0.0 };
+        let mut spot: Option<(f32, f32)> = None;
+        let c = &self.cfg;
+        let pins_h: f32 = shown.iter().map(|g| 32.0 + if c.pins[*g].closed { 0.0 } else { (c.pins[*g].items.len() as f32 / cols).ceil() * cell }).sum();
         let empty = rc(0.0, 0.0, 0.0, 0.0);
         let lines = c.side.iter().filter(|s| s.target == "-").count() as f32;
         let m = &mut self.menu;
-        let keep = [m.panes[0].at, m.panes[1].at, m.panes[2].at];
+        let keep = m.panes.map(|p| p.at);
         (m.more, m.all, m.user) = (empty, empty, empty);
+        (m.panes[1].r, m.panes[TABS].r, m.panes[WIDGETS].r) = (empty, empty, empty);
         let rail_h = (side_n as f32 - lines) * 36.0 + lines * 13.0;
         let mut side_kind = Kind::Icon;
-        match c.layout {
+        match layout {
             Layout::Slim => {
                 let (list, rail) = (270.0, 40.0);
                 m.w = PAD + list + 6.0 + rail + PAD - 2.0;
                 let extra = if c.all_button { 40.0 } else { 0.0 };
-                let want = (c.rows as f32 * row).max(rail_h + extra);
+                let want = (c.rows as f32 * row + wh + th).max(rail_h + extra);
                 m.hgt = (want + 3.0 * PAD + BAR).min(limit);
                 let body = m.hgt - 3.0 * PAD - BAR;
                 let y = if top { PAD + BAR + PAD } else { PAD };
@@ -203,7 +312,7 @@ impl App {
                 m.w = PAD + list + PAD + side + PAD;
                 let foot = if c.all_button { 38.0 } else { 0.0 };
                 let head = if c.show_user { 62.0 } else { 6.0 };
-                let want = (c.rows as f32 * row + foot + PAD + BAR).max(head + rail_h + 14.0 + BAR);
+                let want = (c.rows as f32 * row + wh + th + foot + PAD + BAR).max(head + rail_h + 14.0 + BAR);
                 m.hgt = (want + 2.0 * PAD).min(limit);
                 let y0 = if top { PAD + BAR + PAD } else { PAD };
                 let body = m.hgt - 3.0 * PAD - BAR - foot;
@@ -223,19 +332,22 @@ impl App {
             }
             Layout::Grid => {
                 let side = 26.0;
-                m.w = (2.0 * side + c.columns as f32 * 100.0).max(480.0);
+                m.w = (2.0 * side + cols * 100.0).max(480.0);
                 // as high as the pins need, within reason
-                let cell = c.icon.max(32) as f32 + 58.0;
-                let pins: f32 = c.pins.iter().map(|g| (g.items.len() as f32 / c.columns as f32).ceil() * cell + 32.0).sum();
-                m.hgt = (76.0 + 34.0 + pins + 60.0).clamp(500.0, 680.0).min(limit);
+                m.hgt = ((76.0 + 34.0 + pins_h + 60.0).clamp(500.0, 680.0) + wh).min(limit);
                 let foot = 60.0;
                 let sy = if top { 20.0 } else { m.hgt - foot - 50.0 };
                 m.search = rc(side, sy, m.w - 2.0 * side, 40.0);
-                let y = if top { 76.0 } else { 18.0 };
+                let mut y = if top { 76.0 } else { 18.0 };
                 let end = if top { m.hgt - foot - 6.0 } else { m.hgt - foot - 58.0 };
+                if home && wh > 0.0 {
+                    spot = Some((side, y));
+                    y += wh;
+                }
                 if c.all_button {
                     m.all = rc(m.w - side - 104.0, y, 104.0, 28.0);
                 }
+                m.title = y;
                 m.panes[0].r = rc(side - 6.0, y + 34.0, m.w - 2.0 * side + 12.0, end - y - 34.0);
                 m.power = rc(m.w - side - 34.0, m.hgt - foot + 11.0, 38.0, 38.0);
                 let mut left = side - 6.0;
@@ -245,14 +357,40 @@ impl App {
                 }
                 m.panes[2].r = rc(left, m.hgt - foot + 11.0, m.power.x - 6.0 - left, 38.0);
             }
+            Layout::Hub => {
+                let side = 22.0;
+                m.w = 2.0 * side + (cols * 100.0).max(496.0);
+                let foot = 54.0;
+                let head = if c.show_user || c.hub.contains(&Widget::Clock) { 78.0 } else { 16.0 };
+                let bar = 54.0;
+                m.hgt = (head + bar + 34.0 + pins_h.clamp(cell, 3.0 * cell + 32.0) + 8.0 + wh + foot).min(limit);
+                if c.show_user {
+                    let room = if c.hub.contains(&Widget::Clock) { 150.0 } else { 0.0 };
+                    m.user = rc(side - 6.0, 12.0, m.w - 2.0 * side + 6.0 - room, 60.0);
+                }
+                m.search = rc(side, if top { head } else { m.hgt - foot - 50.0 }, m.w - 2.0 * side, 40.0);
+                let y = if top { head + bar } else { head };
+                let end = m.hgt - foot - if top { 0.0 } else { bar };
+                let wh = if home { wh } else { 0.0 };
+                if wh > 0.0 {
+                    spot = Some((side, end - wh));
+                }
+                if c.all_button {
+                    m.all = rc(m.w - side - 104.0, y, 104.0, 28.0);
+                }
+                m.title = y;
+                m.panes[0].r = rc(side - 6.0, y + 34.0, m.w - 2.0 * side + 12.0, end - wh - y - 34.0 - 8.0);
+                m.power = rc(m.w - side - 32.0, m.hgt - foot + 8.0, 38.0, 38.0);
+                m.panes[2].r = rc(side - 6.0, m.hgt - foot + 8.0, m.power.x - side, 38.0);
+            }
             Layout::Tiles => {
                 let (rail, list) = (48.0, 262.0);
-                m.w = rail + 10.0 + list + 14.0 + c.columns as f32 * 88.0 + 10.0;
-                m.hgt = (c.rows as f32 * row + 3.0 * PAD + BAR).max(560.0).min(limit);
+                m.w = rail + 10.0 + list + 14.0 + cols * 88.0 + 10.0;
+                m.hgt = (c.rows as f32 * row + 3.0 * PAD + BAR).max(560.0 + (wh + th) * 0.6).min(limit);
                 let x = rail + 10.0;
                 m.search = rc(x, if top { 10.0 } else { m.hgt - 10.0 - BAR }, list, BAR);
                 m.panes[0].r = rc(x, if top { 10.0 + BAR + 8.0 } else { 10.0 }, list, m.hgt - 28.0 - BAR);
-                m.panes[1].r = rc(x + list + 14.0, 10.0, c.columns as f32 * 88.0, m.hgt - 20.0);
+                m.panes[1].r = rc(x + list + 14.0, 10.0, cols * 88.0, m.hgt - 20.0);
                 m.power = rc(5.0, m.hgt - 10.0 - 38.0, 38.0, 38.0);
                 m.panes[2].r = rc(5.0, 10.0, 38.0, m.hgt - 20.0 - 42.0);
             }
@@ -270,22 +408,52 @@ impl App {
                 m.panes[2].r = rc(x, m.hgt - foot + 6.0, m.power.x - 6.0 - x, 38.0);
             }
         }
-        self.menu.cells.clear();
+        m.cells.clear();
+        let over = layout == Layout::Tiles;
+        if matches!(layout, Layout::Grid | Layout::Hub) {
+            if home && tabs {
+                m.panes[TABS].r = rc(m.search.x - 4.0, m.title - 1.0, m.search.w + 4.0 - if m.all.w > 0.0 { m.all.w + 10.0 } else { 0.0 }, 31.0);
+            }
+        } else if home || over {
+            // widgets and tabs stand on top of the pins, which move down
+            let p = &mut m.panes[over as usize].r;
+            if wh > 0.0 {
+                spot = Some((p.x, p.y));
+            }
+            if tabs {
+                let t = rc(p.x, p.y + wh, p.w, 32.0);
+                (p.y, p.h) = (p.y + wh + th, p.h - wh - th);
+                m.panes[TABS].r = t;
+            } else {
+                (p.y, p.h) = (p.y + wh, p.h - wh);
+            }
+        }
+        if self.menu.stack.is_some_and(|a| !self.cfg.at(a).is_some_and(|p| p.is_folder())) {
+            self.menu.stack = None;
+        }
+        if let Some((x, y)) = spot {
+            let w = widgets.iter().map(|v| v.1.right()).fold(0.0, f32::max);
+            self.menu.panes[WIDGETS].r = rc(x, y, w, wh);
+            self.put_widgets(widgets, x, y);
+        }
+        if self.menu.panes[TABS].r.w > 0.0 {
+            self.fill_tabs();
+        }
         if self.searching() {
             self.fill_results();
-        } else if self.menu.view == View::All || self.cfg.layout == Layout::Tiles || (self.cfg.pins.is_empty() && !self.cfg.most_used) {
+        } else if self.menu.view == View::All || over || (self.cfg.pins.is_empty() && !self.cfg.most_used && self.page() == 0) {
             self.fill_all();
         } else {
             self.fill_home();
         }
-        if self.cfg.layout == Layout::Tiles {
+        if over {
             self.fill_pins(1, true);
         }
         self.fill_side(side_kind);
         let m = &mut self.menu;
-        for p in 0..3 {
+        for p in 0..PANES {
             let full = m.cells.iter().filter(|c| c.pane == p).map(|c| c.r.bottom() - m.panes[p].r.y).fold(0.0, f32::max);
-            m.panes[p].full = full;
+            m.panes[p].full = if p < 3 { full } else { 0.0 };
             m.panes[p].at = keep[p].clamp(0.0, m.panes[p].max());
         }
         // the list may be shorter now
@@ -298,13 +466,31 @@ impl App {
         }
     }
 
+    /// The tabs in one line; when it is full they get narrower.
+    fn fill_tabs(&mut self) {
+        let r = self.menu.panes[TABS].r;
+        let mut v: Vec<(u32, String)> = vec![(0, tr("Alle", "All").into())];
+        v.extend(self.cfg.pages.iter().map(|p| (p.id, p.name.clone())));
+        let plus = if v.len() <= MAX_PAGES { 28.0 } else { 0.0 };
+        let ws: Vec<f32> = v.iter().map(|x| (self.gfx.width(&x.1, f(12.5).semi()) + 24.0).max(40.0)).collect();
+        let k = ((r.w - plus - 2.0 * v.len() as f32) / ws.iter().sum::<f32>()).min(1.0);
+        let mut x = r.x;
+        for ((id, label), w) in v.into_iter().zip(ws) {
+            self.menu.cells.push(Cell { r: rc(x, r.y, w * k, r.h), pane: TABS, kind: Kind::Tab, what: What::Page(id), label, ..Default::default() });
+            x += w * k + 2.0;
+        }
+        if plus > 0.0 {
+            self.menu.cells.push(Cell { r: rc(x, r.y, 28.0, r.h), pane: TABS, kind: Kind::Sign, what: What::NewPage, ..Default::default() });
+        }
+    }
+
     fn end_of(&self, pane: usize) -> f32 {
         let y = self.menu.panes[pane].r.y;
         self.menu.cells.iter().filter(|c| c.pane == pane).map(|c| c.r.bottom()).fold(y, f32::max)
     }
     fn push_row(&mut self, pane: usize, what: What, label: String, sub: String, h: f32) -> &mut Cell {
         let (y, p) = (self.end_of(pane), self.menu.panes[pane].r);
-        self.menu.cells.push(Cell { r: rc(p.x, y, p.w, h), pane, kind: Kind::Row, what, label, sub, new: false, indent: false });
+        self.menu.cells.push(Cell { r: rc(p.x, y, p.w, h), pane, kind: Kind::Row, what, label, sub, ..Default::default() });
         self.menu.cells.last_mut().unwrap()
     }
     fn push_head(&mut self, pane: usize, label: &str, what: What) {
@@ -313,14 +499,14 @@ impl App {
     }
 
     fn fill_home(&mut self) {
-        let tiles = self.cfg.layout == Layout::Grid;
-        if self.cfg.most_used {
+        let tiles = matches!(self.cfg.layout, Layout::Grid | Layout::Hub);
+        if self.cfg.most_used && self.page() == 0 {
             let v = self.most_used(if tiles { self.cfg.columns as usize } else { 5 });
             if !v.is_empty() {
                 self.push_head(0, tr("Häufig verwendet", "Most used"), What::Nothing);
-                let v: Vec<_> = v.into_iter().map(|t| (t, None, String::new())).collect();
+                let v: Vec<_> = v.into_iter().map(|t| (What::App(t, None), Pin::default())).collect();
                 self.push_apps(0, v, tiles);
-                if self.cfg.pins.iter().any(|g| !g.items.is_empty()) && self.cfg.pins.len() == 1 && self.cfg.pins[0].name.is_empty() {
+                if self.cfg.pins.iter().any(|g| !g.items.is_empty()) && self.cfg.pins.len() == 1 && self.cfg.pins[0].name.is_empty() && !self.cfg.pins[0].closed {
                     self.push_head(0, tr("Angeheftet", "Pinned"), What::Nothing);
                 }
             }
@@ -330,39 +516,102 @@ impl App {
 
     fn fill_pins(&mut self, pane: usize, tiles: bool) {
         let groups = self.cfg.pins.clone();
-        let many = groups.len() > 1;
-        for (g, grp) in groups.iter().enumerate() {
+        let shown = self.groups_shown();
+        let many = shown.len() > 1;
+        for (k, g) in shown.iter().copied().enumerate() {
+            let grp = &groups[g];
             let named = !grp.name.is_empty();
             // one group without a name needs no headline (the grid has one of its own)
-            if named || (many && g > 0) || (many && tiles && self.cfg.layout == Layout::Tiles) || (self.cfg.layout == Layout::Tiles && g == 0) {
+            if named || grp.closed || (many && k > 0) || (self.cfg.layout == Layout::Tiles && (many || k == 0)) {
                 self.push_head(pane, if named { &grp.name } else { tr("Angeheftet", "Pinned") }, What::Group(g));
+                if grp.closed {
+                    self.menu.cells.last_mut().unwrap().sub = grp.items.len().to_string();
+                    continue;
+                }
             }
-            let v = grp.items.iter().enumerate().map(|(i, p)| (p.target.clone(), Some((g, i)), p.name.clone())).collect();
+            let v = grp.items.iter().enumerate().map(|(i, p)| (if p.is_folder() { What::Stack(at(g, i)) } else { What::App(p.target.clone(), Some(at(g, i))) }, p.clone())).collect();
             self.push_apps(pane, v, tiles);
         }
-        if groups.is_empty() && pane == 1 {
+        if shown.is_empty() && (pane == 1 || self.page() != 0) {
             self.push_row(pane, What::Nothing, tr("Rechtsklick auf ein Programm heftet es hier an", "Right-click a program to pin it here").into(), String::new(), 60.0).kind = Kind::Hint;
         }
     }
 
-    fn push_apps(&mut self, pane: usize, v: Vec<(String, Option<(usize, usize)>, String)>, tiles: bool) {
+    pub fn pin_label(&self, p: &Pin) -> String {
+        if !p.name.is_empty() {
+            p.name.clone()
+        } else if p.is_folder() {
+            tr("Ordner", "Folder").into()
+        } else {
+            self.app_name(&p.target)
+        }
+    }
+
+    /// Entries below each other or as tiles. An open folder shows its programs right below.
+    fn push_apps(&mut self, pane: usize, v: Vec<(What, Pin)>, tiles: bool) {
+        let p = self.menu.panes[pane].r;
+        self.push_in(pane, v, tiles, p.x, p.w);
+    }
+    fn push_in(&mut self, pane: usize, v: Vec<(What, Pin)>, tiles: bool, x: f32, w: f32) {
         let now = util::unix_now();
         let row = self.row_h();
-        let y0 = self.end_of(pane);
-        let p = self.menu.panes[pane].r;
+        let mut y = self.end_of(pane);
         let (cw, ch) = if self.cfg.layout == Layout::Tiles { (88.0, 88.0) } else { (100.0, self.cfg.icon.max(32) as f32 + 58.0) };
-        let cols = ((p.w + 1.0) / cw).floor().max(1.0);
-        let gx = if tiles { (p.w - cols * cw) / 2.0 } else { 0.0 };
-        for (i, (t, pin, name)) in v.into_iter().enumerate() {
-            let label = if name.is_empty() { self.app_name(&t) } else { name };
-            let new = self.cfg.mark_new && self.usage.is_new(&t, now);
+        let cols = ((w + 1.0) / cw).floor().max(1.0);
+        let gx = if tiles { (w - cols * cw) / 2.0 } else { 0.0 };
+        let (mut col, mut open) = (0.0, None);
+        for (what, pin) in v {
+            let (label, new) = match &what {
+                What::App(t, _) => (if pin.name.is_empty() { self.app_name(t) } else { pin.name.clone() }, self.cfg.mark_new && self.usage.is_new(t, now)),
+                _ => (self.pin_label(&pin), false),
+            };
+            let stack = match what {
+                What::Stack(a) if self.menu.stack == Some(a) => Some((a, pin.items.clone())),
+                _ => None,
+            };
             if tiles {
-                let (cx, cy) = ((i as f32) % cols, (i as f32 / cols).floor());
-                self.menu.cells.push(Cell { r: rc(p.x + gx + cx * cw, y0 + cy * ch, cw, ch), pane, kind: Kind::Tile, what: What::App(t, pin), label, sub: String::new(), new, indent: false });
+                if col >= cols {
+                    (col, y) = (0.0, y + ch);
+                    if let Some(s) = open.take() {
+                        y = self.push_stack(pane, s, x, y, w);
+                    }
+                }
+                self.menu.cells.push(Cell { r: rc(x + gx + col * cw, y, cw, ch), pane, kind: Kind::Tile, what, label, icon: pin.icon, new, ..Default::default() });
+                col += 1.0;
+                open = open.or(stack);
             } else {
-                self.push_row(pane, What::App(t, pin), label, String::new(), row).new = new;
+                let c = self.push_row(pane, what, label, String::new(), row);
+                (c.new, c.icon) = (new, pin.icon);
+                if let Some((a, items)) = stack {
+                    for (j, q) in items.into_iter().enumerate() {
+                        let label = self.pin_label(&q);
+                        let c = self.push_row(pane, What::App(q.target, Some(At { j: Some(j), ..a })), label, String::new(), row);
+                        (c.indent, c.icon) = (true, q.icon);
+                    }
+                }
             }
         }
+        if let Some(s) = open {
+            self.push_stack(pane, s, x, y + ch, w);
+        }
+    }
+    /// The open folder among tiles: a frame with its name and its programs. Where it ends.
+    fn push_stack(&mut self, pane: usize, (a, items): (At, Vec<Pin>), x: f32, y: f32, w: f32) -> f32 {
+        let at0 = self.menu.cells.len();
+        let label = self.cfg.at(a).map(|p| self.pin_label(p)).unwrap_or_default();
+        let n = items.len();
+        self.menu.cells.push(Cell { r: rc(x + 1.0, y, w - 2.0, 34.0), pane, kind: Kind::Frame, ..Default::default() });
+        let lw = self.gfx.width(tr("Alle starten", "Start all"), f(12.0)) + 20.0;
+        if (2..=MANY).contains(&n) {
+            self.menu.cells.push(Cell { r: rc(x + w - 12.0 - lw, y + 5.0, lw, 24.0), pane, kind: Kind::Link, what: What::StartAll(a), label: tr("Alle starten", "Start all").into(), ..Default::default() });
+        }
+        self.menu.cells.push(Cell { r: rc(x + 6.0, y + 4.0, w - 20.0 - lw, 26.0), pane, kind: Kind::Head, what: What::Stack(a), label, ..Default::default() });
+        let v = items.into_iter().enumerate().map(|(j, p)| (What::App(p.target.clone(), Some(At { j: Some(j), ..a })), p)).collect();
+        // the same columns as around it
+        self.push_in(pane, v, true, x, w);
+        let end = self.menu.cells[at0..].iter().map(|c| c.r.bottom()).fold(y, f32::max) + 4.0;
+        self.menu.cells[at0].r.h = end - y;
+        end + 6.0
     }
 
     fn most_used(&self, n: usize) -> Vec<String> {
@@ -428,7 +677,7 @@ impl App {
 
     fn fill_side(&mut self, kind: Kind) {
         let p = self.menu.panes[2].r;
-        let across = matches!(self.cfg.layout, Layout::Grid | Layout::Compact);
+        let across = matches!(self.cfg.layout, Layout::Grid | Layout::Hub | Layout::Compact);
         let side = self.cfg.side.clone();
         let len = |s: &Side| match (s.target == "-", kind == Kind::Row, across) {
             (true, _, _) => 13.0,
@@ -451,7 +700,7 @@ impl App {
             at += l;
             let line = s.target == "-";
             let label = if line { String::new() } else if s.name.is_empty() { self.app_name(&s.target) } else { s.name.clone() };
-            self.menu.cells.push(Cell { r, pane: 2, kind: if line { Kind::Line } else { kind }, what: if line { What::Nothing } else { What::Side(i) }, label, sub: String::new(), new: false, indent: false });
+            self.menu.cells.push(Cell { r, pane: 2, kind: if line { Kind::Line } else { kind }, what: if line { What::Nothing } else { What::Side(i) }, label, ..Default::default() });
         }
     }
 
@@ -463,15 +712,18 @@ impl App {
         let row = self.row_h();
         let now = util::unix_now();
         if text.trim_start().starts_with('!') {
-            if let Some((n, u)) = search::bang(&text) {
+            if let Some((n, u)) = search::bang(&text, &self.cfg.bangs) {
                 self.push_row(0, What::Hit(Hit::Site(u)), format!("{} {n}", if text.trim().contains(' ') { tr("Suchen bei", "Search on") } else { tr("Öffnen:", "Open:") }), String::new(), row);
                 return;
             }
             let k = text.trim().trim_start_matches('!').to_lowercase();
-            let v: Vec<_> = search::BANGS.iter().filter(|b| b.0.starts_with(&k)).collect();
+            // own ones first; they win over a built-in one of the same name
+            let own = self.cfg.bangs.iter().filter(|b| b.key.starts_with(&k) && !b.key.is_empty() && !b.url.trim().is_empty()).map(|b| (b.key.clone(), search::site_name(&b.url)));
+            let rest = search::BANGS.iter().filter(|b| b.0.starts_with(&k) && !self.cfg.bangs.iter().any(|o| o.key == b.0 && !o.url.trim().is_empty())).map(|b| (b.0.to_string(), b.1.to_string()));
+            let v: Vec<_> = own.chain(rest).collect();
             if !v.is_empty() {
                 self.push_head(0, tr("Kürzel für Webseiten", "Shortcuts to web sites"), What::Nothing);
-                for (k, n, _) in v {
+                for (k, n) in v {
                     self.push_row(0, What::Hit(Hit::Fill(format!("!{k} "))), format!("!{k}  {n}"), String::new(), row);
                 }
                 return;
@@ -490,8 +742,8 @@ impl App {
             .filter_map(|a| Some((search::score(&q, &a.key)? + (self.usage.weight(&a.target, now) * 30.0).min(150.0) as i32, a.target.clone(), a.name.clone())))
             .collect();
         // pins may lead to programs outside the Start menu, or carry an own name
-        for p in self.cfg.pins.iter().flat_map(|g| &g.items) {
-            let n = if p.name.is_empty() { self.app_name(&p.target) } else { p.name.clone() };
+        for p in self.cfg.all_pins() {
+            let n = self.pin_label(p);
             let k = util::fold(&n);
             if !apps.iter().any(|a| util::fold(&a.2) == k) {
                 if let Some(s) = search::score(&q, &k) {
@@ -603,7 +855,7 @@ impl App {
         self.repaint_menu();
     }
 
-    fn active_cell(&self) -> Option<&Cell> {
+    pub fn active_cell(&self) -> Option<&Cell> {
         match self.menu.active {
             Some(Spot::Cell(i)) => self.menu.cells.get(i),
             _ => None,
@@ -629,7 +881,7 @@ impl App {
                 return Some(s);
             }
         }
-        (0..m.cells.len()).find(|i| m.panes[m.cells[*i].pane].r.has(x, y) && selectable(&m.cells[*i]) && self.spot_rect(Spot::Cell(*i)).has(x, y)).map(Spot::Cell)
+        (0..m.cells.len()).find(|i| m.panes[m.cells[*i].pane].r.has(x, y) && clickable(&m.cells[*i]) && self.spot_rect(Spot::Cell(*i)).has(x, y)).map(Spot::Cell)
     }
 
     fn show_active(&mut self) {
@@ -752,7 +1004,54 @@ impl App {
                 self.fx.push(Fx::Hide);
                 self.fx.push(Fx::Go(g));
             }
-            What::Group(_) | What::Nothing => {}
+            What::Group(g) => {
+                if let Some(g) = self.cfg.pins.get_mut(g) {
+                    g.closed = !g.closed;
+                    self.menu.stack = None;
+                    self.quiet_change();
+                }
+            }
+            What::Stack(a) => {
+                self.menu.stack = if self.menu.stack == Some(a) { None } else { Some(a) };
+                let what = What::Stack(a);
+                self.build();
+                self.menu.active = self.menu.cells.iter().position(|c| c.what == what && selectable(c)).map(Spot::Cell);
+            }
+            What::StartAll(a) => self.do_act(Act::LaunchStack(a)),
+            What::Page(p) => self.do_act(Act::Page(p)),
+            What::NewPage => self.do_act(Act::PageNew),
+            What::Month(d) => self.turn_month(d),
+            What::Place(p) => {
+                self.fx.push(Fx::Hide);
+                self.fx.push(Fx::Go(Go::Open(p)));
+            }
+            What::Widget(Widget::System) => self.start("known:taskmgr", Go::Open("known:taskmgr".into())),
+            What::Widget(w @ (Widget::Note | Widget::Countdown)) => {
+                let s = Field::with(if w == Widget::Note { &self.cfg.note } else { &self.cfg.countdown });
+                self.menu.rename = Some((What::Widget(w), s));
+            }
+            What::Widget(_) | What::Nothing => {}
+        }
+    }
+    /// A click on the preview of a file opens it.
+    pub fn peek_open(&mut self) {
+        // only what the preview shows
+        let same = self.peek.data.as_ref().is_some_and(|d| d.path == self.peek_target());
+        if let Some(Spot::Cell(i)) = self.menu.active.filter(|_| same) {
+            self.act_cell(i, false);
+        }
+    }
+    fn turn_month(&mut self, d: i32) {
+        self.menu.month = (self.menu.month + d).clamp(-1200, 1200);
+        self.repaint_menu();
+    }
+    /// The next page, or the one before.
+    fn step_page(&mut self, back: bool) {
+        let mut v = vec![0];
+        v.extend(self.cfg.pages.iter().map(|p| p.id));
+        let (n, i) = (v.len(), v.iter().position(|p| *p == self.page()).unwrap_or(0));
+        if n > 1 && !self.searching() && self.menu.view == View::Home {
+            self.do_act(Act::Page(v[(i + if back { n - 1 } else { 1 }) % n]));
         }
     }
 
@@ -760,8 +1059,16 @@ impl App {
     pub fn launch_nth(&mut self, digit: u32) {
         let n = if digit == 0 { 9 } else { digit as usize - 1 };
         if self.menu.rename.is_none() {
-            if let Some(t) = self.cfg.pins.iter().flat_map(|g| &g.items).nth(n).map(|p| p.target.clone()) {
-                self.launch(&t, false);
+            // as seen: a folder is one place, groups folded up have none
+            let hit = self.groups_shown().into_iter().filter(|g| !self.cfg.pins[*g].closed).flat_map(|g| (0..self.cfg.pins[g].items.len()).map(move |i| at(g, i))).nth(n);
+            match hit.and_then(|a| Some((a, self.cfg.at(a)?.clone()))) {
+                Some((a, p)) if p.is_folder() => {
+                    self.menu.stack = if self.menu.stack == Some(a) { None } else { Some(a) };
+                    self.build();
+                    self.repaint_menu();
+                }
+                Some((_, p)) => self.launch(&p.target, false),
+                None => {}
             }
         }
     }
@@ -803,6 +1110,7 @@ impl App {
 
     /// The menu of the right mouse button.
     pub fn context(&mut self, s: Option<Spot>, at: Rect) {
+        (self.menu.drag, self.menu.down) = (None, None);
         let mut v: Vec<Item> = Vec::new();
         let mut title = String::new();
         match s {
@@ -832,9 +1140,41 @@ impl App {
                             v.push(Item::new('\u{E768}', &format!("{} ({n})", tr("Alle starten", "Start all")), Act::LaunchAll(g)));
                         }
                         v.push(Item::new('\u{E8AC}', tr("Umbenennen", "Rename"), Act::RenameGroup(g)));
-                        if g > 0 {
+                        if self.group_above(g).is_some() {
                             v.push(Item::new('\u{E70E}', tr("Nach oben", "Move up"), Act::GroupUp(g)));
                         }
+                        for (i, p) in self.cfg.pages.iter().enumerate() {
+                            let on = self.cfg.pins.get(g).is_some_and(|g| g.pages.contains(&p.id));
+                            let mut it = Item::new('\u{E7C3}', &quoted(tr("Auf Seite", "On page"), &p.name), Act::GroupPage(g, p.id)).check(on);
+                            it.sep = i == 0;
+                            v.push(it);
+                        }
+                    }
+                    What::Stack(a) => {
+                        let n = self.cfg.at(a).map_or(0, |p| p.items.len());
+                        if (2..=MANY).contains(&n) {
+                            v.push(Item::new('\u{E768}', &format!("{} ({n})", tr("Alle starten", "Start all")), Act::LaunchStack(a)));
+                        }
+                        v.push(Item::new('\u{E8AC}', tr("Umbenennen", "Rename"), Act::Rename(a)));
+                        self.page_items(&mut v, a);
+                        v.push(Item::new('\u{E8F4}', tr("Ordner auflösen", "Take folder apart"), Act::Unstack(a)).line());
+                    }
+                    What::Page(id) if id != 0 => {
+                        title = self.cfg.pages.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default();
+                        let i = self.cfg.pages.iter().position(|p| p.id == id).unwrap_or(0);
+                        v.push(Item::new('\u{E8AC}', tr("Umbenennen", "Rename"), Act::PageRename(id)));
+                        if i > 0 {
+                            v.push(Item::new('\u{E76B}', tr("Nach links", "Move left"), Act::PageMove(id, -1)));
+                        }
+                        if i + 1 < self.cfg.pages.len() {
+                            v.push(Item::new('\u{E76C}', tr("Nach rechts", "Move right"), Act::PageMove(id, 1)));
+                        }
+                        for (k, (w, n)) in when_names().into_iter().enumerate() {
+                            let mut it = Item::new(' ', n, Act::set(move |c| if let Some(p) = c.pages.iter_mut().find(|p| p.id == id) { p.when = w })).check(self.cfg.pages[i].when == w);
+                            it.sep = k == 0;
+                            v.push(it);
+                        }
+                        v.push(Item::new('\u{E74D}', tr("Seite entfernen", "Remove page"), Act::PageRemove(id)).line());
                     }
                     _ => {}
                 }
@@ -846,6 +1186,9 @@ impl App {
             title.clear();
             for (l, g, n) in crate::settings::layouts() {
                 v.push(Item::new(g, n, Act::set(move |c| c.layout = l)).check(self.cfg.layout == l));
+            }
+            if self.cfg.pages.is_empty() && self.cfg.layout != Layout::Compact {
+                v.push(Item::new('\u{E710}', tr("Seite hinzufügen", "Add a page"), Act::PageNew).line());
             }
             if !self.undo.is_empty() {
                 v.push(Item::new('\u{E7A7}', tr("Letzte Änderung zurück", "Undo the last change"), Act::Undo).line());
@@ -859,13 +1202,38 @@ impl App {
         if self.cfg.is_pinned(t) { Item::new('\u{E77A}', tr("Lösen", "Unpin"), Act::Unpin(t.into())) } else { Item::new('\u{E718}', tr("Anheften", "Pin"), Act::Pin(t.into())) }
     }
 
-    fn app_items(&mut self, v: &mut Vec<Item>, t: &str, pin: Option<(usize, usize)>) {
+    /// Moving a pin to a page.
+    fn page_items(&self, v: &mut Vec<Item>, a: At) {
+        let on = self.cfg.pins.get(a.g).map(|g| g.pages.clone()).unwrap_or_default();
+        for p in self.cfg.pages.iter().filter(|p| !on.contains(&p.id)) {
+            v.push(Item::new('\u{E7C3}', &quoted(tr("Auf Seite", "To page"), &p.name), Act::ToPage(a, p.id)));
+        }
+    }
+    /// What can be done with a pin beyond starting it.
+    fn arrange_items(&self, v: &mut Vec<Item>, a: At, target: &str) {
+        v.push(Item::new('\u{E8AC}', tr("Umbenennen", "Rename"), Act::Rename(a)));
+        v.push(Item::new('\u{E91B}', tr("Eigenes Symbol …", "Own icon …"), Act::PinIcon(a, target.into())));
+        if self.cfg.at(a).is_some_and(|p| !p.icon.is_empty()) {
+            v.push(Item::new('\u{E72C}', tr("Symbol zurücksetzen", "Reset icon"), Act::set(move |c| if let Some(p) = c.at_mut(a) { p.icon.clear() })));
+        }
+        if a.j.is_some() {
+            v.push(Item::new('\u{E8F4}', tr("Aus dem Ordner nehmen", "Take out of the folder"), Act::OutOfStack(a)));
+        } else {
+            v.push(Item::new('\u{E8F4}', tr("In neuen Ordner", "Into a new folder"), Act::NewStack(a)));
+        }
+        if self.cfg.pins.iter().map(|g| g.items.len()).sum::<usize>() > 1 || a.j.is_some() {
+            v.push(Item::new('\u{E8B3}', tr("In neue Gruppe", "Into a new group"), Act::NewGroup(a)));
+        }
+        self.page_items(v, a);
+    }
+
+    fn app_items(&mut self, v: &mut Vec<Item>, t: &str, pin: Option<At>) {
         if web_address(t).is_some() {
             v.push(Item::new('\u{E774}', tr("Öffnen", "Open"), Act::Launch(t.into(), false)));
             v.push(Item::new('\u{E8C8}', tr("Adresse kopieren", "Copy address"), Act::Go(Go::Copy(t.into()))));
             v.push(self.pin_item(t).line());
             if let Some(p) = pin {
-                v.push(Item::new('\u{E8AC}', tr("Umbenennen", "Rename"), Act::Rename(p.0, p.1)));
+                self.arrange_items(v, p, t);
             }
             return;
         }
@@ -895,10 +1263,7 @@ impl App {
         }
         v.push(self.pin_item(t).line());
         if let Some(p) = pin {
-            v.push(Item::new('\u{E8AC}', tr("Umbenennen", "Rename"), Act::Rename(p.0, p.1)));
-            if self.cfg.pins.iter().map(|g| g.items.len()).sum::<usize>() > 1 {
-                v.push(Item::new('\u{E8F4}', tr("In neue Gruppe", "Into a new group"), Act::NewGroup(p.0, p.1)));
-            }
+            self.arrange_items(v, p, t);
         }
         if self.cfg.side.iter().any(|s| s.target.eq_ignore_ascii_case(t)) {
             v.push(Item::new('\u{E738}', tr("Aus der Symbolleiste", "Remove from side bar"), Act::SideRemove(t.into())));
@@ -938,6 +1303,15 @@ impl App {
 
     pub fn menu_key(&mut self, vk: VIRTUAL_KEY) {
         let m = ui::mods();
+        // a key ends dragging: the list may change below it
+        let drag = self.menu.drag.take().is_some();
+        if drag {
+            self.menu.down = None;
+            self.repaint_menu();
+            if vk == VK_ESCAPE {
+                return;
+            }
+        }
         if self.menu.rename.is_some() {
             match vk {
                 VK_RETURN | VK_TAB => self.finish_rename(true),
@@ -950,7 +1324,7 @@ impl App {
             }
             return self.repaint_menu();
         }
-        let grid = self.cfg.layout == Layout::Grid || self.cfg.layout == Layout::Tiles;
+        let grid = matches!(self.cfg.layout, Layout::Grid | Layout::Hub | Layout::Tiles);
         // left and right move in the text only while someone is writing in it
         let in_text = self.searching() && !(vk == VK_RIGHT && self.menu.q.at_end()) && !(grid && self.menu.active.is_none());
         match vk {
@@ -960,6 +1334,8 @@ impl App {
                     self.typed();
                 } else if self.menu.view == View::All {
                     self.toggle_all();
+                } else if self.menu.stack.take().is_some() {
+                    self.build();
                 } else {
                     self.fx.push(Fx::Hide);
                 }
@@ -973,6 +1349,8 @@ impl App {
             VK_UP => self.go(0.0, -1.0),
             VK_RIGHT if !in_text => self.go(1.0, 0.0),
             VK_LEFT if !in_text => self.go(-1.0, 0.0),
+            VK_NEXT | VK_PRIOR if m.ctrl => self.step_page(vk == VK_PRIOR),
+            VK_TAB if m.ctrl => self.step_page(m.shift),
             VK_NEXT | VK_PRIOR => {
                 let n = (self.menu.panes[0].r.h / self.row_h()) as i32 - 1;
                 for _ in 0..n.max(1) {
@@ -987,8 +1365,11 @@ impl App {
                 }
             }
             VK_F2 => {
-                if let Some(What::App(_, Some(p))) = self.active_cell().map(|c| c.what.clone()) {
-                    self.do_act(Act::Rename(p.0, p.1));
+                match self.active_cell().map(|c| c.what.clone()) {
+                    Some(What::App(_, Some(p)) | What::Stack(p)) => self.do_act(Act::Rename(p)),
+                    Some(What::Group(g)) => self.do_act(Act::RenameGroup(g)),
+                    Some(What::Page(p)) => self.do_act(Act::PageRename(p)),
+                    _ => {}
                 }
             }
             VK_Z if m.ctrl && !m.alt && !m.shift && !self.searching() => self.do_act(Act::Undo),
@@ -1005,7 +1386,7 @@ impl App {
     /// Tab: list → pins → side bar → power, and round again.
     fn next_area(&mut self, back: bool) {
         let mut v: Vec<Spot> = Vec::new();
-        for p in 0..3 {
+        for p in [0, 1, 2, TABS, WIDGETS] {
             v.extend(self.menu.cells.iter().position(|c| c.pane == p && selectable(c)).map(Spot::Cell));
         }
         for (s, r) in [(Spot::All, self.menu.all), (Spot::Power, self.menu.power)] {
@@ -1040,12 +1421,25 @@ impl App {
         if keep {
             let t = f.text().trim().to_string();
             match w {
-                What::App(target, Some((g, i))) => {
+                What::App(target, Some(a)) => {
                     let own = self.app_name(&target);
-                    if let Some(p) = self.cfg.pins.get_mut(g).and_then(|g| g.items.get_mut(i)).filter(|p| p.target == target) {
+                    if let Some(p) = self.cfg.at_mut(a).filter(|p| p.target == target) {
                         p.name = if t == own { String::new() } else { t };
                     }
                 }
+                What::Stack(a) => {
+                    if let Some(p) = self.cfg.at_mut(a).filter(|p| p.is_folder()) {
+                        p.name = t;
+                    }
+                }
+                What::Page(id) => {
+                    // a tab without a name could not be told from the others
+                    if let Some(p) = self.cfg.pages.iter_mut().find(|p| p.id == id).filter(|_| !t.is_empty()) {
+                        p.name = t;
+                    }
+                }
+                What::Widget(Widget::Note) => self.cfg.note = t,
+                What::Widget(Widget::Countdown) => self.cfg.countdown = t,
                 What::Group(g) => {
                     if let Some(g) = self.cfg.pins.get_mut(g) {
                         g.name = t;
@@ -1088,7 +1482,9 @@ impl App {
                 }
                 if let Some((Spot::Cell(i), dx, dy)) = self.menu.down {
                     if (x - dx).abs() + (y - dy).abs() > 7.0 && !self.searching() {
-                        if let What::App(_, Some(from)) = self.menu.cells[i].what {
+                        let c = &self.menu.cells[i];
+                        if let (What::App(_, Some(from)) | What::Stack(from), Kind::Row | Kind::Tile) = (&c.what, c.kind) {
+                            let from = *from;
                             self.menu.drag = Some(Drag { from, cell: i, x, y, to: None, mark: rc(0.0, 0.0, 0.0, 0.0) });
                             return self.drag_to(x, y);
                         }
@@ -1131,12 +1527,14 @@ impl App {
             }
             WM_LBUTTONUP => {
                 self.menu.bar = None;
+                if self.menu.drag.is_some() {
+                    // where it is let go counts, not the last move before
+                    self.drag_to(x, y);
+                }
                 if let Some(d) = self.menu.drag.take() {
                     self.menu.down = None;
                     if let Some(to) = d.to {
-                        if self.cfg.move_pin(d.from, to) {
-                            self.changed();
-                        }
+                        self.drop_pin(d.from, to);
                     }
                     self.build();
                     return self.repaint_menu();
@@ -1163,7 +1561,7 @@ impl App {
                     self.finish_rename(true);
                 }
                 let s = self.hit(x, y).or_else(|| self.head_at(x, y));
-                self.menu.active = s.filter(|s| !matches!(s, Spot::Cell(i) if self.menu.cells[*i].kind == Kind::Head));
+                self.menu.active = s;
                 self.context(s, rc(x, y, 0.0, 0.0));
                 self.repaint_menu();
             }
@@ -1176,12 +1574,45 @@ impl App {
             _ => {}
         }
     }
+    fn drop_pin(&mut self, from: At, to: Drop) {
+        let done = match to {
+            Drop::Before(a) => {
+                let ok = self.cfg.move_pin(from, a);
+                // the open folder stays open while its own programs are put in order
+                if ok && !(from.j.is_some() && a.j.is_some() && (from.g, from.i) == (a.g, a.i)) {
+                    self.menu.stack = None;
+                }
+                ok
+            }
+            Drop::Onto(a) => {
+                let new = !self.cfg.at(a).is_some_and(|p| p.is_folder());
+                let at = self.cfg.into_folder(from, a, tr("Ordner", "Folder"));
+                if let Some(a) = at {
+                    self.menu.stack = Some(a);
+                    if new {
+                        self.menu.rename = self.cfg.at(a).map(|p| (What::Stack(a), Field::with(&p.name)));
+                    }
+                }
+                at.is_some()
+            }
+            Drop::Page(p) => {
+                self.menu.stack = None;
+                self.cfg.move_to_page(from, p)
+            }
+        };
+        if done {
+            self.changed();
+        }
+    }
     fn head_at(&self, x: f32, y: f32) -> Option<Spot> {
         let m = &self.menu;
-        (0..m.cells.len()).find(|i| matches!(m.cells[*i].what, What::Group(_)) && m.panes[m.cells[*i].pane].r.has(x, y) && self.spot_rect(Spot::Cell(*i)).has(x, y)).map(Spot::Cell)
+        (0..m.cells.len()).find(|i| m.cells[*i].kind == Kind::Head && matches!(m.cells[*i].what, What::Group(_) | What::Stack(_)) && m.panes[m.cells[*i].pane].r.has(x, y) && self.spot_rect(Spot::Cell(*i)).has(x, y)).map(Spot::Cell)
     }
 
     pub fn menu_wheel(&mut self, delta: f32, x: f32, y: f32) {
+        if self.menu.cells.iter().any(|c| c.what == What::Widget(Widget::Calendar) && c.r.has(x, y)) {
+            return self.turn_month(if delta > 0.0 { -1 } else { 1 });
+        }
         let p = (0..3).find(|p| self.menu.panes[*p].r.has(x, y)).filter(|p| self.menu.panes[*p].max() > 0.0).unwrap_or(0);
         let k = &mut self.menu.panes[p];
         let old = k.at;
@@ -1194,22 +1625,38 @@ impl App {
         }
     }
 
-    /// Finds the gap between the pins next to the pointer.
+    /// Finds the gap between the pins next to the pointer, or the pin or tab below it.
     fn drag_to(&mut self, x: f32, y: f32) {
-        let mut best: Option<(f32, (usize, usize), Rect)> = None;
+        let mut best: Option<(f32, Drop, Rect)> = None;
+        let from = self.menu.drag.as_ref().map(|d| d.from);
+        let folder = from.and_then(|a| self.cfg.at(a)).is_some_and(|p| p.is_folder());
         for (i, c) in self.menu.cells.iter().enumerate() {
             let r = self.spot_rect(Spot::Cell(i));
-            let (at, tile) = match (&c.what, c.kind) {
-                (What::App(_, Some(at)), k) => (*at, k == Kind::Tile),
+            let (at_, tile) = match (&c.what, c.kind) {
+                (What::App(_, Some(a)) | What::Stack(a), Kind::Row | Kind::Tile) => (*a, c.kind == Kind::Tile),
                 (What::Group(g), _) => {
                     // onto a headline: to the front of the group
                     if r.has(x, y) {
-                        best = Some((-1.0, (*g, 0), rc(r.x + 4.0, r.bottom() - 2.0, r.w - 8.0, 2.0)));
+                        best = Some((-1.0, Drop::Before(at(*g, 0)), rc(r.x + 4.0, r.bottom() - 2.0, r.w - 8.0, 2.0)));
                     }
+                    continue;
+                }
+                (What::Page(p), _) if *p != 0 && r.has(x, y) => {
+                    best = Some((-2.0, Drop::Page(*p), rc(r.x, r.bottom() - 2.0, r.w, 2.0)));
                     continue;
                 }
                 _ => continue,
             };
+            if !self.menu.panes[c.pane].r.has(x, y) || (folder && at_.j.is_some()) {
+                continue;
+            }
+            // the middle of a tile makes a folder of both; in a list only a folder takes something in
+            let stack = matches!(c.what, What::Stack(_));
+            let middle = if tile { (x - r.x - r.w / 2.0).abs() < r.w * 0.24 } else { stack && (y - r.y - r.h / 2.0).abs() < r.h * 0.28 };
+            if r.has(x, y) && middle && !folder && at_.j.is_none() && from != Some(at_) {
+                best = Some((-1.0, Drop::Onto(at_), r));
+                continue;
+            }
             let (d, after, mark) = if tile {
                 let after = x > r.x + r.w / 2.0;
                 let mx = if after { r.right() } else { r.x };
@@ -1217,10 +1664,14 @@ impl App {
             } else {
                 let after = y > r.y + r.h / 2.0;
                 let my = if after { r.bottom() } else { r.y };
-                ((my - y).abs(), after, rc(r.x + 4.0, my - 1.0, r.w - 8.0, 2.0))
+                ((my - y).abs(), after, rc(r.x + if c.indent { 26.0 } else { 4.0 }, my - 1.0, r.w - 8.0 - if c.indent { 22.0 } else { 0.0 }, 2.0))
             };
             if best.is_none_or(|b| d < b.0) {
-                best = Some((d, (at.0, at.1 + after as usize), mark));
+                let n = after as usize;
+                best = Some((d, Drop::Before(match at_.j {
+                    Some(j) => At { j: Some(j + n), ..at_ },
+                    None => at(at_.g, at_.i + n),
+                }), mark));
             }
         }
         // at the edge the list moves on
@@ -1259,17 +1710,39 @@ impl App {
         let alpha = if glass == Glass::Solid { 1.0 } else { self.cfg.opacity as f32 / 100.0 };
         self.gfx.clear(t.base.a(alpha));
         let whole = rc(0.0, 0.0, self.menu.w, self.menu.hgt);
+        if let Some(c) = self.cfg.color2.filter(|_| self.cfg.color.is_some()) {
+            self.gfx.clear(hex(0).a(0.0));
+            self.gfx.slope(whole, t.base.a(alpha), hex(c).a(alpha));
+        }
         if let Some(p) = self.texture.clone() {
-            self.gfx.image_round(&p, whole, 0.0, self.cfg.picture_strength as f32 / 100.0);
+            let mut k = self.cfg.picture_strength as f32 / 100.0;
+            if self.cfg.wallpaper {
+                k = k.min(crate::looks::most(&t, self.texture_range));
+            }
+            self.gfx.image_round(&p, whole, 0.0, k);
+            if self.cfg.effect == Effect::Vignette {
+                let v = match self.vignette.take().filter(|v| v.0 == t.base.0) {
+                    Some(v) => v.1,
+                    None => std::sync::Arc::new(crate::looks::vignette(t.base.0)),
+                };
+                self.gfx.image(&v, whole, 1.0);
+                self.vignette = Some((t.base.0, v));
+            }
         }
         self.draw_ground(&t, alpha);
         self.draw_search(&t);
-        for p in 0..3 {
+        for p in 0..PANES {
             self.draw_pane(p, &t);
         }
         self.draw_buttons(&t);
         self.draw_drag(&t);
         self.draw_tip(&t);
+        if crate::looks::is_retro(&self.cfg) {
+            let (w, h) = (self.menu.w, self.menu.hgt);
+            for (r, c) in [(rc(0.0, 0.0, w, 2.0), 0xFFFFFF), (rc(0.0, 0.0, 2.0, h), 0xFFFFFF), (rc(0.0, h - 2.0, w, 2.0), 0x808488), (rc(w - 2.0, 0.0, 2.0, h), 0x808488)] {
+                self.gfx.fill(r, hex(c));
+            }
+        }
         self.gfx.end();
     }
 
@@ -1282,8 +1755,12 @@ impl App {
                 let x = self.menu.panes[2].r.x - 6.0;
                 self.gfx.round(rc(x, PAD, w - x - PAD, h - 2.0 * PAD), 8.0, tint(0.20));
             }
-            Layout::Grid | Layout::Compact => {
-                let foot = if self.cfg.layout == Layout::Grid { 60.0 } else { 50.0 };
+            Layout::Grid | Layout::Hub | Layout::Compact => {
+                let foot = match self.cfg.layout {
+                    Layout::Grid => 60.0,
+                    Layout::Hub => 54.0,
+                    _ => 50.0,
+                };
                 self.gfx.fill(rc(0.0, h - foot, w, foot), tint(0.18));
                 self.gfx.hair(0.0, h - foot, w, t.line.a(0.08));
             }
@@ -1370,7 +1847,10 @@ impl App {
         let rad = if self.cfg.corner == Corner::Square { 0.0 } else { 6.0 };
         let gone = self.menu.drag.as_ref().is_some_and(|d| d.cell == i);
         let ink = if gone { t.text.a(0.35) } else { t.text };
-        let renaming = self.menu.rename.as_ref().is_some_and(|x| x.0 == c.what);
+        let onto = self.menu.drag.as_ref().is_some_and(|d| matches!((d.to, &c.what), (Some(Drop::Onto(a)), What::App(_, Some(b)) | What::Stack(b)) if a == *b));
+        // an open folder among tiles has its name in the headline as well
+        let twice = c.kind == Kind::Tile && matches!(c.what, What::Stack(a) if self.menu.stack == Some(a));
+        let renaming = !twice && self.menu.rename.as_ref().is_some_and(|x| x.0 == c.what);
         match c.kind {
             Kind::Line => {
                 if r.w > r.h {
@@ -1383,10 +1863,66 @@ impl App {
             Kind::Hint => self.gfx.text(&c.label, r.inset(10.0, 10.0), f(12.5).wrap(), t.text2, Al::C),
             Kind::Head => {
                 let b = rc(r.x + 10.0, r.bottom() - 26.0, r.w - 20.0, 24.0);
+                let closed = !c.sub.is_empty();
+                if on {
+                    self.plate(b.inset(-6.0, 0.0), rad, on, pressed, t);
+                }
                 if renaming {
                     self.draw_rename(b, f(12.0).semi(), t);
                 } else {
-                    self.gfx.text(&c.label, b, f(12.0).semi(), t.text2, Al::L);
+                    self.gfx.text(&c.label, rc(b.x, b.y, b.w - 40.0, b.h), f(12.0).semi(), t.text2, Al::L);
+                    if closed || on {
+                        let g = if closed { '\u{E70D}' } else { '\u{E70E}' };
+                        self.gfx.glyph(g, rc(b.right() - 18.0, b.y, 18.0, b.h), 9.0, t.text2);
+                        self.gfx.text(&c.sub, rc(b.right() - 60.0, b.y, 38.0, b.h), f(11.0), t.text2, Al::R);
+                    }
+                }
+            }
+            Kind::Frame => {
+                self.gfx.round(r, rad.max(2.0) * 1.4, t.text.a(0.055));
+                self.gfx.frame(r, rad.max(2.0) * 1.4, t.line.a(0.12), self.gfx.px());
+            }
+            Kind::Link => {
+                self.plate(r, rad, on, pressed, t);
+                self.gfx.text(&c.label, r, f(12.0), t.text2, Al::C);
+            }
+            Kind::Tab => {
+                let now = matches!(c.what, What::Page(p) if p == self.page());
+                if now || on {
+                    self.gfx.round(r, rad, if now && on { t.press } else { t.hover });
+                }
+                if on && self.menu.by_key {
+                    self.gfx.frame(r, rad, t.link.a(0.9), 1.5);
+                }
+                if renaming {
+                    self.draw_rename(rc(r.x + 8.0, r.y + 4.0, r.w - 16.0, r.h - 8.0), f(12.5), t);
+                } else {
+                    self.gfx.text(&c.label, rc(r.x + 5.0, r.y, r.w - 10.0, r.h), if now { f(12.5).semi() } else { f(12.5) }, if now { t.text } else { t.text2 }, Al::C);
+                }
+                if now {
+                    self.gfx.round(rc(r.x + r.w / 2.0 - 9.0, r.bottom() - 3.0, 18.0, 2.5), 1.2, t.link);
+                }
+            }
+            Kind::Sign => {
+                self.plate(r.inset(1.0, 2.0), rad.min(5.0), on, pressed, t);
+                let g = match c.what {
+                    What::Month(d) if d < 0 => '\u{E76B}',
+                    What::Month(_) => '\u{E76C}',
+                    _ => '\u{E710}',
+                };
+                self.gfx.glyph(g, r, 10.0, t.text2);
+            }
+            Kind::Card => {
+                if let What::Widget(w) = c.what {
+                    self.draw_widget(w, r, on, t);
+                    if on && self.menu.by_key {
+                        self.gfx.frame(r, rad, t.link.a(0.9), 1.5);
+                    }
+                }
+            }
+            Kind::Drive => {
+                if let What::Place(d) = &c.what {
+                    self.draw_drive(d, r, on, t);
                 }
             }
             Kind::Icon => {
@@ -1405,8 +1941,11 @@ impl App {
                 self.plate(b, rad, on, pressed, t);
                 let size = self.cfg.icon.max(32) as f32;
                 let top = b.y + if self.cfg.layout == Layout::Tiles { 10.0 } else { 9.0 };
-                let What::App(target, _) = &c.what else { return };
-                self.draw_icon(target, rc(b.x, top, b.w, size), size, t);
+                if onto {
+                    self.gfx.round(b, rad, t.press);
+                    self.gfx.frame(b, rad, t.link, 1.8);
+                }
+                self.draw_pin(&c, rc(b.x, top, b.w, size), size, t);
                 let lr = rc(b.x + 4.0, top + size + 5.0, b.w - 8.0, 34.0);
                 if renaming {
                     self.draw_rename(rc(lr.x, lr.y, lr.w, 20.0), f(12.0), t);
@@ -1420,11 +1959,16 @@ impl App {
             Kind::Row => {
                 let b = r.inset(0.0, 1.0);
                 self.plate(b, rad, on, pressed, t);
+                if onto {
+                    self.gfx.round(b, rad, t.press);
+                    self.gfx.frame(b, rad, t.link, 1.8);
+                }
                 let icon = if matches!(c.what, What::Side(_)) { 18.0 } else { self.cfg.icon as f32 };
                 let x = b.x + 9.0 + if c.indent { 22.0 } else { 0.0 };
                 let ir = rc(x, b.y, icon, b.h);
                 match &c.what {
-                    What::App(a, _) | What::Hit(Hit::App(a)) => self.draw_icon(a, ir, icon, t),
+                    What::App(..) | What::Stack(_) => self.draw_pin(&c, ir, icon, t),
+                    What::Hit(Hit::App(a)) => self.draw_icon(a, ir, icon, t),
                     What::Side(n) => {
                         let target = self.cfg.side.get(*n).map(|s| s.target.clone()).unwrap_or_default();
                         self.draw_icon(&target, ir, icon, t);
@@ -1448,7 +1992,7 @@ impl App {
                     _ => {}
                 }
                 let arrow = on && has_arrow(&c);
-                let folder = matches!(c.what, What::Folder(_));
+                let folder = matches!(c.what, What::Folder(_) | What::Stack(_));
                 let menu = matches!(c.what, What::Side(n) if self.cfg.side.get(n).is_some_and(|s| s.menu));
                 let tx = x + icon + 12.0;
                 let tw = b.right() - tx - if arrow || folder || menu { 34.0 } else if c.new { 24.0 } else { 10.0 };
@@ -1464,13 +2008,34 @@ impl App {
                 if arrow || menu {
                     self.gfx.glyph('\u{E76C}', rc(b.right() - 34.0, b.y, 28.0, b.h), 11.0, t.text2);
                 } else if folder {
-                    let open = matches!(&c.what, What::Folder(n) if self.menu.open.contains(n));
+                    let open = matches!(&c.what, What::Folder(n) if self.menu.open.contains(n)) || matches!(&c.what, What::Stack(a) if self.menu.stack == Some(*a));
                     self.gfx.glyph(if open { '\u{E70E}' } else { '\u{E70D}' }, rc(b.right() - 34.0, b.y, 28.0, b.h), 10.0, t.text2);
                 }
                 if c.new && !arrow && !folder {
                     self.gfx.dot(b.right() - 14.0, b.y + b.h / 2.0, 3.5, t.link);
                 }
             }
+        }
+    }
+
+    /// The icon of a pin: its own one, that of its program, or the first four of a folder.
+    fn draw_pin(&mut self, c: &Cell, r: Rect, size: f32, t: &Theme) {
+        match &c.what {
+            What::App(a, _) => {
+                let own = !c.icon.is_empty();
+                self.draw_icon(if own { &c.icon } else { a }, r, size, t)
+            }
+            What::Stack(a) => {
+                let b = rc(r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0, size, size);
+                self.gfx.round(b, size * 0.24, t.text.a(0.14));
+                let v: Vec<String> = self.cfg.at(*a).map(|p| p.items.iter().take(4).map(|q| if q.icon.is_empty() { q.target.clone() } else { q.icon.clone() }).collect()).unwrap_or_default();
+                let (k, gap) = ((size * 0.36).floor(), size * 0.08);
+                let off = (size - 2.0 * k - gap) / 2.0;
+                for (i, s) in v.iter().enumerate() {
+                    self.draw_icon(s, rc(b.x + off + (i % 2) as f32 * (k + gap), b.y + off + (i / 2) as f32 * (k + gap), k, k), k, t);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1483,7 +2048,7 @@ impl App {
         }
     }
 
-    fn draw_rename(&mut self, r: Rect, k: crate::gfx::Fnt, t: &Theme) {
+    pub fn draw_rename(&mut self, r: Rect, k: crate::gfx::Fnt, t: &Theme) {
         self.gfx.round(r.inset(-4.0, 0.0), 4.0, t.field);
         self.gfx.frame(r.inset(-4.0, 0.0), 4.0, t.link, 1.0);
         if let Some((_, fl)) = self.menu.rename.clone() {
@@ -1525,10 +2090,10 @@ impl App {
                     self.gfx.glyph(g, rc(b.x + 9.0, b.y, 24.0, b.h), 13.0, t.text2);
                     self.gfx.text(label, rc(b.x + 45.0, b.y, b.w - 50.0, b.h), f(13.0), t.text, Al::L);
                 }
-                Layout::Grid => {
+                Layout::Grid | Layout::Hub => {
                     if !self.searching() {
                         self.gfx.round(m.2, 6.0, if on { t.press } else { t.hover });
-                        self.gfx.text(if back { label } else { tr("Alle", "All") }, rc(m.2.x + 12.0, m.2.y, m.2.w - 38.0, m.2.h), f(12.0), t.text, Al::C);
+                        self.gfx.text(if back { label } else if self.menu.panes[TABS].r.w > 0.0 { tr("Programme", "Programs") } else { tr("Alle", "All") }, rc(m.2.x + 12.0, m.2.y, m.2.w - 38.0, m.2.h), f(12.0), t.text, Al::C);
                         self.gfx.glyph(if back { '\u{E76B}' } else { '\u{E76C}' }, rc(m.2.right() - 26.0, m.2.y, 20.0, m.2.h), 9.0, t.text2);
                     }
                 }
@@ -1539,8 +2104,8 @@ impl App {
                 }
             }
         }
-        if self.cfg.layout == Layout::Grid {
-            let y = self.menu.panes[0].r.y - 34.0;
+        if matches!(self.cfg.layout, Layout::Grid | Layout::Hub) && self.menu.panes[TABS].r.w == 0.0 {
+            let y = self.menu.title;
             let s = if self.searching() {
                 tr("Ergebnisse", "Results")
             } else if self.menu.view == View::All {
@@ -1549,45 +2114,66 @@ impl App {
                 ""
             } else {
                 match self.cfg.pins.first() {
-                    Some(g) if !g.name.is_empty() => "",
+                    Some(g) if !g.name.is_empty() || g.closed => "",
                     _ => tr("Angeheftet", "Pinned"),
                 }
             };
             self.gfx.text(s, rc(self.menu.search.x + 4.0, y, 260.0, 28.0), f(14.0).semi(), t.text, Al::L);
         }
-        // user
-        if m.3.w > 0.0 {
+        if self.cfg.layout == Layout::Hub {
+            let n = self.clock();
+            if self.cfg.hub.contains(&Widget::Clock) {
+                let x = self.menu.search.right() - 200.0;
+                self.gfx.text(&n.time, rc(x, 14.0, 200.0, 54.0), f(34.0).semi(), t.text, Al::R);
+            }
+            if m.3.w > 0.0 {
+                let (on, dn) = state(self, Spot::User);
+                self.plate(m.3, rad, on, dn, t);
+                self.draw_face(rc(m.3.x + 6.0, m.3.y + 6.0, 48.0, 48.0), t);
+                let first = self.user.name.split_whitespace().next().unwrap_or("").to_string();
+                let s = format!("{}{}{first}", crate::widgets::greeting(n.hour), if first.is_empty() { "" } else { ", " });
+                let (x, w) = (m.3.x + 68.0, m.3.w - 72.0);
+                self.gfx.text(&s, rc(x, m.3.y + 8.0, w, 24.0), f(16.0).semi(), t.text, Al::L);
+                self.gfx.text(&crate::widgets::long_date(n.date, false), rc(x, m.3.y + 32.0, w, 18.0), f(12.5), t.text2, Al::L);
+            }
+        } else if m.3.w > 0.0 {
             let (on, dn) = state(self, Spot::User);
             self.plate(m.3, rad, on, dn, t);
             let d = (m.3.h - 12.0).min(36.0);
             let pr = rc(m.3.x + 6.0, m.3.y + (m.3.h - d) / 2.0, d, d);
-            match self.user.picture.clone() {
-                Some(p) => self.gfx.image_round(&p, pr, d / 2.0, 1.0),
-                None => {
-                    self.gfx.dot(pr.x + d / 2.0, pr.y + d / 2.0, d / 2.0, t.accent);
-                    let c: String = self.user.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                    self.gfx.text(&c, pr, f(d * 0.45).semi(), t.on_accent, Al::C);
-                }
-            }
+            self.draw_face(pr, t);
             let n = self.user.name.clone();
             self.gfx.text(&n, rc(pr.right() + 10.0, m.3.y, m.3.right() - pr.right() - 14.0, m.3.h), f(13.0).semi(), t.text, Al::L);
+        }
+    }
+
+    /// The picture of the account, or its first letter.
+    fn draw_face(&mut self, r: Rect, t: &Theme) {
+        let d = r.w;
+        match self.user.picture.clone() {
+            Some(p) => self.gfx.image_round(&p, r, d / 2.0, 1.0),
+            None => {
+                self.gfx.dot(r.x + d / 2.0, r.y + d / 2.0, d / 2.0, t.accent);
+                let c: String = self.user.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                self.gfx.text(&c, r, f(d * 0.45).semi(), t.on_accent, Al::C);
+            }
         }
     }
 
     fn draw_drag(&mut self, t: &Theme) {
         let Some(d) = &self.menu.drag else { return };
         let (mark, to, x, y, cell) = (d.mark, d.to, d.x, d.y, d.cell);
-        if to.is_some() {
+        if to.is_some_and(|d| !matches!(d, Drop::Onto(_))) {
             self.gfx.round(mark, 1.0, t.link);
         }
         let Some(c) = self.menu.cells.get(cell).cloned() else { return };
-        if let What::App(target, _) = &c.what {
+        if matches!(c.what, What::App(..) | What::Stack(_)) {
             let size = self.cfg.icon as f32;
             let w = (self.gfx.width(&c.label, f(12.5)) + size + 34.0).min(220.0);
             let b = rc((x + 10.0).min(self.menu.w - w - 4.0).max(4.0), (y + 8.0).min(self.menu.hgt - size - 18.0), w, size + 12.0);
             self.gfx.round(b, 7.0, t.card.a(0.96));
             self.gfx.frame(b, 7.0, t.link.a(0.7), 1.0);
-            self.draw_icon(target, rc(b.x + 8.0, b.y, size, b.h), size, t);
+            self.draw_pin(&c, rc(b.x + 8.0, b.y, size, b.h), size, t);
             self.gfx.text(&c.label, rc(b.x + size + 17.0, b.y, w - size - 26.0, b.h), f(12.5), t.text, Al::L);
         }
     }
@@ -1623,8 +2209,45 @@ impl App {
 #[allow(non_upper_case_globals)]
 pub const WM_MOUSELEAVE_: u32 = windows::Win32::UI::Controls::WM_MOUSELEAVE;
 
+/// What the keyboard goes to. Of the headlines only those that hide something.
 fn selectable(c: &Cell) -> bool {
-    !matches!(c.kind, Kind::Head | Kind::Line | Kind::Hint)
+    match c.kind {
+        Kind::Head => !c.sub.is_empty(),
+        Kind::Line | Kind::Hint | Kind::Frame => false,
+        Kind::Card => matches!(c.what, What::Widget(Widget::System | Widget::Note | Widget::Countdown)),
+        _ => true,
+    }
+}
+fn quoted(a: &str, b: &str) -> String {
+    format!("{a} {}{b}{}", tr("„", "“"), tr("“", "”"))
+}
+fn clickable(c: &Cell) -> bool {
+    selectable(c) || (c.kind == Kind::Head && matches!(c.what, What::Group(_) | What::Stack(_)))
+}
+pub fn when_names() -> [(When, &'static str); 6] {
+    [
+        (When::Never, tr("Nur von Hand zeigen", "Show only by hand")),
+        (When::Work, tr("Mo–Fr 8–17 Uhr zuerst", "First Mon–Fri, 8 am–5 pm")),
+        (When::Evening, tr("17–22 Uhr zuerst", "First 5–10 pm")),
+        (When::Weekend, tr("Am Wochenende zuerst", "First at the weekend")),
+        (When::Morning, tr("5–10 Uhr zuerst", "First 5–10 am")),
+        (When::Night, tr("22–5 Uhr zuerst", "First 10 pm–5 am")),
+    ]
+}
+/// The page meant for this hour. Some(0): there are such pages, but none for now.
+pub fn page_for(pages: &[Page], hour: u32, weekday: u32) -> Option<u32> {
+    let fits = |w: When| match w {
+        When::Never => false,
+        When::Work => weekday < 5 && (8..17).contains(&hour),
+        When::Evening => (17..22).contains(&hour),
+        When::Weekend => weekday >= 5,
+        When::Morning => (5..10).contains(&hour),
+        When::Night => !(5..22).contains(&hour),
+    };
+    if pages.iter().all(|p| p.when == When::Never) {
+        return None;
+    }
+    Some(pages.iter().find(|p| fits(p.when)).map_or(0, |p| p.id))
 }
 fn has_arrow(c: &Cell) -> bool {
     c.kind == Kind::Row && matches!(c.what, What::App(..) | What::Hit(Hit::App(_) | Hit::File(..)))

@@ -33,6 +33,18 @@ pub enum Style {
     Ring,
     Bars,
     Image,
+    Split,
+    Chevrons,
+    Triangle,
+    Circle,
+    Menu,
+    Plus,
+    Hex,
+    Spark,
+    Orbit,
+    Layers,
+    Levels,
+    Blocks,
 }
 
 /// Soft light in several colours: (x, y, radius) as parts of width, height, height. Free of steps.
@@ -66,7 +78,29 @@ pub fn glow(w: u32, h: u32, base: u32, spots: &[(f32, f32, f32, u32)]) -> Vec<u3
 impl Style {
     pub const ALL_DEMO: [Style; 4] = [Style::Arrows, Style::Diamond, Style::Dots, Style::Tiles];
 }
-pub const STYLES: [Style; 7] = [Style::Arrows, Style::Diamond, Style::Tiles, Style::Dots, Style::Ring, Style::Bars, Style::Image];
+pub const STYLES: [Style; 19] = [
+    Style::Arrows,
+    Style::Diamond,
+    Style::Tiles,
+    Style::Dots,
+    Style::Ring,
+    Style::Bars,
+    Style::Split,
+    Style::Chevrons,
+    Style::Triangle,
+    Style::Circle,
+    Style::Menu,
+    Style::Plus,
+    Style::Hex,
+    Style::Spark,
+    Style::Orbit,
+    Style::Layers,
+    Style::Levels,
+    Style::Blocks,
+    Style::Image,
+];
+/// The gold of the logo.
+pub const GOLD: u32 = 0xF0BB62;
 
 type P = (f32, f32);
 
@@ -79,6 +113,21 @@ fn seg(p: P, a: P, b: P) -> f32 {
 fn rbox(p: P, c: P, half: P, r: f32) -> f32 {
     let q = ((p.0 - c.0).abs() - half.0 + r, (p.1 - c.1).abs() - half.1 + r);
     q.0.max(0.0).hypot(q.1.max(0.0)) + q.0.max(q.1).min(0.0) - r
+}
+/// Turned around `c` by `a` (radians).
+fn turned(p: P, c: P, a: f32) -> P {
+    let (s, k) = a.sin_cos();
+    let (x, y) = (p.0 - c.0, p.1 - c.1);
+    (c.0 + x * k + y * s, c.1 - x * s + y * k)
+}
+/// An angle "^" with its tip `rise` above `at` (below when negative).
+fn angle(p: P, at: P, half: f32, rise: f32) -> f32 {
+    let tip = (at.0, at.1 - rise);
+    seg(p, tip, (at.0 - half, at.1 + rise)).min(seg(p, tip, (at.0 + half, at.1 + rise)))
+}
+/// How much of a pixel lies inside, from 4 × 4 places in it.
+fn part(p: P, inside: impl Fn(P) -> bool) -> f32 {
+    (0..16).filter(|i| inside((p.0 - 0.375 + (i % 4) as f32 * 0.25, p.1 - 0.375 + (i / 4) as f32 * 0.25))).count() as f32 / 16.0
 }
 fn mixp(a: P, b: P, t: f32) -> P {
     (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
@@ -171,6 +220,127 @@ pub fn coverage(style: Style, t: f32, n: u32) -> Vec<f32> {
             for (i, len) in [(-1.0f32, 1.0f32), (0.0, 0.66 + 0.34 * hover.max(open)), (1.0, 0.82 + 0.18 * hover.max(open))] {
                 put(&|p| w + 0.5 - seg(p, (c - half, c + i * step), (c - half + 2.0 * half * len, c + i * step)));
             }
+        }
+        Style::Split => {
+            // the logo: the half that counts is full, the other one pale
+            let half = s * (0.40 + 0.04 * hover);
+            let gap = s * (0.05 + 0.02 * hover);
+            put(&|p| {
+                let (dx, dy) = ((p.0 - c).abs(), (p.1 - c).abs());
+                let d = ((dx + dy - half) * std::f32::consts::FRAC_1_SQRT_2).max(gap - dy);
+                (0.5 - d).clamp(0.0, 1.0) * if p.1 < c { 1.0 - 0.5 * open } else { 0.5 + 0.5 * t.min(1.0) }
+            });
+        }
+        Style::Chevrons => {
+            let w = (s * 0.07).max(0.9);
+            let rise = s * 0.10 * (1.0 - 2.0 * open);
+            let off = s * (0.15 + 0.035 * hover);
+            put(&|p| w + 0.5 - angle(p, (c, c - off), s * 0.34, rise).min(angle(p, (c, c + off), s * 0.34, rise)));
+        }
+        Style::Triangle => {
+            let k = s * (0.36 + 0.05 * hover);
+            put(&|p| {
+                part(p, |p| {
+                    let q = turned(p, (c, c), open * std::f32::consts::PI);
+                    let y = q.1 - c + k * 0.8;
+                    y > 0.0 && y < k * 1.6 && (q.0 - c).abs() < y * 0.66
+                })
+            });
+        }
+        Style::Circle => {
+            let w = (s * 0.055).max(0.8);
+            let r = s * (0.37 + 0.04 * hover);
+            put(&|p| {
+                let ring = ((p.0 - c).hypot(p.1 - c) - r).abs();
+                w + 0.5 - ring.min(angle(p, (c, c), s * 0.16, s * 0.075 * (1.0 - 2.0 * open)))
+            });
+        }
+        Style::Menu => {
+            let w = (s * 0.06).max(0.9);
+            let half = s * 0.35;
+            let off = s * (0.25 - 0.05 * hover) * (1.0 - open);
+            let a = open * std::f32::consts::FRAC_PI_4;
+            put(&|p| {
+                let line = |y: f32, a: f32| {
+                    let q = turned(p, (c, y), a);
+                    seg(q, (c - half, y), (c + half, y))
+                };
+                let mid = half * (1.0 - open);
+                let m = if mid > 0.2 { seg(p, (c - mid, c), (c + mid, c)) } else { s };
+                w + 0.5 - line(c - off, a).min(line(c + off, -a)).min(m)
+            });
+        }
+        Style::Plus => {
+            let w = (s * 0.07).max(0.9);
+            let half = s * (0.31 + 0.06 * hover);
+            put(&|p| {
+                let q = turned(p, (c, c), open * std::f32::consts::FRAC_PI_4);
+                w + 0.5 - seg(q, (c - half, c), (c + half, c)).min(seg(q, (c, c - half), (c, c + half)))
+            });
+        }
+        Style::Hex => {
+            let w = (s * 0.055).max(0.8);
+            let r = s * (0.34 + 0.03 * hover);
+            let core = s * (0.09 * t.min(1.0) + 0.09 * open);
+            put(&|p| {
+                let (x, y) = ((p.0 - c).abs(), (p.1 - c).abs());
+                let d = x.max(x * 0.5 + y * 0.866) - r;
+                (w + 0.5 - d.abs()).max(if core > 0.0 { core + 0.5 - (p.0 - c).hypot(p.1 - c) } else { 0.0 })
+            });
+        }
+        Style::Spark => {
+            let r = s * (0.44 + 0.05 * hover);
+            put(&|p| {
+                part(p, |p| {
+                    let q = turned(p, (c, c), open * std::f32::consts::FRAC_PI_4);
+                    ((q.0 - c).abs() / r).powf(0.58) + ((q.1 - c).abs() / r).powf(0.58) < 1.0
+                })
+            });
+        }
+        Style::Orbit => {
+            let w = (s * 0.055).max(0.8);
+            let (r, core) = (s * 0.32, s * (0.13 + 0.02 * hover));
+            // the planet travels from the top over the right to the bottom
+            let a = (t - 1.0) * std::f32::consts::FRAC_PI_2;
+            let at = (c + r * a.cos(), c + r * a.sin());
+            put(&|p| {
+                let d = (p.0 - at.0).hypot(p.1 - at.1);
+                let ring = w + 0.5 - ((p.0 - c).hypot(p.1 - c) - r).abs();
+                // a narrow gap sets the planet apart
+                (core + 0.5 - d).max(ring.min(d - core - s * 0.05))
+            });
+        }
+        Style::Layers => {
+            let w = (s * 0.045).max(0.7);
+            let up = s * 0.03 * hover;
+            for (k, flip) in [(1.0 - open, 1.0), (open, -1.0)] {
+                if k > 0.0 {
+                    put(&|p| {
+                        let q = (p.0, c + (p.1 - c) * flip);
+                        let top = ((q.0 - c).abs() * 0.5 + (q.1 - (c - s * 0.18 - up)).abs() - s * 0.20) * 0.894;
+                        let low = angle(q, (c, c + s * 0.10), s * 0.38, -s * 0.095).min(angle(q, (c, c + s * 0.27 + up), s * 0.38, -s * 0.095));
+                        (0.5 - top).max(w + 0.5 - low).clamp(0.0, 1.0) * k
+                    });
+                }
+            }
+        }
+        Style::Levels => {
+            let w = (s * 0.055).max(0.9);
+            const H: [[f32; 3]; 4] = [[0.28, 0.55, 0.72], [0.56, 0.74, 0.40], [0.42, 0.58, 0.58], [0.72, 0.80, 0.28]];
+            for (i, h) in H.iter().enumerate() {
+                let v = if t < 1.0 { h[0] + (h[1] - h[0]) * t } else { h[1] + (h[2] - h[1]) * open };
+                let x = c + (i as f32 - 1.5) * s * 0.22;
+                put(&|p| w + 0.5 - seg(p, (x, s * 0.84), (x, s * (0.86 - v))));
+            }
+        }
+        Style::Blocks => {
+            let q = s * (0.155 + 0.01 * hover);
+            let off = s * (0.20 + 0.02 * hover);
+            for (i, j) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                put(&|p| 0.5 - rbox(p, (c + i * off, c + j * off), (q, q), s * 0.03));
+            }
+            let w = (s * 0.055).max(0.8);
+            put(&|p| w + 0.5 - angle(p, (c + off, c - off), s * 0.14, s * 0.065 * (1.0 - 2.0 * open)));
         }
         Style::Image => {}
     }

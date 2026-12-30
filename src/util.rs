@@ -67,6 +67,15 @@ pub fn is_remote(p: &str) -> bool {
     }
     b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() && unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(windows::core::PCWSTR(wide(&format!("{}:\\", b[0] as char)).as_ptr())) } == 4
 }
+/// Lies in the cloud only: reading it would download it first.
+pub fn is_away(m: &std::fs::Metadata) -> bool {
+    // OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
+    std::os::windows::fs::MetadataExt::file_attributes(m) & (0x1000 | 0x40000 | 0x400000) != 0
+}
+/// Reading this file may take long.
+pub fn is_slow(p: &str) -> bool {
+    is_remote(p) || std::fs::metadata(expand(p)).is_ok_and(|m| is_away(&m))
+}
 /// Is it a folder? For the network the name decides, so no window waits.
 pub fn is_dir(p: &std::path::Path) -> bool {
     if is_remote(&p.to_string_lossy()) { p.extension().is_none() } else { p.is_dir() }
@@ -174,6 +183,11 @@ pub fn reg_set_u32(root: HKEY, key: &str, name: &str, v: u32) -> bool {
 pub fn reg_set_str(root: HKEY, key: &str, name: &str, v: &str) -> bool {
     let b: Vec<u8> = wide(v).iter().flat_map(|c| c.to_le_bytes()).collect();
     reg_write(root, key, name, REG_SZ, &b)
+}
+/// A key with all below it.
+pub fn reg_delete_tree(root: HKEY, key: &str) -> bool {
+    let r = unsafe { RegDeleteTreeW(root, PCWSTR(wide(key).as_ptr())) };
+    r.is_ok() || r == ERROR_FILE_NOT_FOUND
 }
 pub fn reg_delete(root: HKEY, key: &str, name: &str) -> bool {
     let (k, n) = (wide(key), wide(name));

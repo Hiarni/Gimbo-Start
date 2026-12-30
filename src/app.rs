@@ -42,6 +42,9 @@ pub const WM_UPDATE: u32 = WM_APP + 9;
 pub const WM_FOLDER: u32 = WM_APP + 10;
 /// from a second start of the program: 1 menu, 2 settings, 3 quit
 pub const WM_CMD: u32 = WM_APP + 11;
+pub const WM_STATS: u32 = WM_APP + 12;
+pub const WM_PEEK: u32 = WM_APP + 13;
+const WM_PIN: u32 = WM_APP + 14;
 
 const T_SAVE: usize = 1;
 const T_SCAN: usize = 2;
@@ -50,6 +53,7 @@ const T_FRONT: usize = 4;
 const T_SLIDE: usize = 5;
 const T_THEME: usize = 6;
 const T_AGAIN: usize = 7;
+const T_TICK: usize = 8;
 
 pub type Change = Rc<dyn Fn(&mut Config)>;
 
@@ -63,12 +67,29 @@ pub enum Act {
     Back,
     Pin(String),
     Unpin(String),
-    Rename(usize, usize),
+    Rename(At),
     RenameGroup(usize),
-    NewGroup(usize, usize),
+    NewGroup(At),
     GroupUp(usize),
     /// every program of a group
     LaunchAll(usize),
+    /// folders of pins: around one, apart, out of it, start all
+    NewStack(At),
+    Unstack(At),
+    OutOfStack(At),
+    LaunchStack(At),
+    /// asks for a picture; the program tells whether the pin is still the same
+    PinIcon(At, String),
+    Page(u32),
+    PageNew,
+    PageRename(u32),
+    PageMove(u32, i32),
+    PageRemove(u32),
+    /// a group on a page, or no longer
+    GroupPage(usize, u32),
+    ToPage(At, u32),
+    /// a ready-made design; None = back to the look before
+    Design(Option<usize>),
     /// takes back the last change to pins and side bar
     Undo,
     SideAdd(String),
@@ -108,13 +129,16 @@ pub struct User {
 
 type Scanned = (Option<Vec<apps::App>>, User);
 
-/// Pins and side bar, as they were.
-type Kept = (Vec<Group>, Vec<Side>);
+/// Pins, side bar and pages, as they were.
+pub type Kept = (Vec<Group>, Vec<Side>, Vec<Page>);
+pub fn keep_of(c: &Config) -> Kept {
+    (c.pins.clone(), c.side.clone(), c.pages.clone())
+}
 
 pub struct App {
     pub main: HWND,
     pub undo: Vec<Kept>,
-    kept: Kept,
+    pub kept: Kept,
     pub cfg: Config,
     /// config.json could not be read: nothing is written over it
     pub locked: bool,
@@ -133,6 +157,12 @@ pub struct App {
     pub mtheme: Theme,
     pub theme: Theme,
     pub texture: Option<Arc<Img>>,
+    pub texture_range: (u8, u8),
+    pub vignette: Option<(u32, Arc<Img>)>,
+    /// the look before the last design
+    pub old_look: Option<Box<Config>>,
+    pub meter: crate::widgets::Meter,
+    pub peek: crate::peek::Peek,
     texture_of: String,
     got_texture: Arc<Mutex<Option<(String, Option<Img>)>>>,
     asked_texture: bool,
@@ -172,7 +202,7 @@ fn peek<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 impl App {
     pub fn new(main: HWND, l: Loaded) -> windows::core::Result<App> {
-        let kept = (l.cfg.pins.clone(), l.cfg.side.clone());
+        let kept = keep_of(&l.cfg);
         let cfg = l.cfg;
         util::set_german(match cfg.lang {
             Lang::Auto => util::windows_is_german(),
@@ -198,6 +228,11 @@ impl App {
             mtheme: Theme::menu(&cfg),
             theme: Theme::from(&cfg),
             texture: None,
+            texture_range: (0, 0),
+            vignette: None,
+            old_look: None,
+            meter: Default::default(),
+            peek: Default::default(),
             texture_of: String::new(),
             got_texture: Default::default(),
             asked_texture: false,
@@ -225,8 +260,8 @@ impl App {
 
     /// The settings changed: save soon, show at once.
     pub fn changed(&mut self) {
-        if self.kept.0 != self.cfg.pins || self.kept.1 != self.cfg.side {
-            let old = std::mem::replace(&mut self.kept, (self.cfg.pins.clone(), self.cfg.side.clone()));
+        if self.kept.0 != self.cfg.pins || self.kept.1 != self.cfg.side || self.kept.2 != self.cfg.pages {
+            let old = std::mem::replace(&mut self.kept, keep_of(&self.cfg));
             self.undo.push(old);
             if self.undo.len() > 30 {
                 self.undo.remove(0);
@@ -234,6 +269,12 @@ impl App {
         }
         self.fx.push(Fx::SaveConfig);
         self.fx.push(Fx::Apply);
+    }
+
+    /// A change of the pins that is not worth taking back (a group folded up).
+    pub fn quiet_change(&mut self) {
+        self.kept = keep_of(&self.cfg);
+        self.changed();
     }
 
     pub fn do_act(&mut self, a: Act) {
@@ -256,17 +297,117 @@ impl App {
                 }
             }
             Act::Pin(t) => {
-                self.cfg.pin(&t);
+                let p = self.page();
+                self.cfg.pin_on(&t, p);
                 self.changed();
             }
             Act::Unpin(t) => {
+                self.menu.stack = None;
                 self.cfg.unpin(&t);
                 self.changed();
             }
-            Act::Rename(g, i) => {
-                if let Some(p) = self.cfg.pins.get(g).and_then(|g| g.items.get(i)) {
-                    let n = if p.name.is_empty() { self.app_name(&p.target) } else { p.name.clone() };
-                    self.menu.rename = Some((What::App(p.target.clone(), Some((g, i))), Field::with(&n)));
+            Act::Rename(a) => {
+                if let Some(p) = self.cfg.at(a) {
+                    let w = if p.is_folder() { What::Stack(a) } else { What::App(p.target.clone(), Some(a)) };
+                    self.menu.rename = Some((w, Field::with(&self.pin_label(p))));
+                }
+            }
+            Act::NewStack(a) => {
+                if self.cfg.wrap(a, tr("Ordner", "Folder")) {
+                    self.menu.stack = Some(a);
+                    self.changed();
+                    self.menu.rename = self.cfg.at(a).map(|p| (What::Stack(a), Field::with(&p.name)));
+                    self.show_rename();
+                }
+            }
+            Act::Unstack(a) => {
+                if self.cfg.unwrap(a) {
+                    self.menu.stack = None;
+                    self.changed();
+                }
+            }
+            Act::OutOfStack(a) => {
+                if self.cfg.move_pin(a, crate::cfg::at(a.g, a.i + 1)) {
+                    self.changed();
+                }
+            }
+            Act::LaunchStack(a) => {
+                let v: Vec<String> = self.cfg.at(a).map(|p| p.items.iter().map(|q| q.target.clone()).collect()).unwrap_or_default();
+                for t in v {
+                    self.launch(&t, false);
+                }
+            }
+            Act::PinIcon(a, t) => {
+                self.fx.push(Fx::Hide);
+                self.fx.push(Fx::Do(crate::settings::Do::PinIcon(a, t)));
+            }
+            Act::Page(p) => {
+                self.menu.page = p;
+                self.menu.stack = None;
+                self.menu.active = None;
+                (self.menu.panes[0].at, self.menu.panes[1].at) = (0.0, 0.0);
+                self.build();
+            }
+            Act::PageNew => {
+                if let Some(id) = self.cfg.add_page(tr("Seite", "Page")) {
+                    self.menu.page = id;
+                    self.menu.stack = None;
+                    // the tabs are seen only on the first view
+                    self.menu.view = View::Home;
+                    self.menu.q.clear();
+                    self.changed();
+                    self.menu.rename = self.cfg.pages.last().map(|p| (What::Page(id), Field::with(&p.name)));
+                    self.show_rename();
+                }
+            }
+            Act::PageRename(id) => {
+                if let Some(p) = self.cfg.pages.iter().find(|p| p.id == id) {
+                    self.menu.rename = Some((What::Page(id), Field::with(&p.name)));
+                }
+            }
+            Act::PageMove(id, d) => {
+                if let Some(i) = self.cfg.pages.iter().position(|p| p.id == id) {
+                    let to = i as i32 + d;
+                    if to >= 0 && (to as usize) < self.cfg.pages.len() {
+                        self.cfg.pages.swap(i, to as usize);
+                        self.changed();
+                    }
+                }
+            }
+            Act::PageRemove(id) => {
+                self.cfg.pages.retain(|p| p.id != id);
+                self.cfg.tidy();
+                self.changed();
+            }
+            Act::GroupPage(g, id) => {
+                self.menu.stack = None;
+                if let Some(g) = self.cfg.pins.get_mut(g) {
+                    match g.pages.iter().position(|p| *p == id) {
+                        Some(i) => drop(g.pages.remove(i)),
+                        None => g.pages.push(id),
+                    }
+                    self.changed();
+                }
+            }
+            Act::ToPage(a, id) => {
+                self.menu.stack = None;
+                if self.cfg.move_to_page(a, id) {
+                    self.changed();
+                }
+            }
+            Act::Design(n) => {
+                let new = match n {
+                    Some(n) => crate::looks::design(n).map(Box::new),
+                    None => self.old_look.take(),
+                };
+                if let Some(new) = new {
+                    // clicking through the designs keeps the look before the first; own changes count anew
+                    let ready = (0..crate::looks::designs().len()).filter_map(crate::looks::design).any(|d| { let mut x = self.cfg.clone(); x.look_like(&d); x == self.cfg });
+                    if n.is_some() && (self.old_look.is_none() || !ready) {
+                        self.old_look = Some(Box::new(self.cfg.clone()));
+                    }
+                    self.cfg.look_like(&new);
+                    self.changed();
                 }
             }
             Act::RenameGroup(g) => {
@@ -274,28 +415,35 @@ impl App {
                     self.menu.rename = Some((What::Group(g), Field::with(&p.name)));
                 }
             }
-            Act::NewGroup(g, i) => {
-                self.cfg.pin_to_new_group((g, i), tr("Neue Gruppe", "New group"));
+            Act::NewGroup(a) => {
+                self.menu.stack = None;
+                let p = self.page();
+                self.cfg.pin_to_new_group(a, tr("Neue Gruppe", "New group"), p);
                 self.changed();
                 self.menu.rename = self.cfg.pins.last().map(|p| (What::Group(self.cfg.pins.len() - 1), Field::with(&p.name)));
+                self.show_rename();
             }
             Act::GroupUp(g) => {
-                if g > 0 && g < self.cfg.pins.len() {
-                    self.cfg.pins.swap(g, g - 1);
+                // past those the page does not show
+                if let Some(to) = self.group_above(g) {
+                    self.menu.stack = None;
+                    self.cfg.pins.swap(g, to);
                     self.changed();
                 }
             }
             Act::LaunchAll(g) => {
-                let v: Vec<String> = self.cfg.pins.get(g).map(|g| g.items.iter().map(|p| p.target.clone()).collect()).unwrap_or_default();
+                // folders are left alone: opening them all at once is hardly meant
+                let v: Vec<String> = self.cfg.pins.get(g).map(|g| g.items.iter().filter(|p| !p.is_folder()).map(|p| p.target.clone()).collect()).unwrap_or_default();
                 for t in v {
                     self.launch(&t, false);
                 }
             }
             Act::Undo => {
-                if let Some((pins, side)) = self.undo.pop() {
+                if let Some(old) = self.undo.pop() {
                     self.menu.rename = None;
-                    self.kept = (pins.clone(), side.clone());
-                    (self.cfg.pins, self.cfg.side) = (pins, side);
+                    self.menu.stack = None;
+                    self.kept = old.clone();
+                    (self.cfg.pins, self.cfg.side, self.cfg.pages) = old;
                     self.changed();
                 }
             }
@@ -348,11 +496,14 @@ impl App {
         });
         self.mtheme = Theme::menu(&self.cfg);
         self.theme = Theme::from(&self.cfg);
-        if self.texture_of != self.cfg.picture {
-            self.texture_of = self.cfg.picture.clone();
+        if self.cfg.wallpaper && !self.demo {
+            // read ahead: the menu opens without waiting for it
+            self.load_texture();
+        } else if !self.demo && self.texture_of != self.picture_key() {
             self.texture = None;
         }
         if !self.demo {
+            crate::shellmenu::renew();
             hook::WIN_KEY.store(self.cfg.win_key, Relaxed);
             hook::CTRL_ESC.store(self.cfg.ctrl_esc, Relaxed);
             hook::SHIFT_NATIVE.store(self.cfg.shift_native, Relaxed);
@@ -368,22 +519,60 @@ impl App {
             self.repaint_menu();
         }
     }
-    /// The background picture is in memory only while it is seen.
+    /// Which picture belongs behind the menu, and in what state; empty = none.
+    fn picture_key(&self) -> String {
+        if self.cfg.wallpaper {
+            crate::looks::wallpaper().map(|(p, t)| format!("{:?}|{t}|{p}", self.cfg.effect)).unwrap_or_default()
+        } else if self.cfg.picture.is_empty() {
+            String::new()
+        } else {
+            format!("{:?}|0|{}", self.cfg.effect, self.cfg.picture)
+        }
+    }
+    /// An own picture is in memory only while it is seen; the wallpaper, small as it is, stays.
     pub fn load_texture(&mut self) {
-        if self.texture.is_none() && !self.cfg.picture.is_empty() {
-            if !util::is_remote(&self.cfg.picture) || self.demo {
-                self.texture = crate::gfx::load_picture(&self.cfg.picture, 1400).map(Arc::new);
-                return;
-            }
-            // from the network: the menu does not wait for it
-            if std::mem::replace(&mut self.asked_texture, true) {
-                return;
-            }
-            let (p, slot, h) = (self.cfg.picture.clone(), self.got_texture.clone(), self.main.0 as isize);
-            util::spawn_com("picture", move || {
-                *slot.lock().unwrap() = Some((p.clone(), crate::gfx::load_picture(&p, 1400)));
-                post(h, WM_ICONS, 0);
-            });
+        if self.demo && self.cfg.wallpaper {
+            return;
+        }
+        let key = self.picture_key();
+        if key.is_empty() {
+            self.texture = None;
+            return self.texture_of.clear();
+        }
+        if key == self.texture_of && self.texture.is_some() {
+            return;
+        }
+        let (path, e) = (key.splitn(3, '|').nth(2).unwrap_or_default().to_string(), self.cfg.effect);
+        if !self.cfg.wallpaper && (self.demo || !util::is_slow(&path)) {
+            self.texture = crate::looks::read(&path, e).map(Arc::new);
+            self.texture_of = key;
+            return;
+        }
+        // the menu does not wait for it; until then the old one stays
+        if std::mem::replace(&mut self.asked_texture, true) {
+            return;
+        }
+        let (slot, h) = (self.got_texture.clone(), self.main.0 as isize);
+        util::spawn_com("picture", move || {
+            let i = crate::looks::read(&path, e);
+            *slot.lock().unwrap() = Some((key, i));
+            post(h, WM_ICONS, 0);
+        });
+    }
+    fn texture_came(&mut self) {
+        let Some((key, i)) = self.got_texture.lock().unwrap().take() else { return };
+        self.asked_texture = false;
+        if key != self.picture_key() {
+            // something else is wanted by now
+            return self.load_texture();
+        }
+        if let Some(i) = i {
+            self.texture_range = crate::looks::range(&i);
+            self.texture = Some(Arc::new(i));
+            self.texture_of = key;
+            self.set.stale = true;
+            self.repaint_set();
+            self.repaint_menu();
         }
     }
 
@@ -424,7 +613,7 @@ impl App {
             if changed {
                 let now = util::unix_now();
                 let mut dirty = self.usage.note(self.apps.iter().map(|a| a.target.clone()), now);
-                let wanted: Vec<String> = self.cfg.pins.iter().flat_map(|g| g.items.iter().map(|p| p.target.clone())).chain(self.cfg.side.iter().map(|s| s.target.clone())).filter(|t| apps::is_packaged(t)).collect();
+                let wanted: Vec<String> = self.cfg.all_pins().map(|p| p.target.clone()).chain(self.cfg.side.iter().map(|s| s.target.clone())).filter(|t| apps::is_packaged(t)).collect();
                 for t in wanted {
                     if let Some(n) = self.find_app(&t).map(|a| a.name.clone()) {
                         dirty |= self.usage.names.insert(t, n.clone()) != Some(n);
@@ -478,6 +667,7 @@ impl App {
         };
         self.draw_menu(&s, true);
         s.blit(dc);
+        self.peek_check();
         self.menu.surface = Some(s);
     }
     fn paint_popup(&mut self, dc: HDC) {
@@ -687,6 +877,18 @@ pub fn show(tray: Option<isize>, view: View) {
             a.menu.bar = None;
             a.menu.rename = None;
             a.menu.open.clear();
+            a.menu.stack = None;
+            a.menu.month = 0;
+            a.menu.roots.clear();
+            let n = crate::widgets::now();
+            // the page meant for this hour, else the one used last
+            if let Some(p) = crate::menu::page_for(&a.cfg.pages, n.hour, crate::widgets::weekday(n.date)) {
+                a.menu.page = p;
+            }
+            a.menu.minute = n.time;
+            let w = a.cfg.widgets();
+            let (system, drives) = (w.contains(&Widget::System), w.contains(&Widget::Drives));
+            a.meter.start(system, drives, a.main.0 as isize, WM_STATS, false);
             a.menu.panes = Default::default();
             // where the pointer is now does not choose anything
             let mut p = POINT::default();
@@ -729,6 +931,9 @@ pub fn show(tray: Option<isize>, view: View) {
         let _ = RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
         front(h);
         SetTimer(Some(h), T_FRONT, 120, None);
+        if peek(|a| a.cfg.layout == Layout::Hub || !a.cfg.widgets().is_empty()) == Some(true) {
+            SetTimer(Some(h), T_TICK, 1000, None);
+        }
         if peek(|a| a.slide.is_some()) == Some(true) {
             SetTimer(Some(h), T_SLIDE, 8, None);
         }
@@ -752,6 +957,7 @@ pub fn hide() {
         // a name being typed is kept
         a.finish_rename(true);
         a.menu.shown = false;
+        a.meter.stop();
         if let Some(b) = &a.bar {
             b.set_open(false);
         }
@@ -759,9 +965,12 @@ pub fn hide() {
     });
     popup_hide();
     if let Some(Some(h)) = r {
+        with(|a| a.peek.want.clear());
+        crate::peek::hide();
         unsafe {
             let _ = KillTimer(Some(h), T_FRONT);
             let _ = KillTimer(Some(h), T_SLIDE);
+            let _ = KillTimer(Some(h), T_TICK);
             let _ = ReleaseCapture();
             let _ = ShowWindow(h, SW_HIDE);
         }
@@ -775,11 +984,11 @@ pub fn hide() {
             a.finder.stop();
             a.gfx.trim();
             if a.set.h.is_invalid() {
-                if !util::is_remote(&a.cfg.picture) {
+                if !a.cfg.wallpaper && !util::is_slow(&a.cfg.picture) {
                     a.texture = None;
                 }
                 let keep: std::collections::HashSet<String> =
-                    a.cfg.pins.iter().flat_map(|g| g.items.iter().map(|p| p.target.clone())).chain(a.cfg.side.iter().map(|s| s.target.clone())).chain(a.cfg.side.iter().filter_map(|s| crate::known::find(&s.target)).map(crate::menu::known_icon)).chain(a.apps.iter().map(|x| x.target.clone())).collect();
+                    a.cfg.all_pins().flat_map(|p| [p.target.clone(), p.icon.clone()]).chain(a.cfg.side.iter().map(|s| s.target.clone())).chain(a.cfg.side.iter().filter_map(|s| crate::known::find(&s.target)).map(crate::menu::known_icon)).chain(a.apps.iter().map(|x| x.target.clone())).collect();
                 a.icons.trim(|t| keep.contains(t));
             }
         });
@@ -905,6 +1114,15 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 }
                 T_SLIDE => slide(h),
                 T_FRONT => watch_front(h),
+                T_TICK => {
+                    with(|a| {
+                        let t = crate::widgets::now().time;
+                        if t != a.menu.minute {
+                            a.menu.minute = t;
+                            a.repaint_menu();
+                        }
+                    });
+                }
                 _ => {}
             },
             WM_SETCURSOR => {
@@ -951,9 +1169,9 @@ fn watch_front(h: HWND) {
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
         let over = GetAncestor(WindowFromPoint(p), GA_ROOT);
-        let popup = peek(|a| a.popup.h).unwrap_or_default();
+        let (popup, side) = peek(|a| (a.popup.h, a.peek.h)).unwrap_or_default();
         // the start button closes the menu itself when it is let go
-        if GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 && over != h && over != popup && !crate::taskbar::is_button(WindowFromPoint(p)) {
+        if GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 && over != h && over != popup && over != side && !crate::taskbar::is_button(WindowFromPoint(p)) {
             hide();
         }
     }
@@ -1008,6 +1226,21 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 }
                 _ => {}
             },
+            WM_COPYDATA => {
+                if !crate::shellmenu::receive(l) {
+                    return LRESULT(0);
+                }
+                let _ = PostMessageW(Some(h), WM_PIN, WPARAM(0), LPARAM(0));
+                return LRESULT(1);
+            }
+            WM_PIN => {
+                with(|a| {
+                    let p = a.page();
+                    if crate::shellmenu::take(&mut a.cfg, p) {
+                        a.changed();
+                    }
+                });
+            }
             WM_NATIVE => {
                 // Windows' own menu came although the key is ours: a program with administrator
                 // rights is in front and we did not see the key
@@ -1018,14 +1251,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             }
             WM_ICONS => {
                 with(|a| {
-                    let got = a.got_texture.lock().unwrap().take();
-                    if let Some((p, i)) = got {
-                        a.asked_texture = false;
-                        if p == a.cfg.picture && i.is_some() {
-                            a.texture = i.map(Arc::new);
-                            a.repaint_menu();
-                        }
-                    }
+                    a.texture_came();
                     if a.icons.collect() {
                         a.repaint_menu();
                         if a.popup.shown {
@@ -1039,6 +1265,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             WM_FILES => {
                 with(|a| a.more_files());
             }
+            WM_PEEK => crate::peek::came(w.0 == 1),
             WM_FOLDER => {
                 with(|a| a.folder_ready());
             }
@@ -1046,6 +1273,16 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 with(|a| {
                     a.scan_done();
                     a.repaint_set();
+                });
+            }
+            WM_STATS => {
+                with(|a| {
+                    a.repaint_menu();
+                    // the preview in the settings shows the values too
+                    if !a.menu.shown && !a.set.h.is_invalid() {
+                        a.set.stale = true;
+                        a.repaint_set();
+                    }
                 });
             }
             WM_TASKS => {
@@ -1183,6 +1420,7 @@ pub fn windows_of_app(h: HWND) -> windows::core::Result<(HWND, HWND)> {
     unsafe {
         ui::register(w!("GimboStartMenu"), Some(menu_proc), true);
         ui::register(w!("GimboStartPopup"), Some(popup_proc), true);
+        ui::register(w!("GimboStartPeek"), Some(crate::peek::proc), true);
         let menu = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("GimboStartMenu"), w!("Gimbo Start"), WS_POPUP, 0, 0, 10, 10, Some(h), None, None, None)?;
         let popup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GimboStartPopup"), w!(""), WS_POPUP, 0, 0, 10, 10, Some(menu), None, None, None)?;
         Ok((menu, popup))
@@ -1223,6 +1461,7 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
         }
         let mut a = App::new(h, l)?;
         (a.menu.h, a.popup.h) = windows_of_app(h)?;
+        a.peek.h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GimboStartPeek"), w!(""), WS_POPUP, 0, 0, 10, 10, Some(a.menu.h), None, None, None)?;
         a.apply();
         a.bar = Some(Taskbar::start(Look::from(&a.cfg), h, WM_CLICK));
         if fresh {
@@ -1279,6 +1518,169 @@ mod tests {
         a.do_act(Act::Undo);
         a.do_act(Act::Undo);
         assert!(!a.cfg.is_pinned("demo!one") && a.undo.is_empty());
+    }
+    #[test]
+    fn dragging_a_row_by_mouse() {
+        let mut a = demo(6);
+        a.build();
+        let name = |a: &App, i: usize| a.cfg.pins[0].items[i].target.clone();
+        a.menu_mouse(WM_MOUSEMOVE, 60.0, 25.0);
+        a.menu_mouse(WM_LBUTTONDOWN, 60.0, 25.0);
+        for y in [35.0, 60.0] {
+            a.menu_mouse(WM_MOUSEMOVE, 60.0, y);
+        }
+        // the pointer jumps away and back; where it is let go counts
+        a.menu_mouse(WM_MOUSEMOVE, -900.0, 60.0);
+        a.menu_mouse(WM_LBUTTONUP, 60.0, 95.0);
+        assert!(name(&a, 0) == "demo!1" && a.menu.drag.is_none() && a.cfg.all_pins().count() == 6);
+        // outside of the menu nothing happens
+        a.build();
+        a.menu_mouse(WM_LBUTTONDOWN, 60.0, 25.0);
+        a.menu_mouse(WM_MOUSEMOVE, 60.0, 60.0);
+        a.menu_mouse(WM_LBUTTONUP, -900.0, 60.0);
+        assert!(name(&a, 0) == "demo!1");
+    }
+    fn demo(pins: usize) -> App {
+        let mut a = App::new(HWND::default(), crate::cfg::Loaded { cfg: Config::default(), locked: true, fresh: false }).unwrap();
+        a.demo = true;
+        a.menu.limit = 900.0;
+        for i in 0..pins {
+            a.cfg.pin(&format!("demo!{i}"));
+        }
+        a.kept = keep_of(&a.cfg);
+        a
+    }
+    /// Every layout with everything switched on: nothing overlaps, nothing leaves the menu.
+    #[test]
+    fn everything_fits_in_every_layout() {
+        use crate::cfg::at;
+        use crate::menu::{Kind, TABS, WIDGETS};
+        for l in Layout::ALL.iter().copied() {
+            for limit in [440.0, 700.0, 1300.0] {
+                for (cols, icon) in [(3, 48), (6, 24), (10, 36)] {
+                    for top in [SearchPos::Top, SearchPos::Bottom] {
+                        let mut a = demo(20);
+                        (a.menu.limit, a.cfg.layout, a.cfg.columns, a.cfg.icon, a.cfg.search_pos) = (limit, l, cols, icon, top);
+                        a.cfg.widgets = Widget::ALL.to_vec();
+                        a.cfg.hub = Widget::ALL.to_vec();
+                        for _ in 0..8 {
+                            a.cfg.add_page("Ein ziemlich langer Name");
+                        }
+                        a.cfg.into_folder(at(0, 5), at(0, 2), "Ordner");
+                        a.cfg.into_folder(at(0, 6), at(0, 2), "Ordner");
+                        a.menu.stack = Some(at(0, 2));
+                        a.build();
+                        let m = &a.menu;
+                        let what = format!("{l:?} {limit} {cols} {icon} {top:?}");
+                        assert!(m.hgt <= limit + 0.1, "{what}");
+                        for p in &m.panes {
+                            assert!(p.r.w == 0.0 || (p.r.x >= -0.1 && p.r.y >= -0.1 && p.r.right() <= m.w + 0.1 && p.r.bottom() <= m.hgt + 0.1), "{what} {:?}", p.r);
+                        }
+                        assert!(m.panes[0].r.h >= 60.0, "{what}: list {:?}", m.panes[0].r);
+                        for p in [TABS, WIDGETS] {
+                            let r = m.panes[p].r;
+                            assert!(m.cells.iter().filter(|c| c.pane == p).all(|c| c.r.x >= r.x - 0.1 && c.r.right() <= r.right() + 0.1 && c.r.bottom() <= r.bottom() + 0.1), "{what} pane {p}");
+                            for q in 0..3 {
+                                let s = m.panes[q].r;
+                                assert!(r.w == 0.0 || s.w == 0.0 || r.right() <= s.x + 0.1 || s.right() <= r.x + 0.1 || r.bottom() <= s.y + 0.1 || s.bottom() <= r.y + 0.1, "{what} {p}/{q} {r:?} {s:?}");
+                            }
+                        }
+                        let v: Vec<_> = m.cells.iter().filter(|c| !matches!(c.kind, Kind::Frame | Kind::Card | Kind::Drive | Kind::Sign)).collect();
+                        for (i, x) in v.iter().enumerate() {
+                            for y in &v[i + 1..] {
+                                let (r, s) = (x.r, y.r);
+                                assert!(x.pane != y.pane || r.right() <= s.x + 0.6 || s.right() <= r.x + 0.6 || r.bottom() <= s.y + 0.6 || s.bottom() <= r.y + 0.6, "{what}: {x:?} {y:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn pages_folders_and_groups_by_hand() {
+        use crate::cfg::at;
+        let mut a = demo(6);
+        a.do_act(Act::PageNew);
+        let id = a.cfg.pages[0].id;
+        // the new tab waits for its name, and shows nothing yet
+        assert!(a.menu.page == id && matches!(a.menu.rename, Some((What::Page(p), _)) if p == id));
+        a.menu.rename = Some((What::Page(id), Field::with("Arbeit")));
+        a.finish_rename(true);
+        assert_eq!(a.cfg.pages[0].name, "Arbeit");
+        a.do_act(Act::Pin("demo!neu".into()));
+        a.do_act(Act::ToPage(at(0, 0), id));
+        a.build();
+        let n = |a: &App| a.menu.cells.iter().filter(|c| matches!(c.what, What::App(..))).count();
+        assert_eq!(n(&a), 2);
+        a.do_act(Act::Page(0));
+        a.build();
+        assert_eq!(n(&a), 7);
+        a.do_act(Act::NewStack(at(0, 0)));
+        a.do_act(Act::Back);
+        a.menu.rename = None;
+        a.build();
+        assert_eq!((a.menu.stack, n(&a), a.cfg.all_pins().count()), (Some(at(0, 0)), 7, 7));
+        a.do_act(Act::Unstack(at(0, 0)));
+        assert!(a.cfg.pins[0].items.iter().all(|p| !p.is_folder()));
+        a.cfg.pins[0].closed = true;
+        a.build();
+        assert_eq!(n(&a), 2);
+        a.do_act(Act::PageRemove(id));
+        a.build();
+        assert!(a.page() == 0 && a.cfg.all_pins().count() == 7 && a.cfg.pins.iter().all(|g| g.pages.is_empty()));
+        a.do_act(Act::Undo);
+        assert_eq!((a.cfg.pages.len(), a.cfg.pages[0].name.as_str()), (1, "Arbeit"));
+    }
+    #[test]
+    fn what_the_reviews_found() {
+        use crate::cfg::{Pin, at};
+        let mut a = demo(5);
+        let inside = a.cfg.pins[0].items.split_off(3);
+        a.cfg.pins[0].items.insert(0, Pin { name: "O".into(), items: inside, ..Default::default() });
+        a.build();
+        // Alt+1 opens the folder in the first place, Alt+2 starts what comes next
+        a.launch_nth(1);
+        assert!(a.menu.stack == Some(at(0, 0)) && a.fx.is_empty());
+        a.launch_nth(2);
+        assert!(format!("{:?}", a.fx.len()) != "0");
+        a.fx.clear();
+        // a new page from "All programs" is seen while it is named
+        a.menu.view = View::All;
+        a.do_act(Act::PageNew);
+        let id = a.menu.page;
+        assert!(a.menu.cells.iter().any(|c| c.what == What::Page(id)));
+        a.menu.rename = None;
+        // three groups, the middle one not on the page
+        a.cfg.pin_to_new_group(at(0, 1), "B", 0);
+        a.cfg.pin_to_new_group(at(0, 1), "C", 0);
+        (a.cfg.pins[0].pages, a.cfg.pins[2].pages) = (vec![id], vec![id]);
+        a.do_act(Act::GroupUp(2));
+        assert_eq!((a.cfg.pins[0].name.as_str(), a.cfg.pins[1].name.as_str(), a.group_above(2)), ("C", "B", Some(0)));
+        // from "All" a new group stays on the page of the old one
+        a.do_act(Act::Page(0));
+        a.do_act(Act::NewGroup(at(2, 0)));
+        assert_eq!(a.cfg.pins.last().unwrap().pages, vec![id]);
+        // the search bar shows every group
+        (a.menu.page, a.cfg.layout, a.menu.rename) = (id, Layout::Compact, None);
+        a.build();
+        assert!(a.page() == 0);
+        // a key ends dragging
+        a.menu.drag = Some(crate::menu::Drag { from: at(0, 0), cell: 0, to: None, x: 0.0, y: 0.0, mark: Default::default() });
+        a.menu_key(VK_F2);
+        assert!(a.menu.drag.is_none());
+    }
+    #[test]
+    fn a_design_can_be_taken_back() {
+        let mut a = demo(2);
+        (a.cfg.accent, a.cfg.picture, a.cfg.rows) = (Some(0x123456), "x.png".into(), 9);
+        let old = a.cfg.clone();
+        for i in 0..crate::looks::designs().len() {
+            a.do_act(Act::Design(Some(i)));
+            assert!(a.cfg.rows == 9 && a.cfg.pins == old.pins);
+        }
+        a.do_act(Act::Design(None));
+        assert!(a.cfg == old && a.old_look.is_none());
     }
     #[test]
     fn typing_shows_shortcuts_and_conditions() {
