@@ -1,0 +1,260 @@
+//! What is installed: the shortcuts of both Start menu folders, plus the packaged apps from the
+//! shell's app folder. Read on a worker thread, again whenever Windows reports a change.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use windows::Win32::System::Com::*;
+use windows::Win32::UI::Shell::Common::IObjectArray;
+use windows::Win32::UI::Shell::*;
+use windows::core::{Interface, PCWSTR};
+
+use crate::util;
+
+/// PKEY_AppUserModel_ID
+const PKEY_APP_ID: windows::Win32::Foundation::PROPERTYKEY = windows::Win32::Foundation::PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 };
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct App {
+    /// path of the shortcut, or the app id of a packaged app
+    pub target: String,
+    pub name: String,
+    /// `name` prepared for searching
+    pub key: String,
+    /// folder in the Start menu ("" = top level)
+    pub folder: String,
+    /// Windows' app id, for the recent documents
+    pub aumid: String,
+}
+
+/// A packaged app is told from a path by its id "Family!App".
+pub fn is_packaged(target: &str) -> bool {
+    target.contains('!') && !target.contains('\\') && !target.contains(':')
+}
+/// What the shell parses: a path or shell:AppsFolder\id.
+pub fn shell_name(target: &str) -> String {
+    if is_packaged(target) { format!(r"shell:AppsFolder\{target}") } else { util::expand(target) }
+}
+
+pub fn item(name: &str) -> windows::core::Result<IShellItem> {
+    let w = util::wide(name);
+    unsafe { SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None) }
+}
+pub fn display_name(i: &IShellItem) -> String {
+    unsafe { i.GetDisplayName(SIGDN_NORMALDISPLAY).map(util::take_pwstr).unwrap_or_default() }
+}
+fn parsing_name(i: &IShellItem) -> String {
+    unsafe { i.GetDisplayName(SIGDN_PARENTRELATIVEPARSING).map(util::take_pwstr).unwrap_or_default() }
+}
+
+fn each(folder: &IShellItem, mut f: impl FnMut(IShellItem)) -> windows::core::Result<()> {
+    unsafe {
+        let e: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
+        loop {
+            let mut got = [None];
+            let mut n = 0;
+            if e.Next(&mut got, Some(&mut n)).is_err() || n == 0 {
+                return Ok(());
+            }
+            if let Some(i) = got[0].take() {
+                f(i);
+            }
+        }
+    }
+}
+
+pub fn menu_folders() -> Vec<PathBuf> {
+    [FOLDERID_Programs, FOLDERID_CommonPrograms].iter().filter_map(util::known_folder).collect()
+}
+
+/// Uninstallers, help pages and web links clutter the list; the search does not want them either.
+pub fn clutter(name: &str, path: &str) -> bool {
+    let n = util::fold(name);
+    let p = path.to_ascii_lowercase();
+    if p.ends_with(".url") || p.ends_with(".ini") || p.ends_with(".txt") || p.ends_with(".html") || p.ends_with(".chm") || p.ends_with(".pdf") {
+        return true;
+    }
+    ["uninstall", "deinstall", "entfernen", "remove "].iter().any(|w| n.starts_with(w)) || n.ends_with(" uninstall") || n.ends_with(" deinstallieren") || n.ends_with(" uninstaller")
+}
+
+fn walk(dir: &Path, folder: &str, depth: u32, out: &mut Vec<App>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let s = p.to_string_lossy().into_owned();
+        let Ok(t) = e.file_type() else { continue };
+        if t.is_dir() {
+            if depth < 4 {
+                // the name Windows shows (translated by desktop.ini)
+                let n = item(&s).map(|i| display_name(&i)).ok().filter(|n| !n.is_empty()).unwrap_or_else(|| e.file_name().to_string_lossy().into_owned());
+                // folders inside folders lie flat in the outer one
+                walk(&p, if folder.is_empty() { &n } else { folder }, depth + 1, out);
+            }
+        } else if p.extension().is_some_and(|x| ["lnk", "url", "appref-ms", "exe"].iter().any(|k| x.eq_ignore_ascii_case(k))) {
+            let name = item(&s).map(|i| display_name(&i)).unwrap_or_default();
+            let name = name.trim_end_matches(".lnk").to_string();
+            if !name.is_empty() && !clutter(&name, &s) {
+                out.push(App { key: util::fold(&name), name, target: s, folder: folder.into(), aumid: String::new() });
+            }
+        }
+    }
+}
+
+/// None when the shell gave nothing at all: that is an error, not a PC without programs.
+pub fn scan() -> Option<Vec<App>> {
+    let mut out = Vec::new();
+    for d in menu_folders() {
+        walk(&d, "", 0, &mut out);
+    }
+    // names → app id, and the packaged apps themselves
+    let mut ids: HashMap<String, String> = HashMap::new();
+    let mut packaged = Vec::new();
+    if let Ok(f) = item("shell:AppsFolder") {
+        let r = each(&f, |i| {
+            let (n, id) = (display_name(&i), parsing_name(&i));
+            if n.is_empty() || id.is_empty() {
+                return;
+            }
+            if is_packaged(&id) {
+                packaged.push(App { key: util::fold(&n), name: n, target: id.clone(), folder: String::new(), aumid: id });
+            } else {
+                ids.insert(n, id);
+            }
+        });
+        if let Err(e) = r {
+            util::log(&format!("app folder: {e}"));
+        }
+    }
+    for a in &mut out {
+        if let Some(id) = ids.get(&a.name) {
+            a.aumid = id.clone();
+        }
+    }
+    // a packaged app with its own shortcut appears once
+    let have: HashSet<String> = out.iter().map(|a| a.key.clone()).collect();
+    out.extend(packaged.into_iter().filter(|a| !have.contains(&a.key)));
+    if out.is_empty() {
+        return None;
+    }
+    tidy(&mut out);
+    Some(out)
+}
+
+/// Sorted by name; the same program from both Start menu folders appears once.
+fn tidy(v: &mut Vec<App>) {
+    v.sort_by(|a, b| a.key.cmp(&b.key).then_with(|| a.target.len().cmp(&b.target.len())));
+    let mut seen = HashSet::new();
+    v.retain(|a| seen.insert((a.key.clone(), a.folder.clone())));
+    // alone in its folder, or the folder is named like the program: no folder needed
+    let mut count: HashMap<String, usize> = HashMap::new();
+    for a in v.iter() {
+        *count.entry(a.folder.clone()).or_default() += 1;
+    }
+    for a in v.iter_mut() {
+        if !a.folder.is_empty() && count[&a.folder] == 1 {
+            a.folder.clear();
+        }
+    }
+}
+
+/// Icons Windows' own Start menu has pinned as files, in the order they were pinned.
+pub fn windows_pins() -> Vec<String> {
+    let Some(d) = std::env::var_os("APPDATA").map(PathBuf::from) else { return Vec::new() };
+    let Ok(rd) = std::fs::read_dir(d.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\StartMenu")) else { return Vec::new() };
+    let mut v: Vec<(std::time::SystemTime, PathBuf)> = rd
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")))
+        .filter_map(|e| Some((e.metadata().ok()?.created().ok()?, e.path())))
+        .collect();
+    v.sort();
+    v.into_iter().map(|(_, p)| p.to_string_lossy().into_owned()).collect()
+}
+
+/// Where a shortcut leads; the path itself for anything else.
+pub fn resolve(path: &str) -> Option<String> {
+    if !path.to_ascii_lowercase().ends_with(".lnk") {
+        return Some(path.to_string());
+    }
+    unsafe {
+        let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let f: IPersistFile = l.cast().ok()?;
+        let w = util::wide(path);
+        f.Load(PCWSTR(w.as_ptr()), STGM_READ).ok()?;
+        let mut b = [0u16; 1024];
+        l.GetPath(&mut b, std::ptr::null_mut(), 0).ok()?;
+        let s = util::from_wide(&b);
+        (!s.is_empty()).then_some(s)
+    }
+}
+
+/// Documents opened last with an app, newest first.
+pub fn recent(aumid: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if aumid.is_empty() {
+        return out;
+    }
+    unsafe {
+        let Ok(l) = CoCreateInstance::<_, IApplicationDocumentLists>(&ApplicationDocumentLists, None, CLSCTX_INPROC_SERVER) else { return out };
+        let w = util::wide(aumid);
+        if l.SetAppID(PCWSTR(w.as_ptr())).is_err() {
+            return out;
+        }
+        let Ok(a) = l.GetList::<IObjectArray>(ADLT_RECENT, 8) else { return out };
+        for i in 0..a.GetCount().unwrap_or(0) {
+            if let Ok(i) = a.GetAt::<IShellItem>(i) {
+                let p = i.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING).map(util::take_pwstr).unwrap_or_default();
+                let n = display_name(&i);
+                if !p.is_empty() && !n.is_empty() {
+                    out.push((n, p));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The app id written into a shortcut.
+pub fn aumid_of(target: &str) -> String {
+    if is_packaged(target) {
+        return target.to_string();
+    }
+    unsafe {
+        item(&shell_name(target))
+            .and_then(|i| i.cast::<IShellItem2>())
+            .and_then(|i| i.GetString(&PKEY_APP_ID))
+            .map(util::take_pwstr)
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn a(n: &str, f: &str, t: &str) -> App {
+        App { target: t.into(), name: n.into(), key: util::fold(n), folder: f.into(), aumid: String::new() }
+    }
+    #[test]
+    fn duplicates_and_lonely_folders() {
+        let mut v = vec![a("Zed", "", "u\\Zed.lnk"), a("Alpha", "Alpha Suite", "c\\Alpha.lnk"), a("Zed", "", "common\\Zed.lnk"), a("B1", "B", "1"), a("B2", "B", "2")];
+        tidy(&mut v);
+        assert_eq!(v.iter().map(|a| (a.name.as_str(), a.folder.as_str())).collect::<Vec<_>>(), [("Alpha", ""), ("B1", "B"), ("B2", "B"), ("Zed", "")]);
+    }
+    #[test]
+    fn targets() {
+        assert!(is_packaged("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
+        assert!(!is_packaged(r"C:\Wow!\x.lnk"));
+        assert!(clutter("Uninstall Foo", "x.lnk") && clutter("Foo Website", "x.url") && !clutter("Foo", "x.lnk"));
+        assert!(!clutter("Uninstallator Pro", "x.exe") || clutter("Uninstall", "x.lnk"));
+    }
+    #[test]
+    fn scans_this_pc() {
+        std::thread::spawn(|| unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let v = scan().unwrap();
+            assert!(v.len() > 5);
+            assert!(v.iter().any(|a| is_packaged(&a.target)));
+        })
+        .join()
+        .unwrap();
+    }
+}

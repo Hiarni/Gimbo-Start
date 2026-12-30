@@ -1,0 +1,256 @@
+//! Small helpers: text, folders, registry, log, files that survive a crash.
+
+use std::io::Write;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use windows::Win32::Foundation::*;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Registry::*;
+use windows::Win32::UI::Shell::{KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
+use windows::core::{GUID, PCWSTR, PWSTR};
+
+static GERMAN: AtomicBool = AtomicBool::new(true);
+
+pub fn set_german(on: bool) {
+    GERMAN.store(on, Ordering::Relaxed);
+}
+pub fn german() -> bool {
+    GERMAN.load(Ordering::Relaxed)
+}
+/// The text in the language shown.
+pub fn tr(de: &'static str, en: &'static str) -> &'static str {
+    if german() { de } else { en }
+}
+pub fn windows_is_german() -> bool {
+    unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3FF == 0x07 }
+}
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+pub fn wide_os(s: &std::ffi::OsStr) -> Vec<u16> {
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+/// Text up to the first zero.
+pub fn from_wide(b: &[u16]) -> String {
+    let n = b.iter().position(|c| *c == 0).unwrap_or(b.len());
+    String::from_utf16_lossy(&b[..n])
+}
+/// Takes over a string the shell allocated.
+pub fn take_pwstr(p: PWSTR) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    unsafe {
+        let s = p.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}
+
+pub fn known_folder(id: &GUID) -> Option<PathBuf> {
+    unsafe {
+        let p = SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None).ok()?;
+        let s = std::ffi::OsString::from_wide(p.as_wide());
+        CoTaskMemFree(Some(p.0 as *const _));
+        Some(s.into())
+    }
+}
+
+/// Settings, usage counters and log. GIMBO_START_HOME moves them (tests, second copy).
+pub fn home_dir() -> PathBuf {
+    if let Some(h) = std::env::var_os("GIMBO_START_HOME").filter(|h| !h.is_empty()) {
+        return h.into();
+    }
+    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir()).join("GimboStart")
+}
+pub fn exe_path() -> PathBuf {
+    std::env::current_exe().unwrap_or_default()
+}
+/// Nothing leaves the test run: no shutdown, no launching.
+pub fn dry() -> bool {
+    std::env::var_os("GIMBO_START_DRY").is_some()
+}
+
+/// One line in gimbo-start.log, which starts over at 256 KB.
+pub fn log(msg: &str) {
+    let dir = home_dir();
+    let p = dir.join("gimbo-start.log");
+    if std::fs::metadata(&p).is_ok_and(|m| m.len() > 256 * 1024) {
+        let _ = std::fs::rename(&p, dir.join("gimbo-start.old.log"));
+    }
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        let _ = writeln!(f, "{:04}-{:02}-{:02} {:02}:{:02}:{:02}  {msg}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    }
+}
+
+/// Writes beside the file, flushes, then swaps: a power cut leaves the old or the new one, never half.
+pub fn write_safe(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = path.with_extension("tmp");
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+    }
+    // a virus scanner or backup may hold the file for a moment
+    let mut last = None;
+    for i in 0..6 {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(15 << i));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    Err(last.unwrap())
+}
+
+// ---------------------------------------------------------------- registry
+
+pub fn reg_u32(root: HKEY, key: &str, name: &str) -> Option<u32> {
+    let (k, n) = (wide(key), wide(name));
+    let mut v = 0u32;
+    let mut len = 4u32;
+    unsafe {
+        RegGetValueW(root, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut _), Some(&mut len)).is_ok().then_some(v)
+    }
+}
+pub fn reg_str(root: HKEY, key: &str, name: &str) -> Option<String> {
+    let (k, n) = (wide(key), wide(name));
+    let mut buf = vec![0u16; 2048];
+    let mut len = (buf.len() * 2) as u32;
+    unsafe {
+        RegGetValueW(root, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut len)).is_ok().then(|| from_wide(&buf))
+    }
+}
+pub fn reg_binary(root: HKEY, key: &str, name: &str) -> Option<Vec<u8>> {
+    let (k, n) = (wide(key), wide(name));
+    let mut b = vec![0u8; 256];
+    let mut len = b.len() as u32;
+    unsafe {
+        RegGetValueW(root, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_BINARY, None, Some(b.as_mut_ptr() as *mut _), Some(&mut len)).is_ok().then(|| {
+            b.truncate(len as usize);
+            b
+        })
+    }
+}
+fn reg_write(root: HKEY, key: &str, name: &str, kind: REG_VALUE_TYPE, data: &[u8]) -> bool {
+    let (k, n) = (wide(key), wide(name));
+    unsafe {
+        let mut h = HKEY::default();
+        if RegCreateKeyExW(root, PCWSTR(k.as_ptr()), None, None, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, None, &mut h, None).is_err() {
+            return false;
+        }
+        let ok = RegSetValueExW(h, PCWSTR(n.as_ptr()), None, kind, Some(data)).is_ok();
+        let _ = RegCloseKey(h);
+        ok
+    }
+}
+pub fn reg_set_u32(root: HKEY, key: &str, name: &str, v: u32) -> bool {
+    reg_write(root, key, name, REG_DWORD, &v.to_le_bytes())
+}
+pub fn reg_set_str(root: HKEY, key: &str, name: &str, v: &str) -> bool {
+    let b: Vec<u8> = wide(v).iter().flat_map(|c| c.to_le_bytes()).collect();
+    reg_write(root, key, name, REG_SZ, &b)
+}
+pub fn reg_delete(root: HKEY, key: &str, name: &str) -> bool {
+    let (k, n) = (wide(key), wide(name));
+    unsafe {
+        let mut h = HKEY::default();
+        if RegOpenKeyExW(root, PCWSTR(k.as_ptr()), None, KEY_SET_VALUE, &mut h).is_err() {
+            return true;
+        }
+        let r = RegDeleteValueW(h, PCWSTR(n.as_ptr()));
+        let _ = RegCloseKey(h);
+        r.is_ok() || r == ERROR_FILE_NOT_FOUND
+    }
+}
+
+// ---------------------------------------------------------------- text
+
+/// For comparing and searching: lower case, umlauts and accents as their plain letter.
+pub fn fold(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars().flat_map(char::to_lowercase) {
+        match c {
+            'ä' | 'à' | 'á' | 'â' | 'ã' | 'å' => out.push('a'),
+            'ö' | 'ò' | 'ó' | 'ô' | 'õ' | 'ø' => out.push('o'),
+            'ü' | 'ù' | 'ú' | 'û' => out.push('u'),
+            'é' | 'è' | 'ê' | 'ë' => out.push('e'),
+            'í' | 'ì' | 'î' | 'ï' => out.push('i'),
+            'ç' => out.push('c'),
+            'ñ' => out.push('n'),
+            'ß' => out.push_str("ss"),
+            '\u{307}' => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// %NAME% in a path replaced by the variable.
+pub fn expand(s: &str) -> String {
+    if !s.contains('%') {
+        return s.to_string();
+    }
+    let w = wide(s);
+    let mut buf = vec![0u16; 4096];
+    let n = unsafe { windows::Win32::System::Environment::ExpandEnvironmentStringsW(PCWSTR(w.as_ptr()), Some(&mut buf)) } as usize;
+    if n == 0 || n > buf.len() { s.to_string() } else { from_wide(&buf) }
+}
+
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Runs `f` on its own thread with COM (single-threaded, as the shell wants it).
+pub fn spawn_com(name: &str, f: impl FnOnce() + Send + 'static) {
+    let r = std::thread::Builder::new().name(name.into()).spawn(move || unsafe {
+        let ok = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED).is_ok();
+        f();
+        if ok {
+            windows::Win32::System::Com::CoUninitialize();
+        }
+    });
+    if let Err(e) = r {
+        log(&format!("thread {name}: {e}"));
+    }
+}
+
+pub fn light_apps() -> bool {
+    reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme").unwrap_or(1) != 0
+}
+pub fn light_taskbar() -> bool {
+    reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme").unwrap_or(0) != 0
+}
+pub fn windows_accent() -> u32 {
+    // stored as AABBGGRR
+    let v = reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM", "AccentColor").unwrap_or(0xFFD47800);
+    (v & 0xFF) << 16 | (v & 0xFF00) | (v >> 16 & 0xFF)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn folding() {
+        assert_eq!(fold("Größe Café"), "grosse cafe");
+    }
+    #[test]
+    fn safe_write_replaces() {
+        let p = std::env::temp_dir().join(format!("gimbo-start-test-{}.json", std::process::id()));
+        write_safe(&p, b"a").unwrap();
+        write_safe(&p, b"bb").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"bb");
+        std::fs::remove_file(&p).unwrap();
+    }
+}

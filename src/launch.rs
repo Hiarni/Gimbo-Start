@@ -1,0 +1,300 @@
+//! Starting programs, opening folders, switching the PC off. Always on a thread of its own:
+//! a network drive or a question by Windows must not hold up the menu.
+
+use windows::Win32::Foundation::*;
+use windows::Win32::Security::*;
+use windows::Win32::System::Environment::*;
+use windows::Win32::System::Power::{GetPwrCapabilities, SYSTEM_POWER_CAPABILITIES, SetSuspendState};
+use windows::Win32::System::Shutdown::*;
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::PCWSTR;
+
+use crate::cfg::PowerDo;
+use crate::{apps, known, util};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Go {
+    /// a path, app id or "known:…"
+    Open(String),
+    Admin(String),
+    /// program, parameters
+    Run(String, String),
+    /// a control panel task by its item list
+    Task(Vec<u8>),
+    /// the Explorer with the file marked
+    Show(String),
+    Properties(String),
+    Copy(String),
+}
+
+pub fn go(g: Go) {
+    if util::dry() {
+        util::log(&format!("dry: {g:?}"));
+        return;
+    }
+    unsafe {
+        // the new window may come to the front
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    util::spawn_com("launch", move || {
+        if let Err(e) = run(&g) {
+            // cancelled at the administrator question: not an error
+            if e.code() != ERROR_CANCELLED.to_hresult() {
+                util::log(&format!("{g:?}: {e}"));
+            }
+        }
+    });
+}
+
+fn exec(verb: &str, file: &str, args: &str) -> windows::core::Result<()> {
+    let (v, f, a) = (util::wide(verb), util::wide(file), util::wide(args));
+    // programs start in the user's folder, as from the Explorer, not in ours
+    let d = std::env::var("USERPROFILE").map(|d| util::wide(&d)).unwrap_or(vec![0]);
+    let mut i = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_INVOKEIDLIST_IF(verb),
+        lpVerb: if verb.is_empty() { PCWSTR::null() } else { PCWSTR(v.as_ptr()) },
+        lpFile: PCWSTR(f.as_ptr()),
+        lpParameters: if args.is_empty() { PCWSTR::null() } else { PCWSTR(a.as_ptr()) },
+        lpDirectory: if file.to_ascii_lowercase().ends_with(".lnk") { PCWSTR::null() } else { PCWSTR(d.as_ptr()) },
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut i) }
+}
+#[allow(non_snake_case)]
+fn SEE_MASK_INVOKEIDLIST_IF(verb: &str) -> u32 {
+    if verb == "properties" { SEE_MASK_INVOKEIDLIST } else { 0 }
+}
+
+fn run(g: &Go) -> windows::core::Result<()> {
+    match g {
+        Go::Open(t) | Go::Admin(t) => {
+            let verb = if matches!(g, Go::Admin(_)) { "runas" } else { "" };
+            if let Some(k) = known::find(t) {
+                return match &k.open {
+                    known::Open::Folder(_) => exec("", &k.folder().unwrap_or_default().to_string_lossy(), ""),
+                    known::Open::Run("run", _) => unsafe {
+                        // the "Run" dialog of the shell
+                        let s: IShellDispatch = windows::Win32::System::Com::CoCreateInstance(&Shell, None, windows::Win32::System::Com::CLSCTX_INPROC_SERVER)?;
+                        s.FileRun()
+                    },
+                    known::Open::Run(f, a) => exec(verb, f, a).or_else(|e| if *f == "wt.exe" { exec(verb, "powershell.exe", "") } else { Err(e) }),
+                };
+            }
+            exec(verb, &apps::shell_name(t), "")
+        }
+        Go::Run(f, a) => exec("", &util::expand(f), &util::expand(a)),
+        Go::Task(id) => {
+            let mut i = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOASYNC | SEE_MASK_INVOKEIDLIST, lpIDList: id.as_ptr() as *mut _, nShow: SW_SHOWNORMAL.0, ..Default::default() };
+            unsafe { ShellExecuteExW(&mut i) }
+        }
+        Go::Show(p) => unsafe {
+            let p = apps::resolve(p).unwrap_or_else(|| p.clone());
+            let w = util::wide(&p);
+            let id = ILCreateFromPathW(PCWSTR(w.as_ptr()));
+            if id.is_null() {
+                return Err(ERROR_FILE_NOT_FOUND.into());
+            }
+            let r = SHOpenFolderAndSelectItems(id, None, 0);
+            ILFree(Some(id));
+            r
+        },
+        Go::Properties(p) => {
+            exec("properties", &apps::shell_name(p), "")?;
+            // the property window lives in this process: keep the thread's messages going while it is open
+            unsafe {
+                let me = windows::Win32::System::Threading::GetCurrentProcessId();
+                let mut idle = 0;
+                while idle < 20 {
+                    let mut m = MSG::default();
+                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&m);
+                        DispatchMessageW(&m);
+                    }
+                    let mut h = None;
+                    let mut open = false;
+                    while let Ok(n) = FindWindowExW(None, h, windows::core::w!("#32770"), None) {
+                        let mut pid = 0;
+                        GetWindowThreadProcessId(n, Some(&mut pid));
+                        open |= pid == me;
+                        h = Some(n);
+                    }
+                    idle = if open { 0 } else { idle + 1 };
+                    std::thread::sleep(std::time::Duration::from_millis(if open { 15 } else { 60 }));
+                }
+            }
+            Ok(())
+        }
+        Go::Copy(t) => {
+            copy(t);
+            Ok(())
+        }
+    }
+}
+
+pub fn copy(t: &str) {
+    use windows::Win32::System::DataExchange::*;
+    use windows::Win32::System::Memory::*;
+    let w = util::wide(t);
+    unsafe {
+        for _ in 0..10 {
+            if OpenClipboard(None).is_ok() {
+                let _ = EmptyClipboard();
+                if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2) {
+                    let p = GlobalLock(h) as *mut u16;
+                    if !p.is_null() {
+                        std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+                        let _ = GlobalUnlock(h);
+                        if SetClipboardData(13, Some(HANDLE(h.0))).is_err() {
+                            let _ = GlobalFree(Some(h));
+                        }
+                    }
+                }
+                let _ = CloseClipboard();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+pub fn paste() -> Option<String> {
+    use windows::Win32::System::DataExchange::*;
+    use windows::Win32::System::Memory::*;
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let r = GetClipboardData(13).ok().and_then(|h| {
+            let g = HGLOBAL(h.0);
+            let p = GlobalLock(g) as *const u16;
+            if p.is_null() {
+                return None;
+            }
+            let n = GlobalSize(g) / 2;
+            let s = util::from_wide(std::slice::from_raw_parts(p, n));
+            let _ = GlobalUnlock(g);
+            Some(s)
+        });
+        let _ = CloseClipboard();
+        r
+    }
+}
+
+// ---------------------------------------------------------------- power
+
+pub struct Can {
+    pub sleep: bool,
+    pub hibernate: bool,
+    pub updates: bool,
+}
+pub fn can() -> Can {
+    let mut c = SYSTEM_POWER_CAPABILITIES::default();
+    let ok = unsafe { GetPwrCapabilities(&mut c) };
+    let u = r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired";
+    Can { sleep: ok && (c.SystemS1 || c.SystemS2 || c.SystemS3 || c.AoAc), hibernate: ok && c.SystemS4 && c.HiberFilePresent, updates: key_exists(u) }
+}
+fn key_exists(k: &str) -> bool {
+    use windows::Win32::System::Registry::*;
+    let w = util::wide(k);
+    unsafe {
+        let mut h = HKEY::default();
+        let ok = RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(w.as_ptr()), None, KEY_QUERY_VALUE, &mut h).is_ok();
+        if ok {
+            let _ = RegCloseKey(h);
+        }
+        ok
+    }
+}
+
+fn shutdown_right() {
+    unsafe {
+        let mut t = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut t).is_err() {
+            return;
+        }
+        let mut p = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [LUID_AND_ATTRIBUTES { Attributes: SE_PRIVILEGE_ENABLED, ..Default::default() }] };
+        if LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut p.Privileges[0].Luid).is_ok() {
+            let _ = AdjustTokenPrivileges(t, false, Some(&p), 0, None, None);
+        }
+        let _ = CloseHandle(t);
+    }
+}
+
+pub fn power(what: PowerDo, with_updates: bool) {
+    if util::dry() {
+        util::log(&format!("dry: {what:?} {with_updates}"));
+        return;
+    }
+    util::spawn_com("power", move || unsafe {
+        shutdown_right();
+        let why = SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED;
+        let r: Result<(), String> = match what {
+            PowerDo::Menu => Ok(()),
+            PowerDo::Lock => LockWorkStation().map_err(|e| e.to_string()),
+            PowerDo::SignOut => ExitWindowsEx(EWX_LOGOFF, why).map_err(|e| e.to_string()),
+            PowerDo::Sleep | PowerDo::Hibernate => SetSuspendState(what == PowerDo::Hibernate, false, false).then_some(()).ok_or_else(|| windows::core::Error::from_thread().to_string()),
+            PowerDo::Shutdown | PowerDo::Restart if with_updates => {
+                let f = if what == PowerDo::Restart { SHUTDOWN_RESTART } else { SHUTDOWN_POWEROFF };
+                let e = InitiateShutdownW(None, None, 0, f | SHUTDOWN_INSTALL_UPDATES, why);
+                if e == 0 { Ok(()) } else { Err(WIN32_ERROR(e).to_hresult().message()) }
+            }
+            // programs with unsaved work may still object, as in Windows' own menu
+            PowerDo::Shutdown => ExitWindowsEx(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN, why).map_err(|e| e.to_string()),
+            PowerDo::Restart => ExitWindowsEx(EWX_REBOOT, why).map_err(|e| e.to_string()),
+        };
+        if let Err(e) = r {
+            util::log(&format!("{what:?}: {e}"));
+        }
+    });
+}
+
+/// Windows changed the environment (a new PATH): programs we start must get the new one.
+pub fn refresh_environment() {
+    unsafe {
+        let mut t = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut t).is_err() {
+            return;
+        }
+        let mut b = std::ptr::null_mut();
+        if CreateEnvironmentBlock(&mut b, Some(t), false).is_ok() && !b.is_null() {
+            let mut new = Vec::new();
+            let mut p = b as *const u16;
+            while *p != 0 {
+                let mut n = 0;
+                while *p.add(n) != 0 {
+                    n += 1;
+                }
+                new.push(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));
+                p = p.add(n + 1);
+            }
+            let _ = DestroyEnvironmentBlock(b);
+            for (k, v) in changes(&new, &std::env::vars().collect::<Vec<_>>()) {
+                let (k, w) = (util::wide(&k), v.map(|v| util::wide(&v)));
+                let _ = SetEnvironmentVariableW(PCWSTR(k.as_ptr()), w.as_ref().map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr())));
+            }
+        }
+        let _ = CloseHandle(t);
+    }
+}
+
+/// Variables to set (Some) and to drop (None). Our own GIMBO_… stay.
+fn changes(new: &[String], old: &[(String, String)]) -> Vec<(String, Option<String>)> {
+    let new: Vec<(&str, &str)> = new.iter().filter(|l| !l.starts_with('=')).filter_map(|l| l.split_once('=')).collect();
+    let mut out: Vec<(String, Option<String>)> =
+        new.iter().filter(|(k, v)| !old.iter().any(|(ok, ov)| ok.eq_ignore_ascii_case(k) && ov == v)).map(|(k, v)| (k.to_string(), Some(v.to_string()))).collect();
+    out.extend(old.iter().filter(|(k, _)| !k.starts_with('=') && !k.starts_with("GIMBO_") && !new.iter().any(|(n, _)| n.eq_ignore_ascii_case(k))).map(|(k, _)| (k.clone(), None)));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn environment_changes() {
+        let new = ["=C:=C:\\".to_string(), "PATH=a;b".into(), "NEW=1".into(), "Same=x".into()];
+        let old = [("Path".to_string(), "a".to_string()), ("GONE".into(), "1".into()), ("SAME".into(), "x".into()), ("GIMBO_START_HOME".into(), "t".into())];
+        let mut c = super::changes(&new, &old);
+        c.sort();
+        assert_eq!(c, [("GONE".into(), None), ("NEW".into(), Some("1".into())), ("PATH".into(), Some("a;b".into()))]);
+    }
+}

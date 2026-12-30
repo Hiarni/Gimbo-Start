@@ -1,0 +1,106 @@
+<div align="center">
+
+<img src="https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/svg/1f1e9-1f1ea.svg" width="18" alt="DE"> <a href="README.md">Deutsch</a> &nbsp;·&nbsp; <img src="https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/svg/1f1ec-1f1e7.svg" width="18" alt="GB"> <b>English</b>
+
+<img src="docs/icon.png" width="112" alt="Gimbo Start">
+
+# Gimbo Start
+
+**Your own Start menu for Windows, with your own symbol on the taskbar.**
+
+Five layouts · your own Start button · fast search · pins and groups · about 1 MB · does not patch Windows
+
+![Version](https://img.shields.io/github/v/release/Hiarni/Gimbo-Start?label=Version&color=e0637a)
+![Windows](https://img.shields.io/badge/Windows-11-0078d4?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCcgZmlsbD0nd2hpdGUnPjxwYXRoIGQ9J00zIDNoMThhMSAxIDAgMCAxIDEgMXYxMmExIDEgMCAwIDEtMSAxaC03djJoM3YySDd2LTJoM3YtMkgzYTEgMSAwIDAgMS0xLTFWNGExIDEgMCAwIDEgMS0xem0xIDJ2MTBoMTZWNXonLz48L3N2Zz4%3D&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-Direct2D-b7410e?logo=rust&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-f5a623)
+
+[**Download**](../../releases/latest) · [**All versions**](../../releases) · [**Changelog**](CHANGELOG.en.md)
+
+<sub>Windows 11 (64-bit) · setup or portable EXE · no administrator rights · German and English · light, warm and dark</sub>
+
+</div>
+
+![The menu in the Slim layout](docs/screenshots/en/menue.png)
+
+<table>
+<tr>
+<td><img src="docs/screenshots/en/spalten.png" alt="Two columns layout"></td>
+<td><img src="docs/screenshots/en/raster.png" alt="Grid layout"></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/en/kacheln.png" alt="List and tiles layout"></td>
+<td><img src="docs/screenshots/en/suchleiste.png" alt="Search bar layout"></td>
+</tr>
+</table>
+
+## Quick start
+
+1. Run the **setup** from [Releases](../../releases/latest), or unzip the **portable ZIP** and start `GimboStart.exe`.
+2. Press the Windows key or click the new symbol. Shortcuts that were pinned in Windows are already there.
+3. Right-click a program to pin, unpin or rename it. **Gimbo Start settings** opens everything else.
+
+> If SmartScreen warns: *More info* → *Run anyway*. Windows' own Start menu stays available with Shift+Windows key.
+
+## Your own symbol on the taskbar
+
+![Six symbols in their three states](docs/screenshots/en/symbole.png)
+
+Every symbol has three states: at rest, mouse over, menu open. The change is animated if Windows allows animations.
+Your own pictures work too, as a single picture or with three states on top of each other. Size and colour are up to you.
+
+## Features
+
+| Area | What it does |
+|---|---|
+| **Layouts** | Slim, two columns, grid, list and tiles, search bar; all share the same pins |
+| **Pins** | By right-click or drag, files and folders too; groups with their own names, any order |
+| **Search** | Programs, files, Windows settings and control panel, forgives typos; also calculates and runs commands |
+| **Side bar** | Folders, tools and programs at the edge; folders open as a menu if you like |
+| **Appearance** | Light, warm, dark or like Windows, your own colours, frosted glass, clear or solid, background picture, size 80 to 200% |
+| **Keys** | Windows key and Ctrl+Esc, both can be switched off; shortcuts such as Win+E stay |
+| **Windows taskbar** | Alignment, search, grouping, seconds in the clock and more in one place |
+| **Power** | Shut down, restart, sleep, lock, sign out |
+| **Backup** | Save all settings to one file and bring them back |
+| **Updates** | Automatic, notify only or off; signed packages only |
+
+<table>
+<tr>
+<td><img src="docs/screenshots/en/suche.png" alt="Search"></td>
+<td><img src="docs/screenshots/en/einstellungen.png" alt="Settings with preview"></td>
+</tr>
+</table>
+
+## What you can rely on
+
+- **Windows is not patched:** Gimbo Start lays its symbol over the Start button and changes neither Explorer nor system files. Quit it and everything is as before.
+- **Light:** No processor time when idle and less than 10 MB of its own memory, usually 12 to 45 MB once the menu has been opened. No service, no search index.
+- **Recovers by itself:** If Explorer restarts, the symbol comes back. If Gimbo Start crashes, Windows starts it again.
+- **Private:** No account, no telemetry. It connects only to GitHub for updates and to the search engine when you choose a web search.
+
+## What it cannot do
+
+- **Recolour the taskbar or fill it with pictures:** That would need a patch inside Explorer, which tends to break with Windows updates.
+- **Jump lists** of programs are only shown to Windows' own menu.
+- **Next to another Start menu program** both compete for the Windows key. Quit one of them.
+- **Settings** are stored in `%APPDATA%\GimboStart`. Uninstalling asks whether to keep them.
+
+<p align="center"><img src="docs/banner.png" width="760" alt="Gimbo Start"></p>
+
+## License and legal
+
+- **License:** [MIT](LICENSE), without warranty.
+- **Third-party components:** The EXE contains Rust libraries under MIT (see [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)), the setup is built with [Inno Setup](https://jrsoftware.org/isinfo.php).
+- **Trademarks:** Microsoft and Windows are trademarks of Microsoft. Gimbo Start is not affiliated with Microsoft.
+
+## Build
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Test
+```
+
+Needs Rust (MSVC) and the Visual Studio Build Tools. With Inno Setup 6 it also builds the setup; releases are built by the workflow.
+
+---
+
+<div align="center"><sub>Developed by <a href="https://github.com/Hiarni">Hiarni</a> · <a href="LICENSE">MIT License</a></sub></div>

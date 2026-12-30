@@ -1,0 +1,106 @@
+<div align="center">
+
+<img src="https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/svg/1f1e9-1f1ea.svg" width="18" alt="DE"> <b>Deutsch</b> &nbsp;·&nbsp; <img src="https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/svg/1f1ec-1f1e7.svg" width="18" alt="GB"> <a href="README.en.md">English</a>
+
+<img src="docs/icon.png" width="112" alt="Gimbo Start">
+
+# Gimbo Start
+
+**Ein eigenes Startmenü für Windows, mit eigenem Symbol auf der Taskleiste.**
+
+Fünf Layouts · eigener Startknopf · schnelle Suche · Anheften und Gruppen · rund 1 MB groß · greift nicht in Windows ein
+
+![Version](https://img.shields.io/github/v/release/Hiarni/Gimbo-Start?label=Version&color=e0637a)
+![Windows](https://img.shields.io/badge/Windows-11-0078d4?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCcgZmlsbD0nd2hpdGUnPjxwYXRoIGQ9J00zIDNoMThhMSAxIDAgMCAxIDEgMXYxMmExIDEgMCAwIDEtMSAxaC03djJoM3YySDd2LTJoM3YtMkgzYTEgMSAwIDAgMS0xLTFWNGExIDEgMCAwIDEgMS0xem0xIDJ2MTBoMTZWNXonLz48L3N2Zz4%3D&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-Direct2D-b7410e?logo=rust&logoColor=white)
+![Lizenz](https://img.shields.io/badge/Lizenz-MIT-f5a623)
+
+[**Herunterladen**](../../releases/latest) · [**Alle Versionen**](../../releases) · [**Änderungen**](CHANGELOG.md)
+
+<sub>Windows 11 (64 Bit) · Setup oder portable EXE · keine Administratorrechte · Deutsch und Englisch · hell, warm und dunkel</sub>
+
+</div>
+
+![Das Menü im Layout Schlank](docs/screenshots/de/menue.png)
+
+<table>
+<tr>
+<td><img src="docs/screenshots/de/spalten.png" alt="Layout Zwei Spalten"></td>
+<td><img src="docs/screenshots/de/raster.png" alt="Layout Raster"></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/de/kacheln.png" alt="Layout Liste und Kacheln"></td>
+<td><img src="docs/screenshots/de/suchleiste.png" alt="Layout Suchleiste"></td>
+</tr>
+</table>
+
+## Schnellstart
+
+1. **Setup** aus [Releases](../../releases/latest) ausführen, oder die **portable ZIP** entpacken und `GimboStart.exe` starten.
+2. Windows-Taste drücken oder auf das neue Symbol klicken. Was in Windows als Verknüpfung angeheftet war, ist schon da.
+3. Rechtsklick auf ein Programm heftet an, löst oder benennt um. **Gimbo Start einstellen** öffnet alles Weitere.
+
+> Bei einer SmartScreen-Warnung: *Weitere Informationen* → *Trotzdem ausführen*. Das Startmenü von Windows bleibt mit Umschalt+Windows-Taste erreichbar.
+
+## Eigenes Symbol auf der Taskleiste
+
+![Sechs Symbole in ihren drei Zuständen](docs/screenshots/de/symbole.png)
+
+Jedes Symbol zeigt drei Zustände: Ruhe, Maus darüber, Menü offen. Der Wechsel ist animiert, wenn Windows Animationen erlaubt.
+Eigene Bilder gehen auch, als einzelnes Bild oder mit drei Zuständen übereinander. Größe und Farbe sind wählbar.
+
+## Funktionen
+
+| Bereich | Was es tut |
+|---|---|
+| **Layouts** | Schlank, Zwei Spalten, Raster, Liste und Kacheln, Suchleiste; alle nutzen dieselben Anheftungen |
+| **Anheften** | Per Rechtsklick oder Ziehen, auch Dateien und Ordner; Gruppen mit eigenem Namen, freie Reihenfolge |
+| **Suche** | Programme, Dateien, Windows-Einstellungen und Systemsteuerung, verzeiht Tippfehler; rechnet auch und startet Befehle |
+| **Symbolleiste** | Ordner, Werkzeuge und Programme am Rand; Ordner klappen auf Wunsch als Menü auf |
+| **Aussehen** | Hell, Warm, Dunkel oder wie Windows, eigene Farben, Milchglas, durchsichtig oder deckend, Hintergrundbild, Größe 80 bis 200 % |
+| **Tasten** | Windows-Taste und Strg+Esc, beide abschaltbar; Kürzel wie Win+E bleiben |
+| **Windows-Taskleiste** | Ausrichtung, Suche, Gruppieren, Sekunden in der Uhr und mehr an einem Ort |
+| **Ein/Aus** | Herunterfahren, neu starten, Energie sparen, sperren, abmelden |
+| **Sicherung** | Alle Einstellungen in einer Datei sichern und zurückholen |
+| **Updates** | Automatisch, nur Hinweis oder aus; nur signierte Pakete |
+
+<table>
+<tr>
+<td><img src="docs/screenshots/de/suche.png" alt="Suche"></td>
+<td><img src="docs/screenshots/de/einstellungen.png" alt="Einstellungen mit Vorschau"></td>
+</tr>
+</table>
+
+## Darauf ist Verlass
+
+- **Kein Eingriff in Windows:** Gimbo Start legt sein Symbol über den Startknopf und verändert weder Explorer noch Systemdateien. Beendest du es, ist sofort alles wie vorher.
+- **Sparsam:** Im Leerlauf keine Prozessorzeit und unter 10 MB eigener Speicher, nach dem Öffnen des Menüs meist 12 bis 45 MB. Kein Dienst, kein Suchindex.
+- **Fängt sich selbst:** Startet der Explorer neu, kommt das Symbol zurück. Stürzt Gimbo Start ab, startet Windows es neu.
+- **Privat:** Kein Konto, keine Telemetrie. Verbindungen gibt es nur zu GitHub für Updates und zur Suchmaschine, wenn du eine Websuche auswählst.
+
+## Was nicht geht
+
+- **Taskleiste umfärben oder mit Bildern füllen:** Das ginge nur mit einem Eingriff in den Explorer, und der bricht gern nach Windows-Updates.
+- **Sprunglisten** von Programmen zeigt Windows nur seinem eigenen Menü.
+- **Neben einem anderen Startmenü-Programm** streiten sich beide um die Windows-Taste. Eines davon beenden.
+- **Einstellungen** liegen in `%APPDATA%\GimboStart`. Die Deinstallation fragt, ob sie bleiben sollen.
+
+<p align="center"><img src="docs/banner.png" width="760" alt="Gimbo Start"></p>
+
+## Lizenz und Rechtliches
+
+- **Lizenz:** [MIT](LICENSE), ohne Gewähr.
+- **Fremdkomponenten:** Die EXE enthält Rust-Bibliotheken unter MIT (siehe [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)), das Setup ist mit [Inno Setup](https://jrsoftware.org/isinfo.php) gebaut.
+- **Marken:** Microsoft und Windows sind Marken von Microsoft. Gimbo Start steht in keiner Verbindung zu Microsoft.
+
+## Bauen
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Test
+```
+
+Benötigt Rust (MSVC) und die Visual Studio Build Tools. Mit Inno Setup 6 entsteht auch das Setup; Releases baut der Workflow.
+
+---
+
+<div align="center"><sub>Entwickelt von <a href="https://github.com/Hiarni">Hiarni</a> · <a href="LICENSE">MIT-Lizenz</a></sub></div>

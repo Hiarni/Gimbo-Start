@@ -1,0 +1,1692 @@
+//! The settings window. Each page is a list of groups with rows; drawing them also notes what
+//! can be clicked. Every change counts at once.
+
+use std::collections::HashSet;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
+
+use crate::app::{self, Act, App, Change, Fx};
+use crate::cfg::*;
+use crate::gfx::{Al, Rect, Surface, f, hex, rc};
+use crate::launch::Go;
+use crate::menu::{WM_MOUSELEAVE_, power_name};
+use crate::popup::Item;
+use crate::symbol::{self, Img, STYLES, Style};
+use crate::ui::{self, Theme, hiword, loword};
+use crate::update::{self, Status};
+use crate::util::{self, tr};
+use crate::{known, search};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Paint {
+    Menu,
+    Accent,
+    Button,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Do {
+    Page(usize),
+    Fold(String),
+    Autostart(bool),
+    MenuPicture,
+    ButtonPicture,
+    Colour(Paint),
+    AddFile,
+    AddFolder,
+    AddSearchFolder,
+    Export,
+    Import,
+    Reset,
+    OpenHome,
+    Taskbar(&'static str, u32),
+    AutoHide(bool),
+    Check,
+    Install,
+    Cancel,
+    ShowMenu,
+    Quit,
+}
+
+#[derive(Clone)]
+enum Hot {
+    Act(Act),
+    Choice(Vec<Item>),
+    Slide { v: u32, min: u32, max: u32, step: u32, set: Rc<dyn Fn(&mut Config, u32)> },
+}
+
+#[derive(Default)]
+pub struct Set {
+    pub h: HWND,
+    pub scale: f32,
+    pub w: f32,
+    pub hgt: f32,
+    pub page: usize,
+    at: f32,
+    full: f32,
+    hot: Vec<(Rect, Hot)>,
+    over: Option<usize>,
+    focus: Option<usize>,
+    down: Option<usize>,
+    /// the content scrolls below this height, the page list does not
+    nav: usize,
+    surface: Option<Surface>,
+    /// the preview is out of date
+    pub stale: bool,
+    preview: Option<Arc<Img>>,
+    back: Option<Arc<Img>>,
+    folds: HashSet<String>,
+    sure: bool,
+    note: String,
+    mouse: (f32, f32),
+}
+
+enum Ctl {
+    None,
+    Toggle(bool, Act),
+    Seg(Vec<(String, bool, Act)>),
+    Slide(u32, u32, u32, u32, &'static str, Rc<dyn Fn(&mut Config, u32)>),
+    /// text, what it does, important
+    Buttons(Vec<(String, Act, bool)>),
+    Choice(String, Vec<Item>),
+    Colours(Option<u32>, bool, Rc<dyn Fn(&mut Config, Option<u32>)>, Paint),
+    Glyphs(Vec<(char, Act, bool)>),
+    Layouts,
+    Styles,
+    Bar,
+    Fold(String, Vec<String>, Vec<(String, String)>),
+}
+struct Row {
+    glyph: char,
+    /// target whose icon stands in place of the sign
+    icon: String,
+    label: String,
+    sub: String,
+    ctl: Ctl,
+    indent: bool,
+    dim: bool,
+}
+fn row(glyph: char, label: &str, sub: &str, ctl: Ctl) -> Row {
+    Row { glyph, icon: String::new(), label: label.into(), sub: sub.into(), ctl, indent: false, dim: false }
+}
+impl Row {
+    /// Belongs to the row above, and counts only while that is on.
+    fn of(mut self, on: bool) -> Row {
+        self.indent = true;
+        self.dim = !on;
+        self
+    }
+}
+type Group = (String, Vec<Row>);
+
+fn seg<T: PartialEq + Copy + 'static>(now: T, v: &[(T, &'static str)], set: fn(&mut Config, T)) -> Ctl {
+    Ctl::Seg(v.iter().map(|(x, n)| (n.to_string(), *x == now, { let x = *x; Act::set(move |c| set(c, x)) })).collect())
+}
+fn toggle(on: bool, set: fn(&mut Config, bool)) -> Ctl {
+    Ctl::Toggle(on, Act::set(move |c| set(c, !on)))
+}
+fn slide(v: u32, min: u32, max: u32, step: u32, unit: &'static str, set: fn(&mut Config, u32)) -> Ctl {
+    Ctl::Slide(v, min, max, step, unit, Rc::new(set))
+}
+fn choice<T: PartialEq + Copy + 'static>(now: T, v: &[(T, &'static str)], set: fn(&mut Config, T)) -> Ctl {
+    let name = v.iter().find(|x| x.0 == now).map_or("", |x| x.1);
+    Ctl::Choice(name.into(), v.iter().map(|(x, n)| { let x = *x; Item::new(' ', n, Act::set(move |c| set(c, x))).check(x == now) }).collect())
+}
+fn button(label: &str, d: Do) -> (String, Act, bool) {
+    (label.into(), Act::Do(d), false)
+}
+
+pub fn layouts() -> Vec<(Layout, char, &'static str)> {
+    vec![
+        (Layout::Slim, '\u{E8FD}', tr("Schlank", "Slim")),
+        (Layout::Columns, '\u{E8A4}', tr("Zwei Spalten", "Two columns")),
+        (Layout::Grid, '\u{E80A}', tr("Raster", "Grid")),
+        (Layout::Tiles, '\u{ECA5}', tr("Liste und Kacheln", "List and tiles")),
+        (Layout::Compact, '\u{E721}', tr("Suchleiste", "Search bar")),
+    ]
+}
+pub fn style_name(s: Style) -> &'static str {
+    match s {
+        Style::Arrows => tr("Pfeile", "Arrows"),
+        Style::Diamond => tr("Raute", "Diamond"),
+        Style::Tiles => tr("Kacheln", "Tiles"),
+        Style::Dots => tr("Punkte", "Dots"),
+        Style::Ring => tr("Ring", "Ring"),
+        Style::Bars => tr("Striche", "Bars"),
+        Style::Image => tr("Eigenes Bild", "Own picture"),
+    }
+}
+
+pub fn pages() -> [(char, &'static str); 9] {
+    [
+        ('\u{E8FC}', tr("Menü", "Menu")),
+        ('\u{E790}', tr("Aussehen", "Appearance")),
+        ('\u{E7C4}', tr("Startknopf", "Start button")),
+        ('\u{E8A9}', tr("Symbolleiste", "Side bar")),
+        ('\u{E721}', tr("Suche", "Search")),
+        ('\u{E765}', tr("Tasten und Maus", "Keys and mouse")),
+        ('\u{E90E}', tr("Windows-Taskleiste", "Windows taskbar")),
+        ('\u{E713}', tr("Allgemein", "General")),
+        ('\u{E895}', tr("Updates und Info", "Updates and about")),
+    ]
+}
+
+const ADV: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+pub fn autostart() -> bool {
+    util::reg_str(HKEY_CURRENT_USER, RUN, "GimboStart").is_some_and(|s| s.to_lowercase().contains(&util::exe_path().to_string_lossy().to_lowercase()))
+        // switched off in the Task Manager
+        && !util::reg_binary(HKEY_CURRENT_USER, APPROVED, "GimboStart").is_some_and(|b| b.first().is_some_and(|x| x & 1 == 1))
+}
+pub fn set_autostart(on: bool) -> bool {
+    if on {
+        util::reg_delete(HKEY_CURRENT_USER, APPROVED, "GimboStart");
+        util::reg_set_str(HKEY_CURRENT_USER, RUN, "GimboStart", &format!("\"{}\" --autostart", util::exe_path().display()))
+    } else {
+        util::reg_delete(HKEY_CURRENT_USER, RUN, "GimboStart")
+    }
+}
+
+/// The settings of Windows' taskbar this page offers: key below HKCU, value, what counts when it is missing.
+fn tb(name: &str) -> (&'static str, &'static str, u32) {
+    match name {
+        "al" => (ADV, "TaskbarAl", 1),
+        "view" => (ADV, "ShowTaskViewButton", 1),
+        "glom" => (ADV, "TaskbarGlomLevel", 0),
+        "seconds" => (ADV, "ShowSecondsInSystemClock", 0),
+        "all" => (ADV, "MMTaskbarEnabled", 1),
+        "end" => (r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings", "TaskbarEndTask", 0),
+        _ => (r"Software\Microsoft\Windows\CurrentVersion\Search", "SearchboxTaskbarMode", 2),
+    }
+}
+fn tb_now(name: &str) -> u32 {
+    let (k, v, d) = tb(name);
+    util::reg_u32(HKEY_CURRENT_USER, k, v).unwrap_or(d)
+}
+fn auto_hide() -> bool {
+    use windows::Win32::UI::Shell::*;
+    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() }) as u32 & ABS_AUTOHIDE != 0 }
+}
+
+impl App {
+    fn rows_of(&self, page: usize) -> Vec<Group> {
+        let home = if self.demo { r"%APPDATA%\GimboStart".to_string() } else { util::home_dir().to_string_lossy().into_owned() };
+        let c = &self.cfg;
+        let act = Act::Do;
+        let tb_toggle = |n: &'static str| {
+            let on = tb_now(n) != 0;
+            Ctl::Toggle(on, act(Do::Taskbar(n, !on as u32)))
+        };
+        let tb_seg = |n: &'static str, v: &[(u32, &'static str)]| {
+            let now = tb_now(n);
+            Ctl::Seg(v.iter().map(|(x, l)| (l.to_string(), *x == now, act(Do::Taskbar(n, *x)))).collect())
+        };
+        match page {
+            0 => {
+                let mut look = vec![row('\u{E8FC}', tr("Einteilung", "Arrangement"), tr("Wie das Menü eingeteilt ist. Jeder Aufbau nutzt dieselben Anheftungen.", "How the menu is arranged. Every layout uses the same pins."), Ctl::Layouts)];
+                let rows = matches!(c.layout, Layout::Slim | Layout::Columns | Layout::Compact | Layout::Tiles);
+                if rows {
+                    look.push(row('\u{E8CB}', tr("Zeilen", "Rows"), tr("So viele Programme passen ohne Blättern", "Programs shown without scrolling"), slide(c.rows, 6, 24, 1, "", |c, v| c.rows = v)));
+                }
+                if !rows || c.layout == Layout::Tiles {
+                    look.push(row('\u{E80A}', tr("Spalten", "Columns"), "", slide(c.columns, 3, 10, 1, "", |c, v| c.columns = v)));
+                }
+                look.push(row('\u{E91B}', tr("Größe der Symbole", "Icon size"), "", slide(c.icon, 16, 48, 4, " px", |c, v| c.icon = v)));
+                vec![
+                    (tr("Aufbau", "Layout").into(), look),
+                    (
+                        tr("Inhalt", "Contents").into(),
+                        vec![
+                            row('\u{E71D}', tr("Knopf „Alle Programme“", "Button “All programs”"), tr("Ohne ihn bleiben Suche und Anheftungen", "Without it, search and pins remain"), toggle(c.all_button, |c, v| c.all_button = v)),
+                            row('\u{E81C}', tr("Häufig verwendete zeigen", "Show most used"), tr("Zählt nur auf diesem PC, was du hier startest", "Counts only on this PC what you start here"), toggle(c.most_used, |c, v| c.most_used = v)),
+                            row('\u{E734}', tr("Neue Programme markieren", "Mark new programs"), tr("Mit einem Punkt, drei Tage lang oder bis zum ersten Start", "With a dot, for three days or until first started"), toggle(c.mark_new, |c, v| c.mark_new = v)),
+                            row('\u{E77B}', tr("Konto zeigen", "Show account"), tr("Bei „Zwei Spalten“ und „Raster“", "With “Two columns” and “Grid”"), toggle(c.show_user, |c, v| c.show_user = v)),
+                            row('\u{E721}', tr("Suchfeld", "Search box"), "", seg(c.search_pos, &[(SearchPos::Auto, tr("Automatisch", "Automatic")), (SearchPos::Top, tr("Oben", "Top")), (SearchPos::Bottom, tr("Unten", "Bottom"))], |c, v| c.search_pos = v)),
+                        ],
+                    ),
+                    (
+                        tr("Platz auf dem Bildschirm", "Place on the screen").into(),
+                        vec![
+                            row('\u{E819}', tr("Öffnet", "Opens"), "", seg(c.place, &[(Place::Auto, tr("Am Startknopf", "At the button")), (Place::Left, tr("Links", "Left")), (Place::Center, tr("Mitte", "Centre")), (Place::Screen, tr("Bildschirmmitte", "Screen centre"))], |c, v| c.place = v)),
+                            row('\u{E8AB}', tr("Abstand zur Taskleiste", "Gap to the taskbar"), "", slide(c.gap, 0, 60, 2, " px", |c, v| c.gap = v)),
+                        ],
+                    ),
+                ]
+            }
+            1 => {
+                let modes = [(Mode::Auto, tr("Wie Windows", "Like Windows")), (Mode::Light, tr("Hell", "Light")), (Mode::Warm, tr("Warm", "Warm")), (Mode::Dark, tr("Dunkel", "Dark"))];
+                let mut look = vec![
+                    row('\u{E793}', tr("Design", "Theme"), "", seg(c.mode, &modes, |c, v| c.mode = v)),
+                    row('\u{E790}', tr("Farbe des Menüs", "Menu colour"), tr("Die Schrift wird von selbst hell oder dunkel", "The text turns light or dark by itself"), Ctl::Colours(c.color, true, Rc::new(|c, v| c.color = v), Paint::Menu)),
+                    row('\u{E771}', tr("Akzentfarbe", "Accent colour"), "", Ctl::Colours(c.accent, true, Rc::new(|c, v| c.accent = v), Paint::Accent)),
+                ];
+                look.push(row('\u{E81E}', tr("Hintergrund", "Background"), if c.glass == Glass::Acrylic && ui::glass_now(Glass::Acrylic) != Glass::Acrylic { tr("In Windows sind die Transparenzeffekte aus, darum deckend", "Transparency effects are off in Windows, so it is solid") } else { "" }, seg(c.glass, &[(Glass::Acrylic, tr("Milchglas", "Frosted")), (Glass::Clear, tr("Durchsichtig", "Clear")), (Glass::Solid, tr("Deckend", "Solid"))], |c, v| c.glass = v)));
+                look.push(row(' ', tr("Deckkraft", "Opacity"), "", slide(c.opacity, 10, 100, 5, " %", |c, v| c.opacity = v)).of(c.glass != Glass::Solid));
+                let mut pic = vec![button(if c.picture.is_empty() { tr("Auswählen …", "Choose …") } else { tr("Ändern …", "Change …") }, Do::MenuPicture)];
+                if !c.picture.is_empty() {
+                    pic.push((tr("Entfernen", "Remove").into(), Act::set(|c| c.picture.clear()), false));
+                }
+                let name = std::path::Path::new(&c.picture).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                look.push(row('\u{E91B}', tr("Bild im Hintergrund", "Background picture"), &name, Ctl::Buttons(pic)));
+                if !c.picture.is_empty() {
+                    look.push(row(' ', tr("Stärke des Bildes", "Picture strength"), "", slide(c.picture_strength, 5, 100, 5, " %", |c, v| c.picture_strength = v)).of(true));
+                }
+                vec![
+                    (tr("Farben", "Colours").into(), look),
+                    (
+                        tr("Form", "Shape").into(),
+                        vec![
+                            row('\u{E739}', tr("Ecken", "Corners"), "", seg(c.corner, &[(Corner::Round, tr("Rund", "Round")), (Corner::Small, tr("Leicht rund", "Slightly round")), (Corner::Square, tr("Eckig", "Square"))], |c, v| c.corner = v)),
+                            row('\u{E8A3}', tr("Größe des Menüs", "Menu size"), tr("Zusätzlich zur Skalierung von Windows", "On top of Windows’ scaling"), slide(c.scale, 80, 200, 5, " %", |c, v| c.scale = v)),
+                            row('\u{E8B9}', tr("Schlichte Symbole in der Leiste", "Plain icons in the side bar"), tr("Aus: die bunten Symbole von Windows", "Off: Windows’ coloured icons"), toggle(c.mono_icons, |c, v| c.mono_icons = v)),
+                            row('\u{E916}', tr("Bewegung", "Motion"), "", seg(c.motion, &[(Motion::Auto, tr("Wie Windows", "Like Windows")), (Motion::On, tr("An", "On")), (Motion::Off, tr("Aus", "Off"))], |c, v| c.motion = v)),
+                        ],
+                    ),
+                ]
+            }
+            2 => {
+                let mut v = vec![
+                    row('\u{E7C4}', tr("Eigenes Symbol zeigen", "Show own symbol"), tr("Liegt über dem Startknopf von Windows. Endet Gimbo Start, ist der alte sofort wieder da.", "Lies over Windows’ start button. When Gimbo Start ends, the old one is back at once."), toggle(c.button, |c, v| c.button = v)),
+                    row(' ', "", "", Ctl::Bar).of(c.button),
+                    row(' ', tr("Symbol", "Symbol"), "", Ctl::Styles).of(c.button),
+                ];
+                if c.button_style == Style::Image {
+                    let name = std::path::Path::new(&c.button_picture).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    v.push(row(' ', tr("Bild", "Picture"), &if name.is_empty() { tr("PNG, JPG oder ICO. Drei gleiche Teile untereinander zeigen normal, Maus darüber, geöffnet.", "PNG, JPG or ICO. Three equal parts below each other show normal, pointed at, open.").to_string() } else { name }, Ctl::Buttons(vec![button(tr("Auswählen …", "Choose …"), Do::ButtonPicture)])).of(c.button));
+                }
+                v.push(row(' ', tr("Größe", "Size"), "", seg(c.button_size, &[(Size::Small, tr("Klein", "Small")), (Size::Medium, tr("Mittel", "Medium")), (Size::Large, tr("Groß", "Large"))], |c, v| c.button_size = v)).of(c.button));
+                if c.button_style != Style::Image {
+                    v.push(row(' ', tr("Farbe", "Colour"), "", seg(c.button_tone, &[(Tone::Auto, tr("Passend zur Leiste", "To match")), (Tone::Accent, tr("Akzent", "Accent")), (Tone::Custom, tr("Eigene", "Own"))], |c, v| c.button_tone = v)).of(c.button));
+                    if c.button_tone == Tone::Custom {
+                        v.push(row(' ', tr("Eigene Farbe", "Own colour"), "", Ctl::Colours(Some(c.button_color), false, Rc::new(|c, v| c.button_color = v.unwrap_or(c.button_color)), Paint::Button)).of(c.button));
+                    }
+                }
+                v.push(row(' ', tr("Auf allen Bildschirmen", "On all screens"), tr("Aus: nur auf der Haupttaskleiste", "Off: only on the main taskbar"), toggle(c.button_all, |c, v| c.button_all = v)).of(c.button));
+                vec![(tr("Symbol auf der Taskleiste", "Symbol on the taskbar").into(), v)]
+            }
+            3 => {
+                let n = c.side.len();
+                let mut v = Vec::new();
+                for (i, s) in c.side.iter().enumerate() {
+                    let line = s.target == "-";
+                    let label = if line { tr("Trennlinie", "Line").to_string() } else if s.name.is_empty() { self.app_name(&s.target) } else { s.name.clone() };
+                    let mv = |d: i32| Act::set(move |c: &mut Config| { let to = (i as i32 + d) as usize; if i < c.side.len() && to < c.side.len() { c.side.swap(i, to) } });
+                    let mut g = Vec::new();
+                    if !line && known::folder_of(&s.target).is_some_and(|d| d.is_dir()) {
+                        g.push(('\u{E8FD}', Act::SideMenu(s.target.clone()), true));
+                    }
+                    g.push(('\u{E70E}', mv(-1), i > 0));
+                    g.push(('\u{E70D}', mv(1), i + 1 < n));
+                    g.push(('\u{E711}', Act::set(move |c| if i < c.side.len() { c.side.remove(i); }), true));
+                    let mut r = row(if line { '\u{E738}' } else { ' ' }, &label, if s.menu { tr("Öffnet als Menü", "Opens as a menu") } else { "" }, Ctl::Glyphs(g));
+                    if !line {
+                        r.icon = s.target.clone();
+                    }
+                    v.push(r);
+                }
+                let free: Vec<Item> = known::ALL.iter().filter(|k| !c.side.iter().any(|s| s.target.strip_prefix("known:") == Some(k.key))).map(|k| Item::new(k.glyph, k.name(), Act::SideAdd(format!("known:{}", k.key)))).collect();
+                vec![
+                    (
+                        tr("Hinzufügen", "Add").into(),
+                        vec![row('\u{E710}', tr("Neuer Eintrag", "New entry"), tr("Programme gehen auch per Rechtsklick im Menü", "Programs also by right-clicking them in the menu"), Ctl::Buttons(vec![button(tr("Programm …", "Program …"), Do::AddFile), button(tr("Ordner …", "Folder …"), Do::AddFolder), (tr("Trennlinie", "Line").into(), Act::SideAdd("-".into()), false)])), row(' ', tr("Ort oder Werkzeug von Windows", "Place or tool of Windows"), "", Ctl::Choice(tr("Auswählen", "Choose").into(), free)).of(true)],
+                    ),
+                    (tr("Einträge", "Entries").into(), v),
+                ]
+            }
+            4 => {
+                let mut fl = vec![row('\u{E8A5}', tr("Dateien finden", "Find files"), tr("Liest die Ordner beim Suchen selbst und vergisst sie danach. Kein Index, kein Dienst.", "Reads the folders itself while searching and forgets them afterwards. No index, no service."), toggle(c.find_files, |c, v| c.find_files = v))];
+                for (i, d) in c.folders.iter().enumerate() {
+                    let name = known::find(d).map(|k| k.name().to_string()).unwrap_or_else(|| d.clone());
+                    fl.push(row(' ', &name, "", Ctl::Glyphs(vec![('\u{E711}', Act::set(move |c| if i < c.folders.len() { c.folders.remove(i); }), true)])).of(c.find_files));
+                }
+                fl.push(row(' ', tr("Weiterer Ordner", "Another folder"), "", Ctl::Buttons(vec![button(tr("Hinzufügen …", "Add …"), Do::AddSearchFolder)])).of(c.find_files));
+                let en: Vec<_> = Engine::ALL.iter().map(|e| (*e, search::engine_name(*e))).collect();
+                vec![
+                    (tr("Dateien", "Files").into(), fl),
+                    (
+                        tr("Mehr finden", "Find more").into(),
+                        vec![
+                            row('\u{E713}', tr("Einstellungen von Windows", "Windows settings"), tr("Auch die Aufgaben der Systemsteuerung", "Including the tasks of the Control Panel"), toggle(c.find_settings, |c, v| c.find_settings = v)),
+                            row('\u{E774}', tr("Suche im Web anbieten", "Offer a web search"), tr("Erst beim Auswählen geht dein Text an die Suchmaschine", "Your text goes to the search engine only when you choose it"), toggle(c.find_web, |c, v| c.find_web = v)),
+                            row(' ', tr("Suchmaschine", "Search engine"), "", choice(c.engine, &en, |c, v| c.engine = v)).of(c.find_web),
+                        ],
+                    ),
+                    (
+                        tr("Gut zu wissen", "Good to know").into(),
+                        vec![row('\u{E8EF}', tr("Rechnen", "Calculate"), tr("„12,5*3“ oder „(2+3)^2“ eintippen, Eingabe kopiert das Ergebnis", "Type “12.5*3” or “(2+3)^2”, Enter copies the result"), Ctl::None), row('\u{E756}', tr("Befehle", "Commands"), tr("„ping 1.1.1.1“, „cmd“ oder einen Pfad eintippen. Strg+Umschalt+Eingabe startet als Administrator.", "Type “ping 1.1.1.1”, “cmd” or a path. Ctrl+Shift+Enter starts as administrator."), Ctl::None)],
+                    ),
+                ]
+            }
+            5 => {
+                let mid = [(Middle::Nothing, tr("Nichts", "Nothing")), (Middle::AllApps, tr("Alle Programme", "All programs")), (Middle::Settings, tr("Diese Einstellungen", "These settings")), (Middle::TaskManager, tr("Task-Manager", "Task Manager")), (Middle::Windows, tr("Startmenü von Windows", "Windows’ Start menu"))];
+                let pw: Vec<_> = PowerDo::ALL.iter().map(|p| (*p, power_name(*p))).collect();
+                vec![
+                    (
+                        tr("Tastatur", "Keyboard").into(),
+                        vec![
+                            row('\u{E770}', tr("Windows-Taste öffnet Gimbo Start", "Windows key opens Gimbo Start"), tr("Kürzel wie Win+E oder Win+L bleiben, wie sie sind", "Shortcuts such as Win+E or Win+L stay as they are"), toggle(c.win_key, |c, v| c.win_key = v)),
+                            row(' ', tr("Umschalt+Windows-Taste öffnet das von Windows", "Shift+Windows key opens Windows’ own"), "", toggle(c.shift_native, |c, v| c.shift_native = v)).of(c.win_key),
+                            row(' ', tr("In Vollbildspielen nicht öffnen", "Do not open in full-screen games"), "", toggle(c.quiet_fullscreen, |c, v| c.quiet_fullscreen = v)).of(c.win_key),
+                            row('\u{E765}', tr("Strg+Esc", "Ctrl+Esc"), "", toggle(c.ctrl_esc, |c, v| c.ctrl_esc = v)),
+                        ],
+                    ),
+                    (
+                        tr("Maus auf dem Startknopf", "Mouse on the start button").into(),
+                        vec![
+                            row('\u{E962}', tr("Mittlere Taste", "Middle button"), "", choice(c.middle, &mid, |c, v| c.middle = v)),
+                            row('\u{E945}', tr("Rechte Taste", "Right button"), tr("Das Schnellmenü von Windows (Win+X). Mit Umschalt: diese Einstellungen.", "Windows’ quick menu (Win+X). With Shift: these settings."), Ctl::None),
+                        ],
+                    ),
+                    (tr("Ein/Aus-Knopf", "Power button").into(), vec![row('\u{E7E8}', tr("Ein Klick", "One click"), tr("Rechtsklick zeigt immer die Auswahl", "A right click always shows the choices"), choice(c.power, &pw, |c, v| c.power = v))]),
+                ]
+            }
+            6 => {
+                let hide = auto_hide();
+                vec![(
+                    tr("Einstellungen von Windows, hier an einem Ort", "Windows’ own settings, here in one place").into(),
+                    vec![
+                        row('\u{E8E3}', tr("Ausrichtung", "Alignment"), "", tb_seg("al", &[(0, tr("Links", "Left")), (1, tr("Mitte", "Centre"))])),
+                        row('\u{E721}', tr("Suche in der Taskleiste", "Search in the taskbar"), tr("Gimbo Start bringt eine eigene mit", "Gimbo Start brings its own"), tb_seg("search", &[(0, tr("Aus", "Off")), (1, tr("Symbol", "Icon")), (3, tr("Symbol und Text", "Icon and text")), (2, tr("Feld", "Box"))])),
+                        row('\u{E7C4}', tr("Taskansicht", "Task view"), "", tb_toggle("view")),
+                        row('\u{E8FD}', tr("Fenster zusammenfassen", "Combine windows"), "", tb_seg("glom", &[(0, tr("Immer", "Always")), (1, tr("Wenn voll", "When full")), (2, tr("Nie", "Never"))])),
+                        row('\u{E823}', tr("Sekunden in der Uhr", "Seconds in the clock"), "", tb_toggle("seconds")),
+                        row('\u{E711}', tr("„Task beenden“ im Rechtsklickmenü", "“End task” in the context menu"), "", tb_toggle("end")),
+                        row('\u{E7F4}', tr("Taskleiste auf allen Bildschirmen", "Taskbar on all screens"), "", tb_toggle("all")),
+                        row('\u{E70D}', tr("Automatisch ausblenden", "Hide automatically"), "", Ctl::Toggle(hide, act(Do::AutoHide(!hide)))),
+                    ],
+                )]
+            }
+            7 => {
+                let auto = autostart();
+                vec![
+                    (
+                        "Start".into(),
+                        vec![
+                            row('\u{E7E8}', tr("Mit Windows starten", "Start with Windows"), "", Ctl::Toggle(auto, act(Do::Autostart(!auto)))),
+                            row('\u{F2B7}', tr("Sprache", "Language"), "", seg(c.lang, &[(Lang::Auto, tr("Wie Windows", "Like Windows")), (Lang::De, "Deutsch"), (Lang::En, "English")], |c, v| c.lang = v)),
+                        ],
+                    ),
+                    (
+                        tr("Daten", "Data").into(),
+                        vec![
+                            row('\u{E74E}', tr("Einstellungen sichern", "Back up settings"), tr("Eine Datei mit allen Einstellungen und Anheftungen", "One file with all settings and pins"), Ctl::Buttons(vec![button(tr("Sichern …", "Back up …"), Do::Export), button(tr("Wiederherstellen …", "Restore …"), Do::Import)])),
+                            row('\u{E72C}', tr("Auf Anfang", "Start over"), tr("Alle Einstellungen zurücksetzen. Anheftungen und Symbolleiste bleiben.", "Resets all settings. Pins and side bar stay."), Ctl::Buttons(vec![(if self.set.sure { tr("Wirklich zurücksetzen", "Really reset") } else { tr("Zurücksetzen", "Reset") }.into(), act(Do::Reset), self.set.sure)])),
+                            row('\u{E838}', tr("Ordner mit den Einstellungen", "Folder with the settings"), &home, Ctl::Buttons(vec![button(tr("Öffnen", "Open"), Do::OpenHome)])),
+                        ],
+                    ),
+                    (tr("Beenden", "Quit").into(), vec![row('\u{F3B1}', tr("Gimbo Start beenden", "Quit Gimbo Start"), tr("Startknopf und Windows-Taste gehören danach wieder Windows", "Start button and Windows key then belong to Windows again"), Ctl::Buttons(vec![button(tr("Beenden", "Quit"), Do::Quit)]))]),
+                ]
+            }
+            _ => self.about_rows(),
+        }
+    }
+
+    fn about_rows(&self) -> Vec<Group> {
+        let c = &self.cfg;
+        let (status, checked) = {
+            let s = self.update.lock().unwrap();
+            (s.status.clone(), s.checked.max(self.usage.update_checked))
+        };
+        let mut sub = match &status {
+            Status::Idle if checked > 0 => format!("{} {}", tr("Zuletzt geprüft:", "Last checked:"), when(checked)),
+            Status::Idle => tr("Noch nicht geprüft", "Not checked yet").into(),
+            Status::Checking => tr("Wird geprüft …", "Checking …").into(),
+            Status::Current => format!("{} {}", tr("Aktuell. Geprüft:", "Up to date. Checked:"), when(checked)),
+            Status::Available(r) => format!("Version {} {}", update::ver_text(r.version), tr("ist da", "is available")),
+            Status::Failed(e) => e.clone(),
+            Status::Loading { done, total } => format!("{:.1} MB {} {:.1} MB", *done as f64 / 1e6, tr("von", "of"), *total as f64 / 1e6),
+            Status::Installing => tr("Wird geprüft und eingesetzt …", "Checking and installing …").into(),
+            Status::Staged(r, _) => format!("Version {} {}", update::ver_text(r.version), tr("ist geladen und kommt, sobald der PC kurz ruht", "is loaded and comes once the PC rests for a moment")),
+            Status::Placed => tr("Startet neu …", "Restarting …").into(),
+        };
+        let b = match &status {
+            Status::Available(r) if r.signed => vec![(tr("Jetzt aktualisieren", "Update now").to_string(), Act::Do(Do::Install), true)],
+            Status::Available(_) => {
+                sub += tr(". Ohne gültige Signatur, wird nicht installiert.", ". Without a valid signature, it is not installed.");
+                vec![(tr("Seite öffnen", "Open page").to_string(), link("/releases"), false)]
+            }
+            Status::Staged(..) => vec![(tr("Jetzt neu starten", "Restart now").to_string(), Act::Do(Do::Install), true)],
+            Status::Loading { .. } => vec![button(tr("Abbrechen", "Cancel"), Do::Cancel)],
+            Status::Checking | Status::Installing | Status::Placed => Vec::new(),
+            _ => vec![button(tr("Jetzt prüfen", "Check now"), Do::Check)],
+        };
+        let mut up = vec![row('\u{E895}', &format!("Gimbo Start {}", env!("CARGO_PKG_VERSION")), &sub, Ctl::Buttons(b))];
+        if let Status::Available(r) | Status::Staged(r, _) = &status {
+            for n in &r.news {
+                up.push(row(' ', "", n, Ctl::None).of(true));
+            }
+        }
+        up.push(row('\u{E787}', "Updates", tr("Automatisch lädt nur signierte Pakete und setzt sie ein, wenn niemand am PC ist", "Automatic loads signed packages only and installs them while nobody is at the PC"), seg(c.updates, &[(Updates::Auto, tr("Automatisch", "Automatic")), (Updates::Notify, tr("Nur Hinweis", "Notify only")), (Updates::Off, tr("Aus", "Off"))], |c, v| c.updates = v)));
+        let log = update::changelog();
+        let fold = |e: &update::Entry| row(' ', "", "", Ctl::Fold(e.version.clone(), e.points.clone(), e.fixes.clone()));
+        let mut news: Vec<Row> = log.iter().take(1).map(fold).collect();
+        if log.len() > 1 {
+            news.push(row(' ', "", "", Ctl::Fold(format!("{} · {}", tr("Frühere Versionen", "Earlier versions"), log.len() - 1), Vec::new(), Vec::new())));
+            if self.set.folds.iter().any(|f| f.contains(" · ")) {
+                news.extend(log.iter().skip(1).map(fold));
+            }
+        }
+        vec![
+            (tr("Programm", "Program").into(), up),
+            (tr("Neuerungen", "What’s new").into(), news),
+            (
+                tr("Datenschutz", "Privacy").into(),
+                vec![
+                    row('\u{E72E}', tr("Nichts über dich geht hinaus", "Nothing about you leaves this PC"), tr("Keine Konten, keine Werbung, keine Messdaten. Zähler für häufig verwendete Programme liegen nur auf diesem PC.", "No accounts, no ads, no telemetry. Counters for most used programs stay on this PC."), Ctl::None),
+                    row('\u{E774}', tr("Verbindungen ins Internet", "Internet connections"), tr("GitHub für Updates (oben abschaltbar). Die Suchmaschine nur, wenn du eine Websuche auswählst.", "GitHub for updates (switch off above). The search engine only when you choose a web search."), Ctl::None),
+                ],
+            ),
+            ("Info".into(), vec![row('\u{E943}', tr("Quelltext und Hilfe", "Source code and help"), "github.com/Hiarni/Gimbo-Start · MIT", Ctl::Buttons(vec![(tr("Öffnen", "Open").into(), link(""), false)]))]),
+        ]
+    }
+
+    // ------------------------------------------------------------ drawing
+
+    fn ctl_w(&mut self, c: &Ctl) -> f32 {
+        match c {
+            Ctl::None | Ctl::Fold(..) => 0.0,
+            Ctl::Toggle(..) => 42.0,
+            Ctl::Seg(v) => v.iter().map(|x| self.gfx.width(&x.0, f(12.5)).ceil() + 24.0).sum::<f32>() + 6.0,
+            Ctl::Slide(..) => 230.0,
+            Ctl::Buttons(v) => v.iter().map(|x| self.gfx.width(&x.0, f(12.5)).ceil() + 28.0 + 8.0).sum::<f32>() - if v.is_empty() { 0.0 } else { 8.0 },
+            Ctl::Choice(s, _) => (self.gfx.width(s, f(12.5)).ceil() + 46.0).max(150.0),
+            Ctl::Colours(_, none, _, _) => (SWATCH.len() + 1 + *none as usize) as f32 * 26.0,
+            Ctl::Glyphs(v) => v.len() as f32 * 32.0,
+            _ => 9999.0,
+        }
+    }
+
+    pub fn repaint_set(&self) {
+        if !self.set.h.is_invalid() {
+            unsafe {
+                let _ = InvalidateRect(Some(self.set.h), None, false);
+            }
+        }
+    }
+    fn hot(&mut self, r: Rect, h: Hot, dim: bool) -> (bool, bool) {
+        if dim {
+            return (false, false);
+        }
+        self.set.hot.push((r, h));
+        let i = self.set.hot.len() - 1;
+        (self.set.over == Some(i), self.set.down == Some(i) && self.set.over == Some(i))
+    }
+    fn focus_ring(&mut self, r: Rect, rad: f32, t: &Theme) {
+        if self.set.focus.is_some() && self.set.focus == Some(self.set.hot.len() - 1) {
+            self.gfx.frame(r.inset(-2.0, -2.0), rad + 2.0, t.link, 1.5);
+        }
+    }
+
+    fn preview_wanted(&self) -> bool {
+        self.set.page < 2 && self.set.w >= 960.0
+    }
+
+    pub fn draw_set(&mut self, s: &Surface) {
+        let t = self.theme;
+        let (w, h) = (self.set.w, self.set.hgt);
+        let show = self.preview_wanted();
+        if show && self.set.stale && !self.menu.shown {
+            self.set.stale = false;
+            self.set.preview = self.preview(290.0, h - 110.0);
+        }
+        self.set.hot.clear();
+        let rows = self.rows_of(self.set.page);
+        if !self.gfx.begin(s, self.set.scale, true) {
+            return;
+        }
+        self.gfx.clear(t.base);
+        const NAV: f32 = 208.0;
+        self.gfx.fill(rc(0.0, 0.0, NAV, h), t.side);
+        let logo = symbol::render(Style::Arrows, 0.0, (22.0 * self.set.scale) as u32, t.text.0);
+        self.gfx.image(&logo, rc(20.0, 16.0, 22.0, 22.0), 1.0);
+        self.gfx.text("Gimbo Start", rc(52.0, 12.0, 140.0, 30.0), f(15.0).semi(), t.text, Al::L);
+        for (i, (g, n)) in pages().iter().enumerate() {
+            let r = rc(10.0, 58.0 + i as f32 * 38.0 + if i >= 6 { 9.0 } else { 0.0 }, NAV - 20.0, 34.0);
+            if i == 6 {
+                self.gfx.hair(20.0, r.y - 7.0, NAV - 40.0, t.line);
+            }
+            let on = self.set.page == i;
+            let (over, _) = self.hot(r, Hot::Act(Act::Do(Do::Page(i))), false);
+            if on || over {
+                self.gfx.round(r, 6.0, if on { t.press } else { t.hover });
+            }
+            if on {
+                self.gfx.round(rc(r.x, r.y + 9.0, 3.0, 16.0), 1.5, t.link);
+            }
+            self.gfx.glyph(*g, rc(r.x + 8.0, r.y, 26.0, r.h), 15.0, if on { t.text } else { t.text2 });
+            let k = if on { f(13.0).semi() } else { f(13.0) };
+            self.gfx.text(n, rc(r.x + 42.0, r.y, r.w - 44.0, r.h), k, t.text, Al::L);
+            self.focus_ring(r, 6.0, &t);
+        }
+        let b = rc(14.0, h - 48.0, NAV - 28.0, 34.0);
+        self.push_button(b, tr("Menü zeigen", "Show menu"), Act::Do(Do::ShowMenu), false, false, &t);
+        self.set.nav = self.set.hot.len();
+
+        // the page
+        let right = if show { 330.0 } else { 0.0 };
+        let area = rc(NAV, 0.0, w - NAV - right, h);
+        let cw = (area.w - 48.0).min(1000.0);
+        let x = area.x + (area.w - cw) / 2.0;
+        self.gfx.clip(area);
+        let mut y = 20.0 - self.set.at;
+        self.gfx.text(pages()[self.set.page].1, rc(x, y, cw, 34.0), f(22.0).semi(), t.text, Al::L);
+        y += 46.0;
+        if !self.set.note.is_empty() {
+            let n = self.set.note.clone();
+            let hh = self.gfx.measure(&n, f(12.5).wrap(), cw - 32.0).1 + 18.0;
+            self.gfx.round(rc(x, y, cw, hh), 8.0, t.link.a(0.16));
+            self.gfx.text(&n, rc(x + 16.0, y + 9.0, cw - 32.0, hh), f(12.5).wrap(), t.text, Al::L);
+            y += hh + 14.0;
+        }
+        for (title, rows) in rows {
+            if rows.is_empty() {
+                continue;
+            }
+            self.gfx.text(&title, rc(x + 2.0, y, cw, 22.0), f(13.0).semi(), t.text, Al::L);
+            y += 28.0;
+            let hs: Vec<f32> = rows.iter().map(|r| self.row_height(r, cw)).collect();
+            let sum: f32 = hs.iter().sum();
+            self.gfx.round(rc(x, y, cw, sum), 8.0, t.card);
+            self.gfx.frame(rc(x, y, cw, sum), 8.0, t.line, self.gfx.px());
+            for (i, (r, rh)) in rows.into_iter().zip(hs).enumerate() {
+                if i > 0 {
+                    let off = if r.indent { 52.0 } else { 0.0 };
+                    self.gfx.hair(x + off, y, cw - off, t.line);
+                }
+                if y + rh > -40.0 && y < h + 40.0 {
+                    self.draw_row(r, rc(x, y, cw, rh), &t);
+                } else {
+                    // out of sight, but Tab still finds it
+                    self.skip_row(r, rc(x, y, cw, rh));
+                }
+                y += rh;
+            }
+            y += 20.0;
+        }
+        self.gfx.unclip();
+        self.set.full = y + self.set.at + 8.0;
+        let max = (self.set.full - h).max(0.0);
+        if max > 0.0 {
+            let th = (h * h / self.set.full).max(40.0);
+            let ty = 3.0 + (h - 6.0 - th) * self.set.at / max;
+            self.gfx.round(rc(area.right() - 7.0, ty, 4.0, th), 2.0, t.text.a(0.28));
+        }
+        if show {
+            self.draw_preview(rc(w - right, 0.0, right, h), &t);
+        }
+        self.gfx.end();
+        if self.set.at > max {
+            self.set.at = max;
+            self.repaint_set();
+        }
+    }
+
+    /// The menu as it will look, small enough for the space.
+    fn preview(&mut self, w: f32, h: f32) -> Option<Arc<Img>> {
+        let k = self.set.scale;
+        self.menu.limit = 900.0;
+        self.menu.scale = k;
+        self.menu.view = Default::default();
+        self.menu.q.clear();
+        self.menu.active = None;
+        self.build();
+        let z = (w / self.menu.w).min(h / self.menu.hgt).min(1.0);
+        let mut s = self.picture_of_menu(k * z, 900.0)?;
+        let (sw, sh) = (s.w as u32, s.h as u32);
+        Some(Arc::new(Img::new(sw, sh, s.px().to_vec())))
+    }
+    fn draw_preview(&mut self, r: Rect, t: &Theme) {
+        self.gfx.text(tr("Vorschau", "Preview"), rc(r.x + 8.0, 27.0, r.w - 20.0, 24.0), f(13.0).semi(), t.text2, Al::L);
+        let b = rc(r.x + 4.0, 62.0, r.w - 20.0, r.h - 82.0);
+        // something to shine through
+        let px = ((b.w * self.set.scale) as u32, (b.h * self.set.scale) as u32);
+        if self.set.back.as_ref().is_none_or(|i| (i.w, i.h) != px) {
+            let v = symbol::glow(px.0, px.1, if t.dark { 0x2F4A68 } else { 0x8FB3D4 }, &[(0.2, 0.1, 0.45, 0xF3A552), (0.95, 0.45, 0.5, 0xE0637A), (0.1, 0.95, 0.55, 0x2FA58C)]);
+            self.set.back = Some(Arc::new(Img::new(px.0, px.1, v)));
+        }
+        if let Some(i) = self.set.back.clone() {
+            self.gfx.image_round(&i, b, 10.0, 1.0);
+        }
+        self.gfx.clip(b);
+        if let Some(p) = self.set.preview.clone() {
+            let k = self.set.scale;
+            let (w, h) = (p.w as f32 / k, p.h as f32 / k);
+            let at = rc(b.x + (b.w - w) / 2.0, (b.y + (b.h - h) / 2.0).max(b.y), w, h);
+            let rad = match self.cfg.corner {
+                Corner::Round => 8.0,
+                Corner::Small => 4.0,
+                Corner::Square => 0.0,
+            } * w / self.menu.w.max(1.0);
+            self.gfx.image_round(&p, at, rad, 1.0);
+            self.gfx.frame(at, rad, self.mtheme.text.a(0.25), self.gfx.px());
+        }
+        self.gfx.unclip();
+    }
+
+    fn below(&mut self, r: &Row, w: f32) -> bool {
+        let c = self.ctl_w(&r.ctl);
+        c > 0.0 && (c > (w - 70.0) * 0.66 || matches!(r.ctl, Ctl::Layouts | Ctl::Styles | Ctl::Bar))
+    }
+    fn text_w(&mut self, r: &Row, w: f32) -> f32 {
+        let left = if r.glyph == ' ' && r.icon.is_empty() && !r.indent { 16.0 } else { 52.0 };
+        w - left - 16.0 - if self.below(r, w) { 0.0 } else { self.ctl_w(&r.ctl) + 14.0 }
+    }
+    fn row_height(&mut self, r: &Row, w: f32) -> f32 {
+        if let Ctl::Fold(n, p, x) = &r.ctl {
+            if !self.set.folds.contains(n) || n.contains(" · ") {
+                return 42.0;
+            }
+            let mut h = 48.0;
+            for s in p {
+                h += self.gfx.measure(s, f(12.5).wrap(), w - 72.0).1 + 5.0;
+            }
+            for (a, b) in x {
+                h += self.gfx.measure(&format!("{a}: {b}"), f(12.0).wrap(), w - 72.0).1 + 4.0;
+            }
+            return h + 6.0;
+        }
+        let tw = self.text_w(r, w);
+        let mut h = 0.0;
+        if !r.label.is_empty() {
+            h += self.gfx.measure(&r.label, f(13.5).wrap(), tw).1;
+        }
+        if !r.sub.is_empty() {
+            h += self.gfx.measure(&r.sub, f(12.0).wrap(), tw).1 + if r.label.is_empty() { 0.0 } else { 2.0 };
+        }
+        let slim = matches!(r.ctl, Ctl::Glyphs(_)) || (r.label.is_empty() && matches!(r.ctl, Ctl::None));
+        let min = if slim { 38.0 } else if r.indent { 46.0 } else { 54.0 };
+        h += if slim { 12.0 } else { 20.0 };
+        if self.below(r, w) {
+            h += match r.ctl {
+                Ctl::Layouts => (((w - 68.0) / 124.0).floor().max(1.0), layouts().len()).rows() * 104.0,
+                Ctl::Styles => (((w - 68.0) / 84.0).floor().max(1.0), STYLES.len()).rows() * 78.0,
+                Ctl::Bar => 58.0,
+                _ => 36.0,
+            } + if r.label.is_empty() { 0.0 } else { 4.0 };
+        }
+        h.max(min)
+    }
+
+    fn skip_row(&mut self, r: Row, b: Rect) {
+        let mut add = |h: Hot| if !r.dim { self.set.hot.push((b, h)) };
+        match &r.ctl {
+            Ctl::Toggle(_, a) => add(Hot::Act(a.clone())),
+            Ctl::Seg(v) => v.iter().for_each(|x| add(Hot::Act(x.2.clone()))),
+            Ctl::Buttons(v) => v.iter().for_each(|x| add(Hot::Act(x.1.clone()))),
+            Ctl::Glyphs(v) => v.iter().filter(|x| x.2).for_each(|x| add(Hot::Act(x.1.clone()))),
+            Ctl::Choice(_, v) => add(Hot::Choice(v.clone())),
+            Ctl::Slide(v, min, max, step, _, set) => add(Hot::Slide { v: *v, min: *min, max: *max, step: *step, set: set.clone() }),
+            Ctl::Fold(n, ..) => add(Hot::Act(Act::Do(Do::Fold(n.clone())))),
+            Ctl::Colours(now, none, set, which) => colours(*now, *none, set, *which).into_iter().for_each(|x| add(Hot::Act(x.2))),
+            _ => {}
+        }
+    }
+
+    fn push_button(&mut self, b: Rect, label: &str, a: Act, strong: bool, dim: bool, t: &Theme) {
+        let (over, down) = self.hot(b, Hot::Act(a), dim);
+        let c = if strong { t.accent.mix(t.on_accent, if over { 0.12 } else { 0.0 }) } else if t.dark { t.seg.mix(t.text, if over { 0.10 } else { 0.0 }) } else { t.seg.mix(t.text, if over { 0.06 } else { 0.0 }) };
+        self.gfx.round(b, 6.0, c.a(if down { 0.75 } else if dim { 0.4 } else { 1.0 }));
+        self.gfx.text(label, b, f(12.5), if strong { t.on_accent } else { t.text.a(if dim { 0.4 } else { 1.0 }) }, Al::C);
+        if !dim {
+            self.focus_ring(b, 6.0, t);
+        }
+    }
+
+    fn draw_row(&mut self, r: Row, b: Rect, t: &Theme) {
+        let k = if r.dim { 0.45 } else { 1.0 };
+        let (ink, ink2) = (t.text.a(k), t.text2.a(k));
+        if let Ctl::Fold(n, p, x) = &r.ctl {
+            let bar = rc(b.x, b.y, b.w, 42.0);
+            let (over, _) = self.hot(bar, Hot::Act(Act::Do(Do::Fold(n.clone()))), false);
+            if over {
+                self.gfx.round(bar.inset(3.0, 3.0), 6.0, t.hover);
+            }
+            self.focus_ring(bar.inset(4.0, 4.0), 5.0, t);
+            let open = self.set.folds.contains(n);
+            self.gfx.glyph(if open { '\u{E70D}' } else { '\u{E76C}' }, rc(b.x + 14.0, b.y, 22.0, 42.0), 10.0, ink2);
+            self.gfx.text(n, rc(b.x + 48.0, b.y, 200.0, 42.0), f(13.5).semi(), ink, Al::L);
+            if !open {
+                if let Some(s) = p.first() {
+                    let nw = self.gfx.width(n, f(13.5).semi());
+                    self.gfx.text(s, rc(b.x + 62.0 + nw, b.y, b.w - 78.0 - nw, 42.0), f(12.0), ink2, Al::L);
+                }
+            } else if !n.contains(" · ") {
+                let mut y = b.y + 44.0;
+                for s in p {
+                    let h = self.gfx.measure(s, f(12.5).wrap(), b.w - 72.0).1;
+                    self.gfx.dot(b.x + 42.0, y + 9.0, 2.0, t.link);
+                    self.gfx.text(s, rc(b.x + 52.0, y, b.w - 68.0, h + 2.0), f(12.5).wrap(), ink, Al::L);
+                    y += h + 5.0;
+                }
+                for (a, s) in x {
+                    let s = format!("{a}: {s}");
+                    let h = self.gfx.measure(&s, f(12.0).wrap(), b.w - 72.0).1;
+                    self.gfx.text(&s, rc(b.x + 52.0, y, b.w - 68.0, h + 2.0), f(12.0).wrap(), ink2, Al::L);
+                    y += h + 4.0;
+                }
+            }
+            return;
+        }
+        let below = self.below(&r, b.w);
+        let tw = self.text_w(&r, b.w);
+        let has = r.glyph != ' ' || !r.icon.is_empty();
+        let tx = b.x + if has || r.indent { 52.0 } else { 16.0 };
+        let lh = if r.label.is_empty() { 0.0 } else { self.gfx.measure(&r.label, f(13.5).wrap(), tw).1 };
+        let sh = if r.sub.is_empty() { 0.0 } else { self.gfx.measure(&r.sub, f(12.0).wrap(), tw).1 };
+        let all = lh + sh + if lh > 0.0 && sh > 0.0 { 2.0 } else { 0.0 };
+        let y = if below { b.y + 10.0 } else { b.y + (b.h - all) / 2.0 };
+        if has {
+            let ir = rc(b.x + 14.0, if below { y - 6.0 } else { b.y }, 26.0, if below { 32.0 } else { b.h });
+            if r.icon.is_empty() { self.gfx.glyph(r.glyph, ir, 16.0, ink2) } else { self.draw_icon(&r.icon, ir, 18.0, t) }
+        }
+        if lh > 0.0 {
+            self.gfx.text(&r.label, rc(tx, y, tw + 2.0, lh + 1.0), f(13.5).wrap(), ink, Al::L);
+        }
+        if sh > 0.0 {
+            self.gfx.text(&r.sub, rc(tx, y + all - sh, tw + 2.0, sh + 1.0), f(12.0).wrap(), ink2, Al::L);
+        }
+        let cw = self.ctl_w(&r.ctl);
+        let at = if below { rc(tx, y + all + if all > 0.0 { 8.0 } else { 0.0 }, b.right() - 16.0 - tx, b.bottom() - y - all - 14.0) } else { rc(b.right() - 16.0 - cw, b.y, cw, b.h) };
+        let mid = if below { at.y + 14.0 } else { at.y + at.h / 2.0 };
+        match r.ctl {
+            Ctl::Toggle(on, a) => {
+                let p = rc(at.x, mid - 11.0, 42.0, 22.0);
+                let (over, _) = self.hot(p.inset(-6.0, -6.0), Hot::Act(a), r.dim);
+                if on {
+                    self.gfx.round(p, 11.0, t.accent.mix(t.text, if over { 0.1 } else { 0.0 }).a(k));
+                    self.gfx.dot(p.right() - 11.0, mid, 7.0, t.on_accent.a(k));
+                } else {
+                    self.gfx.round(p, 11.0, t.text.a(if over { 0.12 } else { 0.05 }));
+                    self.gfx.frame(p, 11.0, t.text2.a(k), 1.2);
+                    self.gfx.dot(p.x + 11.0, mid, 6.0, ink2);
+                }
+                if !r.dim {
+                    self.focus_ring(p, 11.0, t);
+                }
+            }
+            Ctl::Seg(v) => {
+                // too many for one line: smaller parts would be cut, so they wrap by their own width
+                let g = rc(at.x, mid - 15.0, cw.min(at.w), 30.0);
+                self.gfx.round(g, 7.0, t.seg.a(k * if t.dark { 0.55 } else { 0.8 }));
+                let z = (g.w - 6.0) / (cw - 6.0);
+                let mut x = g.x + 3.0;
+                for (n, on, a) in v {
+                    let w = (self.gfx.width(&n, f(12.5)).ceil() + 24.0) * z;
+                    let p = rc(x, g.y + 3.0, w, 24.0);
+                    let (over, _) = self.hot(p, Hot::Act(a), r.dim);
+                    if on {
+                        self.gfx.round(p, 5.0, if t.dark { t.text.a(0.17 * k) } else { t.card.a(k) });
+                        self.gfx.round(rc(p.x + p.w / 2.0 - 8.0, p.bottom() - 3.0, 16.0, 2.0), 1.0, t.link.a(k));
+                    } else if over {
+                        self.gfx.round(p, 5.0, t.hover);
+                    }
+                    self.gfx.text(&n, p, f(12.5), if on { ink } else { ink2 }, Al::C);
+                    if !r.dim {
+                        self.focus_ring(p, 5.0, t);
+                    }
+                    x += w;
+                }
+            }
+            Ctl::Slide(v, min, max, step, unit, set) => {
+                let line = rc(at.x + 8.0, mid - 2.0, 154.0, 4.0);
+                let z = (v.clamp(min, max) - min) as f32 / (max - min) as f32;
+                let (over, _) = self.hot(rc(line.x, mid - 14.0, line.w, 28.0), Hot::Slide { v, min, max, step, set }, r.dim);
+                self.gfx.round(line, 2.0, t.text.a(0.2 * k));
+                self.gfx.round(rc(line.x, line.y, line.w * z, 4.0), 2.0, t.accent.a(k));
+                let cx = line.x + line.w * z;
+                self.gfx.dot(cx, mid, 8.5, if t.dark { hex(0x4A4D57) } else { hex(0xFFFFFF) });
+                self.gfx.circle(cx, mid, 8.5, t.line, 1.0);
+                self.gfx.dot(cx, mid, if over { 5.5 } else { 4.5 }, t.accent.a(k));
+                self.gfx.text(&format!("{v}{unit}"), rc(at.right() - 60.0, mid - 12.0, 60.0, 24.0), f(12.5), ink, Al::R);
+                if !r.dim {
+                    self.focus_ring(rc(cx - 9.0, mid - 9.0, 18.0, 18.0), 9.0, t);
+                }
+            }
+            Ctl::Buttons(v) => {
+                let mut x = at.x;
+                for (n, a, strong) in v {
+                    let w = self.gfx.width(&n, f(12.5)).ceil() + 28.0;
+                    self.push_button(rc(x, mid - 15.0, w, 30.0), &n, a, strong, r.dim, t);
+                    x += w + 8.0;
+                }
+            }
+            Ctl::Choice(n, v) => {
+                let p = rc(at.x, mid - 15.0, cw.min(at.w), 30.0);
+                let (over, _) = self.hot(p, Hot::Choice(v), r.dim);
+                self.gfx.round(p, 6.0, t.seg.a(k * if over { 1.0 } else { 0.75 }));
+                self.gfx.text(&n, rc(p.x + 12.0, p.y, p.w - 40.0, p.h), f(12.5), ink, Al::L);
+                self.gfx.glyph('\u{E70D}', rc(p.right() - 30.0, p.y, 24.0, p.h), 9.0, ink2);
+                if !r.dim {
+                    self.focus_ring(p, 6.0, t);
+                }
+            }
+            Ctl::Colours(now, none, set, which) => {
+                let mut x = at.x;
+                for (c, on, a) in colours(now, none, &set, which) {
+                    let (cx, cy) = (x + 13.0, mid);
+                    let (over, _) = self.hot(rc(x, mid - 13.0, 26.0, 26.0), Hot::Act(a), r.dim);
+                    match c {
+                        Swatch::Colour(c) => {
+                            self.gfx.dot(cx, cy, if over { 9.5 } else { 8.5 }, hex(c).a(k));
+                            self.gfx.circle(cx, cy, 8.5, t.text.a(0.25), 1.0);
+                        }
+                        Swatch::None => self.gfx.glyph('\u{E72C}', rc(x, mid - 13.0, 26.0, 26.0), 13.0, if over { ink } else { ink2 }),
+                        Swatch::Own(c) => {
+                            if let Some(c) = c {
+                                self.gfx.dot(cx, cy, 8.5, hex(c).a(k));
+                            }
+                            self.gfx.circle(cx, cy, 8.5, ink2, 1.2);
+                            let g = c.map_or(ink, |c| if ui::contrast(hex(c), hex(0xFFFFFF)) > 3.0 { hex(0xFFFFFF) } else { hex(0) });
+                            self.gfx.glyph('\u{E710}', rc(x, mid - 13.0, 26.0, 26.0), 9.0, g);
+                        }
+                    }
+                    if on {
+                        self.gfx.circle(cx, cy, 12.0, t.link, 1.8);
+                    }
+                    if !r.dim {
+                        self.focus_ring(rc(x + 1.0, mid - 12.0, 24.0, 24.0), 12.0, t);
+                    }
+                    x += 26.0;
+                }
+            }
+            Ctl::Glyphs(v) => {
+                let mut x = at.x;
+                for (g, a, on) in v {
+                    let p = rc(x + 1.0, mid - 15.0, 30.0, 30.0);
+                    let (over, _) = self.hot(p, Hot::Act(a), r.dim || !on);
+                    if over {
+                        self.gfx.round(p, 5.0, t.hover);
+                    }
+                    self.gfx.glyph(g, p, 12.0, if on { ink2 } else { t.text2.a(0.3) });
+                    if on && !r.dim {
+                        self.focus_ring(p, 5.0, t);
+                    }
+                    x += 32.0;
+                }
+            }
+            Ctl::Layouts => {
+                let cols = ((at.w + 8.0) / 124.0).floor().max(1.0) as usize;
+                for (i, (l, _, n)) in layouts().into_iter().enumerate() {
+                    let p = rc(at.x + (i % cols) as f32 * 124.0, at.y + (i / cols) as f32 * 104.0, 116.0, 96.0);
+                    let on = self.cfg.layout == l;
+                    let (over, _) = self.hot(p, Hot::Act(Act::set(move |c| c.layout = l)), false);
+                    self.gfx.round(p, 8.0, if over || on { t.press } else { t.hover });
+                    if on {
+                        self.gfx.frame(p, 8.0, t.link, 1.8);
+                    }
+                    self.mini(l, rc(p.x + 10.0, p.y + 9.0, p.w - 20.0, 58.0), t);
+                    self.gfx.text(n, rc(p.x + 2.0, p.bottom() - 26.0, p.w - 4.0, 22.0), f(11.5), if on { t.text } else { t.text2 }, Al::C);
+                    self.focus_ring(p, 8.0, t);
+                }
+            }
+            Ctl::Styles => {
+                let cols = ((at.w + 8.0) / 84.0).floor().max(1.0) as usize;
+                for (i, s) in STYLES.into_iter().enumerate() {
+                    let p = rc(at.x + (i % cols) as f32 * 84.0, at.y + (i / cols) as f32 * 78.0, 76.0, 70.0);
+                    let on = self.cfg.button_style == s;
+                    let (over, _) = self.hot(p, Hot::Act(Act::set(move |c| c.button_style = s)), r.dim);
+                    self.gfx.round(p, 8.0, if over || on { t.press } else { t.hover });
+                    if on {
+                        self.gfx.frame(p, 8.0, t.link.a(k), 1.8);
+                    }
+                    let ir = rc(p.x + (p.w - 24.0) / 2.0, p.y + 13.0, 24.0, 24.0);
+                    if s == Style::Image {
+                        self.gfx.glyph('\u{E91B}', ir, 20.0, ink);
+                    } else {
+                        let img = symbol::render(s, if over { 1.0 } else { 0.0 }, (24.0 * self.gfx.scale) as u32, t.text.0);
+                        self.gfx.image(&img, ir, k);
+                    }
+                    self.gfx.text(style_name(s), rc(p.x, p.bottom() - 25.0, p.w, 20.0), f(11.0), ink2, Al::C);
+                    if !r.dim {
+                        self.focus_ring(p, 8.0, t);
+                    }
+                }
+            }
+            Ctl::Bar => self.draw_bar(rc(at.x, at.y, at.w, 44.0), k),
+            Ctl::None | Ctl::Fold(..) => {}
+        }
+    }
+
+    /// The three states of the start button on a piece of taskbar.
+    fn draw_bar(&mut self, r: Rect, k: f32) {
+        let light = util::light_taskbar();
+        self.gfx.round(r, 8.0, if light { hex(0xEEF1F5) } else { hex(0x1C1D21) });
+        let ink = if light { hex(0x1B1B1B) } else { hex(0xFFFFFF) };
+        let look = crate::taskbar::Look::from(&self.cfg);
+        let n = (44.0 * self.gfx.scale * match look.size { Size::Small => 0.42, Size::Medium => 0.52, Size::Large => 0.66 }) as u32;
+        let names = [tr("Normal", "Normal"), tr("Maus darüber", "Pointed at"), tr("Geöffnet", "Open")];
+        let step = r.w / 3.0;
+        for (i, name) in names.into_iter().enumerate() {
+            let img = match &look.picture {
+                Some(p) if look.style == Style::Image => symbol::from_picture(p, i as u32, n),
+                _ => symbol::render(look.style, i as f32, n, look.color.unwrap_or(ink.0)),
+            };
+            let d = n as f32 / self.gfx.scale;
+            let x = r.x + step * i as f32 + 16.0;
+            let b = rc(x, r.y + 5.0, 34.0, 34.0);
+            if i > 0 {
+                self.gfx.round(b, 5.0, ink.a(0.09));
+            }
+            self.gfx.image(&img, rc(b.x + (34.0 - d) / 2.0, b.y + (34.0 - d) / 2.0, d, d), k);
+            self.gfx.text(name, rc(b.right() + 10.0, r.y, step - 64.0, r.h), f(12.0), ink.a(0.75 * k), Al::L);
+        }
+    }
+
+    /// A layout in a few strokes.
+    fn mini(&mut self, l: Layout, r: Rect, t: &Theme) {
+        let g = &mut self.gfx;
+        let (bg, ink, hi) = (if t.dark { hex(0x111216) } else { hex(0xFFFFFF) }, t.text.a(0.5), t.link);
+        let line = |g: &mut crate::gfx::Gfx, x: f32, y: f32, w: f32| {
+            g.dot(x + 2.0, y + 1.5, 2.0, ink);
+            g.round(rc(x + 7.0, y, w - 7.0, 3.0), 1.5, ink.a(0.32));
+        };
+        let mid = |w: f32| r.x + (r.w - w) / 2.0;
+        match l {
+            Layout::Slim => {
+                let b = rc(mid(44.0), r.y, 44.0, r.h);
+                g.round(b, 4.0, bg);
+                for i in 0..5 {
+                    line(g, b.x + 5.0, b.y + 6.0 + i as f32 * 8.0, 23.0);
+                    g.dot(b.right() - 7.0, b.y + 14.0 + i as f32 * 8.0, 2.0, ink);
+                }
+                g.round(rc(b.x + 4.0, b.bottom() - 11.0, 26.0, 7.0), 2.0, hi.a(0.6));
+            }
+            Layout::Columns => {
+                let b = rc(mid(66.0), r.y, 66.0, r.h);
+                g.round(b, 4.0, bg);
+                g.round(rc(b.x + 40.0, b.y + 3.0, 23.0, b.h - 6.0), 3.0, ink.a(0.13));
+                for i in 0..5 {
+                    line(g, b.x + 5.0, b.y + 6.0 + i as f32 * 8.0, 28.0);
+                    g.round(rc(b.x + 44.0, b.y + 8.0 + i as f32 * 8.0, 15.0, 3.0), 1.5, ink.a(0.4));
+                }
+                g.round(rc(b.x + 4.0, b.bottom() - 11.0, 32.0, 7.0), 2.0, hi.a(0.6));
+            }
+            Layout::Grid => {
+                let b = rc(mid(66.0), r.y, 66.0, r.h);
+                g.round(b, 4.0, bg);
+                g.round(rc(b.x + 6.0, b.y + 5.0, 54.0, 7.0), 3.0, hi.a(0.6));
+                for i in 0..12 {
+                    g.round(rc(b.x + 8.0 + (i % 4) as f32 * 14.0, b.y + 18.0 + (i / 4) as f32 * 10.0, 7.0, 6.0), 1.5, ink);
+                }
+                g.fill(rc(b.x, b.bottom() - 8.0, b.w, 1.0), ink.a(0.25));
+            }
+            Layout::Tiles => {
+                let b = rc(r.x, r.y, r.w, r.h);
+                g.round(b, 4.0, bg);
+                g.round(rc(b.x, b.y, 9.0, b.h), 3.0, ink.a(0.2));
+                for i in 0..5 {
+                    line(g, b.x + 14.0, b.y + 6.0 + i as f32 * 8.0, 26.0);
+                }
+                g.round(rc(b.x + 13.0, b.bottom() - 11.0, 28.0, 7.0), 2.0, hi.a(0.6));
+                for i in 0..9 {
+                    g.round(rc(b.x + 48.0 + (i % 3) as f32 * 15.0, b.y + 6.0 + (i / 3) as f32 * 15.0, 13.0, 13.0), 2.0, ink.a(0.5));
+                }
+            }
+            Layout::Compact => {
+                let b = rc(r.x + 4.0, r.y + 6.0, r.w - 8.0, r.h - 14.0);
+                g.round(b, 4.0, bg);
+                g.round(rc(b.x + 5.0, b.y + 5.0, b.w - 10.0, 10.0), 3.0, hi.a(0.6));
+                for i in 0..3 {
+                    line(g, b.x + 7.0, b.y + 20.0 + i as f32 * 8.0, b.w - 22.0);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ input
+
+    fn set_hit(&self, x: f32, y: f32) -> Option<usize> {
+        self.set.hot.iter().position(|(r, _)| r.has(x, y))
+    }
+    fn set_run(&mut self, i: usize) {
+        let Some((r, h)) = self.set.hot.get(i).cloned() else { return };
+        let sure = matches!(&h, Hot::Act(Act::Do(Do::Reset)));
+        if !sure && !matches!(&h, Hot::Act(Act::Do(Do::Fold(_)))) {
+            self.set.sure = false;
+            self.set.note.clear();
+        }
+        match h {
+            Hot::Act(a) => self.do_act(a),
+            Hot::Choice(v) => self.open_choice(v, r),
+            Hot::Slide { .. } => {}
+        }
+        self.repaint_set();
+    }
+    fn set_slide(&mut self, i: usize, x: f32) {
+        if let Some((r, Hot::Slide { v, min, max, step, set })) = self.set.hot.get(i).cloned() {
+            let z = ((x - r.x) / r.w).clamp(0.0, 1.0);
+            let n = min + (((max - min) as f32 * z / step as f32).round() as u32 * step).min(max - min);
+            if n != v {
+                self.do_act(Act::Set(value(set, n)));
+            }
+        }
+    }
+    fn set_mouse(&mut self, m: u32, x: f32, y: f32) {
+        self.set.mouse = (x, y);
+        match m {
+            WM_MOUSEMOVE => {
+                if let Some(i) = self.set.down.filter(|i| matches!(self.set.hot.get(*i), Some((_, Hot::Slide { .. })))) {
+                    return self.set_slide(i, x);
+                }
+                let o = self.set_hit(x, y);
+                if o != self.set.over {
+                    self.set.over = o;
+                    self.repaint_set();
+                }
+            }
+            WM_LBUTTONDOWN => {
+                self.set.focus = None;
+                self.set.over = self.set_hit(x, y);
+                self.set.down = self.set.over;
+                if let Some(i) = self.set.down {
+                    self.set_slide(i, x);
+                }
+                self.repaint_set();
+            }
+            WM_LBUTTONUP => {
+                let d = self.set.down.take();
+                if d.is_some() && d == self.set_hit(x, y) {
+                    self.set_run(d.unwrap());
+                }
+                self.repaint_set();
+            }
+            _ => {
+                self.set.over = None;
+                self.repaint_set();
+            }
+        }
+    }
+    fn set_scroll(&mut self, d: f32) {
+        let old = self.set.at;
+        self.set.at = (self.set.at + d).clamp(0.0, (self.set.full - self.set.hgt).max(0.0));
+        if old != self.set.at {
+            self.repaint_set();
+        }
+    }
+    fn set_key(&mut self, vk: VIRTUAL_KEY) {
+        let n = self.set.hot.len();
+        match vk {
+            VK_ESCAPE => self.fx.push(Fx::Settings(usize::MAX)),
+            VK_TAB | VK_DOWN | VK_UP if n > 0 => {
+                let back = vk == VK_UP || (vk == VK_TAB && ui::key_down(VK_SHIFT));
+                let i = match self.set.focus {
+                    None => self.set.page,
+                    Some(i) if back => (i + n - 1) % n,
+                    Some(i) => (i + 1) % n,
+                };
+                self.set.focus = Some(i);
+                if i >= self.set.nav {
+                    let r = self.set.hot[i].0;
+                    if r.y < 60.0 {
+                        self.set_scroll(r.y - 90.0);
+                    } else if r.bottom() > self.set.hgt - 20.0 {
+                        self.set_scroll(r.bottom() - self.set.hgt + 60.0);
+                    }
+                }
+            }
+            VK_RETURN | VK_SPACE => {
+                if let Some(i) = self.set.focus {
+                    self.set_run(i);
+                }
+            }
+            VK_LEFT | VK_RIGHT => {
+                if let Some((_, Hot::Slide { v, min, max, step, set })) = self.set.focus.and_then(|i| self.set.hot.get(i)).cloned() {
+                    let n = if vk == VK_LEFT { v.saturating_sub(step).max(min) } else { (v + step).min(max) };
+                    self.do_act(Act::Set(value(set, n)));
+                }
+            }
+            VK_NEXT => self.set_scroll(self.set.hgt * 0.8),
+            VK_PRIOR => self.set_scroll(-self.set.hgt * 0.8),
+            VK_HOME => self.set_scroll(-1e6),
+            VK_END => self.set_scroll(1e6),
+            _ => {}
+        }
+        self.repaint_set();
+    }
+
+    fn paint_set(&mut self, dc: HDC) {
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.set.h, &mut r);
+        }
+        if r.right < 1 || r.bottom < 1 {
+            return;
+        }
+        (self.set.w, self.set.hgt) = (r.right as f32 / self.set.scale, r.bottom as f32 / self.set.scale);
+        let s = match self.set.surface.take().filter(|s| s.w == r.right && s.h == r.bottom) {
+            Some(s) => s,
+            None => match Surface::new(r.right, r.bottom) {
+                Some(s) => s,
+                None => return,
+            },
+        };
+        self.draw_set(&s);
+        s.blit(dc);
+        self.set.surface = Some(s);
+    }
+
+    /// A page as a picture (README).
+    pub fn picture_of_page(&mut self, page: usize, w: f32, h: f32, scale: f32) -> Option<Surface> {
+        self.set.page = page;
+        self.set.at = 0.0;
+        self.set.over = None;
+        self.set.stale = true;
+        self.set.scale = scale;
+        (self.set.w, self.set.hgt) = (w, h);
+        let s = Surface::new((w * scale) as i32, (h * scale) as i32)?;
+        self.draw_set(&s);
+        Some(s)
+    }
+}
+
+fn value(set: Rc<dyn Fn(&mut Config, u32)>, n: u32) -> Change {
+    Rc::new(move |c| set(c, n))
+}
+fn link(p: &str) -> Act {
+    Act::Go(Go::Run(format!("https://github.com/{}{p}", update::REPO), String::new()))
+}
+fn when(t: u64) -> String {
+    let m = util::unix_now().saturating_sub(t) / 60;
+    match m {
+        0..=1 => tr("gerade eben", "just now").into(),
+        2..=59 => format!("{}{m} min{}", tr("vor ", ""), tr("", " ago")),
+        60..=2879 => format!("{}{} h{}", tr("vor ", ""), m / 60, tr("", " ago")),
+        _ => format!("{}{} {}{}", tr("vor ", ""), m / 1440, tr("Tagen", "days"), tr("", " ago")),
+    }
+}
+
+trait Rows {
+    fn rows(self) -> f32;
+}
+impl Rows for (f32, usize) {
+    fn rows(self) -> f32 {
+        (self.1 as f32 / self.0).ceil()
+    }
+}
+
+const ACCENTS: [u32; 8] = [0xF3A552, 0xE0637A, 0xB07CE8, 0x5B8DEF, 0x2FA5C9, 0x2FA58C, 0x7CB342, 0xD9A21B];
+const SWATCH: [u32; 8] = [0x0F1012, 0x3A3D44, 0x24476B, 0x1F5F57, 0x5A2F52, 0xF3A552, 0xD9DEE6, 0xF3E6D2];
+enum Swatch {
+    Colour(u32),
+    None,
+    Own(Option<u32>),
+}
+fn colours(now: Option<u32>, none: bool, set: &Rc<dyn Fn(&mut Config, Option<u32>)>, which: Paint) -> Vec<(Swatch, bool, Act)> {
+    let act = |v: Option<u32>| {
+        let s = set.clone();
+        Act::set(move |c| s(c, v))
+    };
+    let mut out = Vec::new();
+    if none {
+        out.push((Swatch::None, now.is_none(), act(None)));
+    }
+    let list = if which == Paint::Menu { SWATCH } else { ACCENTS };
+    out.extend(list.iter().map(|c| (Swatch::Colour(*c), now == Some(*c), act(Some(*c)))));
+    let own = now.filter(|c| !list.contains(c));
+    out.push((Swatch::Own(own), own.is_some(), Act::Do(Do::Colour(which))));
+    out
+}
+
+// ---------------------------------------------------------------- the window
+
+/// Opens the window on a page, or brings it to the front. usize::MAX closes it.
+pub fn open(page: usize) {
+    let Some(h) = app::with(|a| a.set.h) else { return };
+    unsafe {
+        if page == usize::MAX {
+            if !h.is_invalid() {
+                let _ = DestroyWindow(h);
+            }
+            return;
+        }
+        app::hide();
+        if !h.is_invalid() {
+            app::with(|a| {
+                a.set.page = page.min(8);
+                a.repaint_set();
+            });
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            app::front(h);
+            return;
+        }
+        ui::register(w!("GimboStartSettings"), Some(proc), false);
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        let m = MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY);
+        let (_, work) = ui::monitor_info(m);
+        let k = ui::dpi_scale(m);
+        let (w, hh) = (((1080.0 * k) as i32).min(work.right - work.left - 20), ((760.0 * k) as i32).min(work.bottom - work.top - 20));
+        let (x, y) = (work.left + (work.right - work.left - w) / 2, work.top + (work.bottom - work.top - hh) / 2);
+        let title = util::wide(tr("Gimbo Start – Einstellungen", "Gimbo Start – Settings"));
+        let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("GimboStartSettings"), PCWSTR(title.as_ptr()), WS_OVERLAPPEDWINDOW, x, y, w, hh, None, None, None, None) else {
+            util::log("settings window: not created");
+            return;
+        };
+        app::with(|a| {
+            a.set = Set { h, scale: k, page: page.min(8), stale: true, ..Default::default() };
+            ui::dress_frame(h, &a.theme, a.theme.base);
+        });
+        let _ = ShowWindow(h, SW_SHOWNORMAL);
+        app::front(h);
+    }
+}
+/// The title bar follows a new theme.
+pub fn redress() {
+    app::with(|a| {
+        if !a.set.h.is_invalid() {
+            ui::dress_frame(a.set.h, &a.theme, a.theme.base);
+        }
+    });
+}
+
+unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        match m {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = BeginPaint(h, &mut ps);
+                app::with(|a| if a.set.h == h { a.paint_set(dc) });
+                let _ = EndPaint(h, &ps);
+            }
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_GETMINMAXINFO => {
+                let k = ui::dpi_scale(MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY));
+                let i = &mut *(l.0 as *mut MINMAXINFO);
+                i.ptMinTrackSize = POINT { x: (720.0 * k) as i32, y: (500.0 * k) as i32 };
+            }
+            WM_SIZE => {
+                app::with(|a| {
+                    a.set.stale = true;
+                    a.repaint_set();
+                });
+                app::popup_hide();
+            }
+            WM_MOVE => app::popup_hide(),
+            WM_DPICHANGED => {
+                let r = &*(l.0 as *const RECT);
+                app::with(|a| {
+                    a.set.scale = loword(w.0 as isize) as f32 / 96.0;
+                    a.set.stale = true;
+                });
+                let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            WM_ACTIVATE => {
+                if loword(w.0 as isize) == 0 && app::with(|a| a.popup.from_settings) == Some(true) {
+                    app::popup_hide();
+                }
+            }
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
+                let m = if m == WM_LBUTTONDBLCLK { WM_LBUTTONDOWN } else { m };
+                match m {
+                    WM_LBUTTONDOWN => {
+                        if app::with(|a| a.popup.shown) == Some(true) {
+                            app::popup_hide();
+                            return LRESULT(0);
+                        }
+                        SetCapture(h);
+                    }
+                    WM_LBUTTONUP => {
+                        let _ = ReleaseCapture();
+                    }
+                    _ => app::watch_leave(h),
+                }
+                app::with(|a| {
+                    let k = a.set.scale;
+                    a.set_mouse(m, loword(l.0) as f32 / k, hiword(l.0) as f32 / k)
+                });
+            }
+            WM_MOUSELEAVE_ => {
+                app::with(|a| a.set_mouse(m, -1.0, -1.0));
+            }
+            WM_CAPTURECHANGED => {
+                app::with(|a| a.set.down = None);
+            }
+            WM_MOUSEWHEEL => {
+                app::with(|a| {
+                    let d = hiword(w.0 as isize) as f32 / 120.0;
+                    if a.popup.shown { a.popup_wheel(d) } else { a.set_scroll(-d * 72.0) }
+                });
+            }
+            WM_KEYDOWN => {
+                let vk = VIRTUAL_KEY(w.0 as u16);
+                app::with(|a| if a.popup.shown { a.popup_key(vk) } else { a.set_key(vk) });
+            }
+            WM_CLOSE => {
+                let _ = DestroyWindow(h);
+            }
+            WM_DESTROY => {
+                app::popup_hide();
+                app::with(|a| {
+                    a.set = Set::default();
+                    // the sizes of the preview are not needed again
+                    a.icons.reset();
+                    a.gfx.trim();
+                    if !a.menu.shown {
+                        a.texture = None;
+                        a.menu.cells = Vec::new();
+                    }
+                });
+                app::save();
+            }
+            _ => return DefWindowProcW(h, m, w, l),
+        }
+        LRESULT(0)
+    }
+}
+
+// ---------------------------------------------------------------- doing
+
+enum Pick {
+    Picture,
+    Program,
+    Folder,
+    Save(String),
+    Json,
+}
+/// Windows' dialog for files. Runs its own message loop, so nothing of the state may be in use.
+fn pick(owner: HWND, title: &str, what: Pick) -> Option<String> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::*;
+    unsafe {
+        let d: IFileDialog = match what {
+            Pick::Save(_) => CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?,
+            _ => CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?,
+        };
+        let t = util::wide(title);
+        let _ = d.SetTitle(PCWSTR(t.as_ptr()));
+        let mut o = d.GetOptions().ok()? | FOS_FORCEFILESYSTEM;
+        let set = |n: PCWSTR, s: PCWSTR| {
+            let _ = d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: n, pszSpec: s }]);
+        };
+        match &what {
+            Pick::Picture => set(w!("PNG, JPG, BMP, GIF, ICO"), w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico;*.webp")),
+            // the shortcut itself, not what it leads to
+            Pick::Program => o |= FOS_NODEREFERENCELINKS,
+            Pick::Folder => o |= FOS_PICKFOLDERS,
+            Pick::Json => set(w!("JSON"), w!("*.json")),
+            Pick::Save(n) => {
+                let n = util::wide(n);
+                let _ = d.SetFileName(PCWSTR(n.as_ptr()));
+                let _ = d.SetDefaultExtension(w!("json"));
+                set(w!("JSON"), w!("*.json"));
+            }
+        }
+        let _ = d.SetOptions(o);
+        d.Show(Some(owner)).ok()?;
+        d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(util::take_pwstr)
+    }
+}
+fn colour(owner: HWND, now: u32) -> Option<u32> {
+    use windows::Win32::UI::Controls::Dialogs::*;
+    static mut OWN: [COLORREF; 16] = [COLORREF(0xFFFFFF); 16];
+    let swap = |c: u32| (c & 0xFF) << 16 | (c & 0xFF00) | (c >> 16 & 0xFF);
+    unsafe {
+        let mut c = CHOOSECOLORW { lStructSize: size_of::<CHOOSECOLORW>() as u32, hwndOwner: owner, rgbResult: COLORREF(swap(now)), lpCustColors: &raw mut OWN as *mut COLORREF, Flags: CC_FULLOPEN | CC_RGBINIT, ..Default::default() };
+        ChooseColorW(&mut c).as_bool().then(|| swap(c.rgbResult.0))
+    }
+}
+
+fn note(s: String) {
+    app::with(|a| {
+        a.set.note = s;
+        a.set.at = 0.0;
+        a.repaint_set();
+    });
+}
+
+const KEEP: &str = "Gimbo Start";
+
+pub fn perform(d: Do) {
+    let Some((h, c)) = app::with(|a| (a.set.h, a.cfg.clone())) else { return };
+    let set = |f: &dyn Fn(&mut Config)| {
+        app::with(|a| {
+            f(&mut a.cfg);
+            a.cfg.tidy();
+            a.changed();
+        });
+    };
+    match d {
+        Do::Page(p) => {
+            app::with(|a| {
+                a.set.page = p;
+                a.set.at = 0.0;
+                a.set.stale = true;
+                a.repaint_set();
+            });
+        }
+        Do::Fold(n) => {
+            app::with(|a| {
+                if !a.set.folds.remove(&n) {
+                    a.set.folds.insert(n);
+                }
+                a.repaint_set();
+            });
+        }
+        Do::Autostart(on) => {
+            if !set_autostart(on) {
+                note(tr("Windows hat die Änderung nicht angenommen", "Windows did not accept the change").into());
+            }
+            app::with(|a| a.repaint_set());
+        }
+        Do::MenuPicture | Do::ButtonPicture => {
+            if let Some(p) = pick(h, tr("Bild auswählen", "Choose a picture"), Pick::Picture) {
+                if crate::gfx::load_picture(&p, 64).is_none() {
+                    return note(tr("Dieses Bild lässt sich nicht lesen", "This picture cannot be read").into());
+                }
+                let menu = d == Do::MenuPicture;
+                set(&|c| if menu { c.picture = p.clone() } else { c.button_picture = p.clone() });
+            }
+        }
+        Do::Colour(w) => {
+            let now = match w {
+                Paint::Menu => c.color.unwrap_or(0x24476B),
+                Paint::Accent => c.accent.unwrap_or_else(util::windows_accent),
+                Paint::Button => c.button_color,
+            };
+            if let Some(n) = colour(h, now) {
+                set(&|c| match w {
+                    Paint::Menu => c.color = Some(n),
+                    Paint::Accent => c.accent = Some(n),
+                    Paint::Button => c.button_color = n,
+                });
+            }
+        }
+        Do::AddFile | Do::AddFolder => {
+            let what = if d == Do::AddFile { Pick::Program } else { Pick::Folder };
+            if let Some(p) = pick(h, tr("Zur Symbolleiste hinzufügen", "Add to the side bar"), what) {
+                app::with(|a| a.do_act(Act::SideAdd(p)));
+            }
+        }
+        Do::AddSearchFolder => {
+            if let Some(p) = pick(h, tr("Ordner für die Suche", "Folder to search"), Pick::Folder) {
+                set(&|c| if !c.folders.contains(&p) { c.folders.push(p.clone()) });
+            }
+        }
+        Do::Export => {
+            let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+            let n = format!("Gimbo-Start-{}-{:04}-{:02}-{:02}.json", tr("Einstellungen", "Settings"), t.wYear, t.wMonth, t.wDay);
+            if let Some(p) = pick(h, tr("Einstellungen sichern", "Back up settings"), Pick::Save(n)) {
+                let r = serde_json::to_vec_pretty(&serde_json::json!({ "app": KEEP, "version": env!("CARGO_PKG_VERSION"), "config": c })).map_err(|e| e.to_string()).and_then(|b| util::write_safe(std::path::Path::new(&p), &b).map_err(|e| e.to_string()));
+                note(match r {
+                    Ok(()) => format!("{} {p}", tr("Gesichert:", "Saved:")),
+                    Err(e) => format!("{} {e}", tr("Nicht gesichert:", "Not saved:")),
+                });
+            }
+        }
+        Do::Import => {
+            if let Some(p) = pick(h, tr("Einstellungen wiederherstellen", "Restore settings"), Pick::Json) {
+                match std::fs::read(&p).ok().and_then(|b| read_backup(&b)) {
+                    Some(new) => {
+                        // the state before stays beside it
+                        if let Ok(b) = serde_json::to_vec_pretty(&c) {
+                            let _ = util::write_safe(&util::home_dir().join("config.vor-wiederherstellung.json"), &b);
+                        }
+                        set(&|c| *c = new.clone());
+                        note(tr("Wiederhergestellt", "Restored").into());
+                    }
+                    None => note(tr("Das ist keine Sicherung von Gimbo Start", "This is not a backup of Gimbo Start").into()),
+                }
+            }
+        }
+        Do::Reset => {
+            let go = app::with(|a| std::mem::replace(&mut a.set.sure, true)) == Some(true);
+            if go {
+                set(&|c| *c = Config { pins: std::mem::take(&mut c.pins), side: std::mem::take(&mut c.side), first_done: true, ..Default::default() });
+                app::with(|a| a.set.sure = false);
+                note(tr("Alle Einstellungen stehen wieder am Anfang", "All settings are back to the start").into());
+            }
+            app::with(|a| a.repaint_set());
+        }
+        Do::OpenHome => {
+            let _ = std::fs::create_dir_all(util::home_dir());
+            crate::launch::go(Go::Open(util::home_dir().to_string_lossy().into_owned()));
+        }
+        Do::Taskbar(n, v) => {
+            let (k, name, _) = tb(n);
+            if util::reg_set_u32(HKEY_CURRENT_USER, k, name, v) {
+                tell_taskbar();
+            } else {
+                note(tr("Windows hat die Änderung nicht angenommen", "Windows did not accept the change").into());
+            }
+            app::with(|a| a.repaint_set());
+        }
+        Do::AutoHide(on) => {
+            use windows::Win32::UI::Shell::*;
+            unsafe {
+                SHAppBarMessage(ABM_SETSTATE, &mut APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: FindWindowW(w!("Shell_TrayWnd"), None).unwrap_or_default(), lParam: LPARAM(if on { ABS_AUTOHIDE } else { ABS_ALWAYSONTOP } as isize), ..Default::default() });
+            }
+            app::with(|a| a.repaint_set());
+        }
+        Do::Check => {
+            app::with(|a| {
+                update::check(&a.update, a.main, app::WM_UPDATE, false);
+                a.repaint_set();
+            });
+        }
+        Do::Install => {
+            let staged = app::with(|a| {
+                let s = a.update.lock().unwrap().status.clone();
+                if let Status::Available(r) = s {
+                    // seen in its own status: free it for loading
+                    a.update.lock().unwrap().status = Status::Idle;
+                    update::fetch(&a.update, r, a.main, app::WM_UPDATE, true);
+                    a.repaint_set();
+                    return false;
+                }
+                update::place_staged(&a.update)
+            });
+            if staged == Some(true) {
+                restart();
+            }
+        }
+        Do::Cancel => {
+            app::with(|a| update::cancel(&a.update));
+        }
+        Do::ShowMenu => app::show(None, Default::default()),
+        Do::Quit => {
+            app::with(|a| a.fx.push(Fx::Quit));
+        }
+    }
+}
+
+pub fn read_backup(b: &[u8]) -> Option<Config> {
+    let v: serde_json::Value = serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b)).ok()?;
+    if v["app"] != KEEP {
+        return None;
+    }
+    let mut c: Config = serde_json::from_value(v["config"].clone()).ok()?;
+    c.tidy();
+    Some(c)
+}
+
+/// Windows' taskbar reads its settings again when told so.
+fn tell_taskbar() {
+    std::thread::spawn(|| unsafe {
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(w!("TraySettings").as_ptr() as isize), SMTO_ABORTIFHUNG, 500, None);
+    });
+}
+
+// ---------------------------------------------------------------- updates
+
+/// Every minute: is it time to look, is there a quiet moment to install?
+pub fn update_tick() {
+    let ready = app::with(|a| {
+        let s = a.update.lock().unwrap().status.clone();
+        let now = util::unix_now();
+        match (a.cfg.updates, s) {
+            (Updates::Off, _) => {}
+            (Updates::Auto, Status::Available(r)) if r.signed => {
+                a.update.lock().unwrap().status = Status::Idle;
+                update::fetch(&a.update, r, a.main, app::WM_UPDATE, false);
+            }
+            (Updates::Auto, Status::Staged(..)) => return !a.menu.shown && a.set.h.is_invalid() && idle_secs() > 120 && update::place_staged(&a.update),
+            (_, Status::Idle | Status::Current | Status::Failed(_)) if now.saturating_sub(a.usage.update_checked) > 86_400 => {
+                // once a day, whatever comes of it: no storm of requests while offline
+                a.usage.update_checked = now;
+                a.fx.push(Fx::SaveUsage);
+                update::check(&a.update, a.main, app::WM_UPDATE, true);
+            }
+            _ => {}
+        }
+        false
+    });
+    if ready == Some(true) {
+        restart();
+    }
+}
+fn idle_secs() -> u32 {
+    unsafe {
+        let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        let _ = GetLastInputInfo(&mut i);
+        windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(i.dwTime) / 1000
+    }
+}
+/// The updater reports news.
+pub fn update_changed() {
+    let placed = app::with(|a| {
+        a.repaint_set();
+        a.update.lock().unwrap().status == Status::Placed
+    });
+    if placed == Some(true) {
+        restart();
+    }
+}
+fn restart() {
+    app::save();
+    match std::process::Command::new(util::exe_path()).arg("--updated").arg(std::process::id().to_string()).spawn() {
+        Ok(_) => {
+            app::with(|a| a.fx.push(Fx::Quit));
+        }
+        Err(e) => {
+            util::log(&format!("restart: {e}"));
+            app::with(|a| a.update.lock().unwrap().status = Status::Failed(tr("Neustart fehlgeschlagen, bitte von Hand starten", "Restart failed, please start it by hand").into()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn backup_only_of_this_program() {
+        let mut c = Config { rows: 9, ..Default::default() };
+        c.pin("C:\\a.lnk");
+        let b = serde_json::to_vec(&serde_json::json!({ "app": KEEP, "config": c })).unwrap();
+        assert_eq!(read_backup(&b), Some(c));
+        assert_eq!(read_backup(b"{}"), None);
+        assert_eq!(read_backup(br#"{"app":"Gimbo Shot","config":{}}"#), None);
+        assert_eq!(read_backup(b"kein json"), None);
+    }
+}

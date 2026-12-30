@@ -1,0 +1,1597 @@
+//! The start menu: what is where (`build`), how it looks (`draw_menu`), what keys and mouse do.
+
+use std::collections::HashSet;
+
+use windows::Win32::Foundation::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::app::{Act, App, Fx};
+use crate::cfg::*;
+use crate::gfx::{Al, Rect, Surface, f, hex, rc};
+use crate::launch::Go;
+use crate::popup::Item;
+use crate::ui::{self, Field, Theme};
+use crate::util::{self, tr};
+use crate::{known, launch, search};
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Hit {
+    App(String),
+    Setting(&'static str),
+    Task(usize),
+    File(String, bool),
+    Sum(String),
+    Command(String, String),
+    Web,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum What {
+    Nothing,
+    App(String, Option<(usize, usize)>),
+    Folder(String),
+    Side(usize),
+    Hit(Hit),
+    Group(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Row,
+    Tile,
+    Head,
+    Icon,
+    Line,
+    Hint,
+}
+
+#[derive(Clone, Debug)]
+pub struct Cell {
+    /// where it is with nothing scrolled
+    pub r: Rect,
+    pub pane: usize,
+    pub kind: Kind,
+    pub what: What,
+    pub label: String,
+    pub sub: String,
+    pub new: bool,
+    pub indent: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Spot {
+    Cell(usize),
+    Power,
+    More,
+    All,
+    User,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Pane {
+    pub r: Rect,
+    pub at: f32,
+    pub full: f32,
+}
+impl Pane {
+    fn max(&self) -> f32 {
+        (self.full - self.r.h).max(0.0)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum View {
+    #[default]
+    Home,
+    All,
+}
+
+pub struct Drag {
+    pub from: (usize, usize),
+    pub cell: usize,
+    pub x: f32,
+    pub y: f32,
+    pub to: Option<(usize, usize)>,
+    pub mark: Rect,
+}
+
+#[derive(Default)]
+pub struct Menu {
+    pub h: HWND,
+    pub shown: bool,
+    pub scale: f32,
+    pub w: f32,
+    pub hgt: f32,
+    pub view: View,
+    pub q: Field,
+    pub cells: Vec<Cell>,
+    pub panes: [Pane; 3],
+    pub search: Rect,
+    pub power: Rect,
+    pub more: Rect,
+    pub all: Rect,
+    pub user: Rect,
+    pub active: Option<Spot>,
+    /// the active entry was chosen by keyboard
+    pub by_key: bool,
+    pub down: Option<(Spot, f32, f32)>,
+    pub drag: Option<Drag>,
+    pub open: HashSet<String>,
+    pub rename: Option<(What, Field)>,
+    pub mouse: (f32, f32),
+    pub bar: Option<(usize, f32)>,
+    pub surface: Option<Surface>,
+    pub closed_at: u64,
+    pub limit: f32,
+}
+
+const PAD: f32 = 8.0;
+const BAR: f32 = 38.0;
+
+impl App {
+    fn row_h(&self) -> f32 {
+        (self.cfg.icon as f32 + 10.0).max(30.0)
+    }
+    pub fn searching(&self) -> bool {
+        !self.menu.q.is_empty()
+    }
+    fn search_top(&self) -> bool {
+        match self.cfg.search_pos {
+            SearchPos::Top => true,
+            SearchPos::Bottom => !matches!(self.cfg.layout, Layout::Compact),
+            SearchPos::Auto => !matches!(self.cfg.layout, Layout::Slim | Layout::Columns),
+        }
+    }
+
+    pub fn app_name(&self, target: &str) -> String {
+        if let Some(k) = known::find(target) {
+            return k.name().into();
+        }
+        if let Some(a) = self.find_app(target) {
+            return a.name.clone();
+        }
+        if let Some(n) = self.usage.names.get(target) {
+            return n.clone();
+        }
+        let p = std::path::Path::new(target);
+        // only shortcuts and programs lose their ending
+        let cut = p.extension().is_some_and(|x| ["lnk", "url", "exe", "appref-ms"].iter().any(|k| x.eq_ignore_ascii_case(k)));
+        (if cut { p.file_stem() } else { p.file_name() }).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| target.to_string())
+    }
+
+    /// Places everything for the layout chosen; `limit` is the height of the screen.
+    pub fn build(&mut self) {
+        let c = &self.cfg;
+        let (row, side_n) = (self.row_h(), c.side.len());
+        let limit = if self.menu.limit > 0.0 { self.menu.limit } else { 1400.0 };
+        let top = self.search_top();
+        let empty = rc(0.0, 0.0, 0.0, 0.0);
+        let lines = c.side.iter().filter(|s| s.target == "-").count() as f32;
+        let m = &mut self.menu;
+        let keep = [m.panes[0].at, m.panes[1].at, m.panes[2].at];
+        (m.more, m.all, m.user) = (empty, empty, empty);
+        let rail_h = (side_n as f32 - lines) * 36.0 + lines * 13.0;
+        let mut side_kind = Kind::Icon;
+        match c.layout {
+            Layout::Slim => {
+                let (list, rail) = (270.0, 40.0);
+                m.w = PAD + list + 6.0 + rail + PAD - 2.0;
+                let extra = if c.all_button { 40.0 } else { 0.0 };
+                let want = (c.rows as f32 * row).max(rail_h + extra);
+                m.hgt = (want + 3.0 * PAD + BAR).min(limit);
+                let body = m.hgt - 3.0 * PAD - BAR;
+                let y = if top { PAD + BAR + PAD } else { PAD };
+                let sy = if top { PAD } else { PAD + body + PAD };
+                m.search = rc(PAD, sy, list, BAR);
+                let x = m.w - rail - PAD + 2.0;
+                m.power = rc(x, sy, rail, BAR);
+                m.panes[0].r = rc(PAD, y, list, body);
+                if c.all_button {
+                    m.all = rc(x, y, rail, 36.0);
+                }
+                m.panes[2].r = rc(x, y + extra, rail, body - extra);
+            }
+            Layout::Columns => {
+                let (list, side) = (300.0, 196.0);
+                m.w = PAD + list + PAD + side + PAD;
+                let foot = if c.all_button { 38.0 } else { 0.0 };
+                let head = if c.show_user { 62.0 } else { 6.0 };
+                let want = (c.rows as f32 * row + foot + PAD + BAR).max(head + rail_h + 14.0 + BAR);
+                m.hgt = (want + 2.0 * PAD).min(limit);
+                let y0 = if top { PAD + BAR + PAD } else { PAD };
+                let body = m.hgt - 3.0 * PAD - BAR - foot;
+                m.search = rc(PAD, if top { PAD } else { m.hgt - PAD - BAR }, list, BAR);
+                m.panes[0].r = rc(PAD, y0, list, body);
+                if c.all_button {
+                    m.all = rc(PAD, y0 + body, list, 34.0);
+                }
+                let x = PAD + list + PAD;
+                if c.show_user {
+                    m.user = rc(x + 6.0, PAD + 6.0, side - 12.0, 50.0);
+                }
+                m.power = rc(x + 6.0, m.hgt - PAD - BAR, side - 12.0 - 32.0, BAR - 6.0);
+                m.more = rc(m.power.right(), m.power.y, 32.0, BAR - 6.0);
+                m.panes[2].r = rc(x + 6.0, PAD + head, side - 12.0, m.hgt - 2.0 * PAD - head - BAR - 6.0);
+                side_kind = Kind::Row;
+            }
+            Layout::Grid => {
+                let side = 26.0;
+                m.w = (2.0 * side + c.columns as f32 * 100.0).max(480.0);
+                // as high as the pins need, within reason
+                let cell = c.icon.max(32) as f32 + 58.0;
+                let pins: f32 = c.pins.iter().map(|g| (g.items.len() as f32 / c.columns as f32).ceil() * cell + 32.0).sum();
+                m.hgt = (76.0 + 34.0 + pins + 60.0).clamp(500.0, 680.0).min(limit);
+                let foot = 60.0;
+                let sy = if top { 20.0 } else { m.hgt - foot - 50.0 };
+                m.search = rc(side, sy, m.w - 2.0 * side, 40.0);
+                let y = if top { 76.0 } else { 18.0 };
+                let end = if top { m.hgt - foot - 6.0 } else { m.hgt - foot - 58.0 };
+                if c.all_button {
+                    m.all = rc(m.w - side - 104.0, y, 104.0, 28.0);
+                }
+                m.panes[0].r = rc(side - 6.0, y + 34.0, m.w - 2.0 * side + 12.0, end - y - 34.0);
+                m.power = rc(m.w - side - 34.0, m.hgt - foot + 11.0, 38.0, 38.0);
+                let mut left = side - 6.0;
+                if c.show_user {
+                    m.user = rc(side - 6.0, m.hgt - foot + 9.0, 190.0, 42.0);
+                    left += 200.0;
+                }
+                m.panes[2].r = rc(left, m.hgt - foot + 11.0, m.power.x - 6.0 - left, 38.0);
+            }
+            Layout::Tiles => {
+                let (rail, list) = (48.0, 262.0);
+                m.w = rail + 10.0 + list + 14.0 + c.columns as f32 * 88.0 + 10.0;
+                m.hgt = (c.rows as f32 * row + 3.0 * PAD + BAR).max(560.0).min(limit);
+                let x = rail + 10.0;
+                m.search = rc(x, if top { 10.0 } else { m.hgt - 10.0 - BAR }, list, BAR);
+                m.panes[0].r = rc(x, if top { 10.0 + BAR + 8.0 } else { 10.0 }, list, m.hgt - 28.0 - BAR);
+                m.panes[1].r = rc(x + list + 14.0, 10.0, c.columns as f32 * 88.0, m.hgt - 20.0);
+                m.power = rc(5.0, m.hgt - 10.0 - 38.0, 38.0, 38.0);
+                m.panes[2].r = rc(5.0, 10.0, 38.0, m.hgt - 20.0 - 42.0);
+            }
+            Layout::Compact => {
+                m.w = 560.0;
+                let foot = 50.0;
+                m.hgt = (12.0 + 50.0 + 8.0 + c.rows.min(10) as f32 * row + foot + 4.0).min(limit);
+                m.search = rc(12.0, 12.0, m.w - 24.0, 50.0);
+                m.panes[0].r = rc(12.0, 70.0, m.w - 24.0, m.hgt - 70.0 - foot - 2.0);
+                m.power = rc(m.w - 50.0, m.hgt - foot + 6.0, 38.0, 38.0);
+                if c.all_button {
+                    m.all = rc(12.0, m.hgt - foot + 6.0, 38.0, 38.0);
+                }
+                let x = if c.all_button { 56.0 } else { 12.0 };
+                m.panes[2].r = rc(x, m.hgt - foot + 6.0, m.power.x - 6.0 - x, 38.0);
+            }
+        }
+        self.menu.cells.clear();
+        if self.searching() {
+            self.fill_results();
+        } else if self.menu.view == View::All || self.cfg.layout == Layout::Tiles || (self.cfg.pins.is_empty() && !self.cfg.most_used) {
+            self.fill_all();
+        } else {
+            self.fill_home();
+        }
+        if self.cfg.layout == Layout::Tiles {
+            self.fill_pins(1, true);
+        }
+        self.fill_side(side_kind);
+        let m = &mut self.menu;
+        for p in 0..3 {
+            let full = m.cells.iter().filter(|c| c.pane == p).map(|c| c.r.bottom() - m.panes[p].r.y).fold(0.0, f32::max);
+            m.panes[p].full = full;
+            m.panes[p].at = keep[p].clamp(0.0, m.panes[p].max());
+        }
+    }
+
+    fn end_of(&self, pane: usize) -> f32 {
+        let y = self.menu.panes[pane].r.y;
+        self.menu.cells.iter().filter(|c| c.pane == pane).map(|c| c.r.bottom()).fold(y, f32::max)
+    }
+    fn push_row(&mut self, pane: usize, what: What, label: String, sub: String, h: f32) -> &mut Cell {
+        let (y, p) = (self.end_of(pane), self.menu.panes[pane].r);
+        self.menu.cells.push(Cell { r: rc(p.x, y, p.w, h), pane, kind: Kind::Row, what, label, sub, new: false, indent: false });
+        self.menu.cells.last_mut().unwrap()
+    }
+    fn push_head(&mut self, pane: usize, label: &str, what: What) {
+        let first = !self.menu.cells.iter().any(|c| c.pane == pane);
+        self.push_row(pane, what, label.into(), String::new(), if first { 26.0 } else { 32.0 }).kind = Kind::Head;
+    }
+
+    fn fill_home(&mut self) {
+        let tiles = self.cfg.layout == Layout::Grid;
+        if self.cfg.most_used {
+            let v = self.most_used(if tiles { self.cfg.columns as usize } else { 5 });
+            if !v.is_empty() {
+                self.push_head(0, tr("Häufig verwendet", "Most used"), What::Nothing);
+                let v: Vec<_> = v.into_iter().map(|t| (t, None, String::new())).collect();
+                self.push_apps(0, v, tiles);
+                if self.cfg.pins.iter().any(|g| !g.items.is_empty()) && self.cfg.pins.len() == 1 && self.cfg.pins[0].name.is_empty() {
+                    self.push_head(0, tr("Angeheftet", "Pinned"), What::Nothing);
+                }
+            }
+        }
+        self.fill_pins(0, tiles);
+    }
+
+    fn fill_pins(&mut self, pane: usize, tiles: bool) {
+        let groups = self.cfg.pins.clone();
+        let many = groups.len() > 1;
+        for (g, grp) in groups.iter().enumerate() {
+            let named = !grp.name.is_empty();
+            // one group without a name needs no headline (the grid has one of its own)
+            if named || (many && g > 0) || (many && tiles && self.cfg.layout == Layout::Tiles) || (self.cfg.layout == Layout::Tiles && g == 0) {
+                self.push_head(pane, if named { &grp.name } else { tr("Angeheftet", "Pinned") }, What::Group(g));
+            }
+            let v = grp.items.iter().enumerate().map(|(i, p)| (p.target.clone(), Some((g, i)), p.name.clone())).collect();
+            self.push_apps(pane, v, tiles);
+        }
+        if groups.is_empty() && pane == 1 {
+            self.push_row(pane, What::Nothing, tr("Rechtsklick auf ein Programm heftet es hier an", "Right-click a program to pin it here").into(), String::new(), 60.0).kind = Kind::Hint;
+        }
+    }
+
+    fn push_apps(&mut self, pane: usize, v: Vec<(String, Option<(usize, usize)>, String)>, tiles: bool) {
+        let now = util::unix_now();
+        let row = self.row_h();
+        let y0 = self.end_of(pane);
+        let p = self.menu.panes[pane].r;
+        let (cw, ch) = if self.cfg.layout == Layout::Tiles { (88.0, 88.0) } else { (100.0, self.cfg.icon.max(32) as f32 + 58.0) };
+        let cols = ((p.w + 1.0) / cw).floor().max(1.0);
+        let gx = if tiles { (p.w - cols * cw) / 2.0 } else { 0.0 };
+        for (i, (t, pin, name)) in v.into_iter().enumerate() {
+            let label = if name.is_empty() { self.app_name(&t) } else { name };
+            let new = self.cfg.mark_new && self.usage.is_new(&t, now);
+            if tiles {
+                let (cx, cy) = ((i as f32) % cols, (i as f32 / cols).floor());
+                self.menu.cells.push(Cell { r: rc(p.x + gx + cx * cw, y0 + cy * ch, cw, ch), pane, kind: Kind::Tile, what: What::App(t, pin), label, sub: String::new(), new, indent: false });
+            } else {
+                self.push_row(pane, What::App(t, pin), label, String::new(), row).new = new;
+            }
+        }
+    }
+
+    fn most_used(&self, n: usize) -> Vec<String> {
+        let now = util::unix_now();
+        let mut v: Vec<(f32, &String)> = self.apps.iter().map(|a| (self.usage.weight(&a.target, now), &a.target)).filter(|x| x.0 > 0.2 && !self.cfg.is_pinned(x.1)).collect();
+        v.sort_by(|a, b| b.0.total_cmp(&a.0));
+        v.into_iter().take(n).map(|x| x.1.clone()).collect()
+    }
+
+    fn fill_all(&mut self) {
+        if self.apps.is_empty() {
+            let t = if self.ready { tr("Windows meldet gerade keine Programme", "Windows reports no programs right now") } else { tr("Programme werden gelesen …", "Reading programs …") };
+            self.push_row(0, What::Nothing, t.into(), String::new(), 60.0).kind = Kind::Hint;
+            return;
+        }
+        // folders stand among the programs under their own name
+        enum E<'a> {
+            App(&'a crate::apps::App),
+            Folder(&'a str),
+        }
+        let apps = std::mem::take(&mut self.apps);
+        let mut v: Vec<(String, E)> = Vec::new();
+        let mut seen = HashSet::new();
+        for a in &apps {
+            if a.folder.is_empty() {
+                v.push((a.key.clone(), E::App(a)));
+            } else if seen.insert(a.folder.as_str()) {
+                v.push((util::fold(&a.folder), E::Folder(&a.folder)));
+            }
+        }
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        let (row, now) = (self.row_h(), util::unix_now());
+        let mut last = None;
+        for (k, e) in &v {
+            let c = k.chars().next().filter(|c| c.is_alphabetic()).map(|c| c.to_uppercase().next().unwrap_or(c)).unwrap_or('#');
+            if last != Some(c) {
+                last = Some(c);
+                self.push_head(0, &c.to_string(), What::Nothing);
+            }
+            match e {
+                E::App(a) => {
+                    let new = self.cfg.mark_new && self.usage.is_new(&a.target, now);
+                    self.push_row(0, What::App(a.target.clone(), None), a.name.clone(), String::new(), row).new = new;
+                }
+                E::Folder(f) => {
+                    let inside: Vec<_> = apps.iter().filter(|a| a.folder == *f).collect();
+                    let new = self.cfg.mark_new && inside.iter().any(|a| self.usage.is_new(&a.target, now));
+                    let open = self.menu.open.contains(*f);
+                    self.push_row(0, What::Folder(f.to_string()), f.to_string(), String::new(), row).new = new && !open;
+                    if open {
+                        for a in inside {
+                            let new = self.cfg.mark_new && self.usage.is_new(&a.target, now);
+                            let c = self.push_row(0, What::App(a.target.clone(), None), a.name.clone(), String::new(), row);
+                            c.new = new;
+                            c.indent = true;
+                        }
+                    }
+                }
+            }
+        }
+        self.apps = apps;
+    }
+
+    fn fill_side(&mut self, kind: Kind) {
+        let p = self.menu.panes[2].r;
+        let across = matches!(self.cfg.layout, Layout::Grid | Layout::Compact);
+        let side = self.cfg.side.clone();
+        let len = |s: &Side| match (s.target == "-", kind == Kind::Row, across) {
+            (true, _, _) => 13.0,
+            (_, true, _) => 34.0,
+            (_, _, true) => 40.0,
+            _ => 36.0,
+        };
+        let total: f32 = side.iter().map(len).sum();
+        // icons stand at the end next to the power button, a list begins at the top
+        let mut at = if across { (p.w - total).max(0.0) } else if kind == Kind::Row { 0.0 } else { (p.h - total).max(0.0) };
+        if across && self.cfg.layout == Layout::Compact {
+            at = 0.0;
+        }
+        for (i, s) in side.iter().enumerate() {
+            let l = len(s);
+            if across && at + l > p.w {
+                break;
+            }
+            let r = if across { rc(p.x + at, p.y, l, p.h) } else { rc(p.x, p.y + at, p.w, l) };
+            at += l;
+            let line = s.target == "-";
+            let label = if line { String::new() } else if s.name.is_empty() { self.app_name(&s.target) } else { s.name.clone() };
+            self.menu.cells.push(Cell { r, pane: 2, kind: if line { Kind::Line } else { kind }, what: if line { What::Nothing } else { What::Side(i) }, label, sub: String::new(), new: false, indent: false });
+        }
+    }
+
+    // ------------------------------------------------------------ search
+
+    fn fill_results(&mut self) {
+        let text = self.menu.q.text();
+        let q = util::fold(text.trim());
+        let row = self.row_h();
+        let now = util::unix_now();
+        let mut apps: Vec<(i32, String, String)> = self
+            .apps
+            .iter()
+            .filter_map(|a| Some((search::score(&q, &a.key)? + (self.usage.weight(&a.target, now) * 30.0).min(150.0) as i32, a.target.clone(), a.name.clone())))
+            .collect();
+        // pins may lead to programs outside the Start menu, or carry an own name
+        for p in self.cfg.pins.iter().flat_map(|g| &g.items) {
+            let n = if p.name.is_empty() { self.app_name(&p.target) } else { p.name.clone() };
+            let k = util::fold(&n);
+            if !apps.iter().any(|a| util::fold(&a.2) == k) {
+                if let Some(s) = search::score(&q, &k) {
+                    apps.push((s, p.target.clone(), n));
+                }
+            }
+        }
+        apps.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
+        // guesses only when nothing fits properly
+        if apps.first().is_some_and(|a| a.0 > 160) {
+            apps.retain(|a| a.0 > 100);
+        }
+        let mut seen = HashSet::new();
+        apps.retain(|a| seen.insert(util::fold(&a.2)));
+
+        if let Some(v) = search::calc(&text) {
+            let s = search::show_number(v);
+            self.push_row(0, What::Hit(Hit::Sum(s.clone())), format!("= {s}"), tr("Eingabe kopiert das Ergebnis", "Enter copies the result").into(), row.max(42.0));
+        }
+        let cmd = search::command(&text);
+        let sure = apps.first().is_some_and(|a| a.0 >= 600);
+        if let (Some((file, args)), false) = (&cmd, sure) {
+            self.push_row(0, What::Hit(Hit::Command(file.clone(), args.clone())), text.trim().to_string(), tr("Ausführen", "Run").into(), row.max(42.0));
+        }
+        if !apps.is_empty() {
+            self.push_head(0, tr("Programme", "Programs"), What::Nothing);
+            for (_, t, n) in apps.into_iter().take(8) {
+                self.push_row(0, What::Hit(Hit::App(t)), n, String::new(), row);
+            }
+        }
+        if self.cfg.find_settings {
+            let mut v: Vec<(i32, Hit, String)> = Vec::new();
+            for (uri, de, en, more) in search::SETTINGS {
+                let name = tr(de, en);
+                // the other words count, but less than the name
+                let s = search::score(&q, &util::fold(name)).or_else(|| if q.chars().count() < 3 { None } else { search::score(&q, &util::fold(&format!("{de} {en} {more}"))).filter(|s| *s > 150).map(|s| s / 2) });
+                if let Some(s) = s.filter(|_| q.chars().count() >= 2) {
+                    v.push((s, Hit::Setting(uri), name.to_string()));
+                }
+            }
+            if q.chars().count() >= 3 {
+                v.extend(self.tasks.iter().enumerate().filter_map(|(i, t)| search::score(&q, &t.key).filter(|s| *s > 150).map(|s| (s - 30, Hit::Task(i), t.name.clone()))));
+            }
+            v.sort_by(|a, b| b.0.cmp(&a.0));
+            if !v.is_empty() {
+                self.push_head(0, tr("Einstellungen", "Settings"), What::Nothing);
+                for (_, h, n) in v.into_iter().take(5) {
+                    self.push_row(0, What::Hit(h), n, String::new(), row);
+                }
+            }
+        }
+        if self.cfg.find_files && q.chars().count() >= 2 {
+            let v = self.finder.best(&q, 12);
+            let complete = self.finder.files.lock().unwrap().complete;
+            if !v.is_empty() || !complete {
+                self.push_head(0, if complete { tr("Dateien", "Files") } else { tr("Dateien · suche noch …", "Files · still searching …") }, What::Nothing);
+            }
+            for (p, dir) in v {
+                let n = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let sub = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+                self.push_row(0, What::Hit(Hit::File(p.to_string_lossy().into_owned(), dir)), n, sub, row.max(42.0));
+            }
+        }
+        if let (Some((file, args)), true) = (cmd, sure) {
+            self.push_row(0, What::Hit(Hit::Command(file, args)), text.trim().to_string(), tr("Ausführen", "Run").into(), row.max(42.0));
+        }
+        if self.cfg.find_web && search::calc(&text).is_none() {
+            let l = format!("{} {}", tr("Im Web suchen mit", "Search the web with"), search::engine_name(self.cfg.engine));
+            self.push_row(0, What::Hit(Hit::Web), l, String::new(), row);
+        }
+        if self.menu.cells.is_empty() {
+            self.push_row(0, What::Nothing, tr("Nichts gefunden", "Nothing found").into(), String::new(), 60.0).kind = Kind::Hint;
+        }
+    }
+
+    /// The text changed: new hits, the first one chosen.
+    pub fn typed(&mut self) {
+        if self.searching() {
+            if self.cfg.find_files && self.menu.q.text().trim().chars().count() >= 2 && !self.demo {
+                let folders = self.cfg.folders.iter().filter_map(|f| known::folder_of(f)).collect();
+                self.finder.start(folders, self.main, crate::app::WM_FILES);
+            }
+            self.want_tasks();
+        }
+        self.menu.panes[0].at = 0.0;
+        self.build();
+        self.menu.active = if self.searching() { self.menu.cells.iter().position(|c| c.pane == 0 && selectable(c)).map(Spot::Cell) } else { None };
+        self.menu.by_key = true;
+        self.repaint_menu();
+    }
+
+    /// Files came in: the list grows, the choice stays where it was.
+    pub fn more_files(&mut self) {
+        if !self.menu.shown || !self.searching() {
+            return;
+        }
+        let old = self.active_cell().map(|c| c.what.clone());
+        self.build();
+        if let Some(w) = old {
+            self.menu.active = self.menu.cells.iter().position(|c| c.what == w).or_else(|| self.menu.cells.iter().position(selectable)).map(Spot::Cell);
+        } else if self.menu.active.is_none() {
+            self.menu.active = self.menu.cells.iter().position(|c| c.pane == 0 && selectable(c)).map(Spot::Cell);
+        }
+        self.repaint_menu();
+    }
+
+    fn active_cell(&self) -> Option<&Cell> {
+        match self.menu.active {
+            Some(Spot::Cell(i)) => self.menu.cells.get(i),
+            _ => None,
+        }
+    }
+
+    // ------------------------------------------------------------ geometry
+
+    pub fn spot_rect(&self, s: Spot) -> Rect {
+        let m = &self.menu;
+        match s {
+            Spot::Cell(i) => m.cells.get(i).map_or(rc(0.0, 0.0, 0.0, 0.0), |c| rc(c.r.x, c.r.y - m.panes[c.pane].at, c.r.w, c.r.h)),
+            Spot::Power => m.power,
+            Spot::More => m.more,
+            Spot::All => m.all,
+            Spot::User => m.user,
+        }
+    }
+    fn hit(&self, x: f32, y: f32) -> Option<Spot> {
+        let m = &self.menu;
+        for (s, r) in [(Spot::Power, m.power), (Spot::More, m.more), (Spot::All, m.all), (Spot::User, m.user)] {
+            if r.has(x, y) {
+                return Some(s);
+            }
+        }
+        (0..m.cells.len()).find(|i| m.panes[m.cells[*i].pane].r.has(x, y) && selectable(&m.cells[*i]) && self.spot_rect(Spot::Cell(*i)).has(x, y)).map(Spot::Cell)
+    }
+
+    fn show_active(&mut self) {
+        if let Some(Spot::Cell(i)) = self.menu.active {
+            let Some(c) = self.menu.cells.get(i) else { return };
+            let (r, k) = (c.r, c.pane);
+            // the headline above comes along
+            let up = if i > 0 && self.menu.cells[i - 1].kind == Kind::Head && self.menu.cells[i - 1].pane == k { self.menu.cells[i - 1].r.h } else { 0.0 };
+            let p = &mut self.menu.panes[k];
+            if r.y - up - p.at < p.r.y {
+                p.at = r.y - up - p.r.y;
+            } else if r.bottom() - p.at > p.r.bottom() {
+                p.at = r.bottom() - p.r.bottom();
+            }
+            p.at = p.at.clamp(0.0, p.max());
+        }
+    }
+
+    /// Arrow keys: the nearest entry in that direction, whatever the layout.
+    fn go(&mut self, dx: f32, dy: f32) {
+        let mut all: Vec<Spot> = (0..self.menu.cells.len()).filter(|i| selectable(&self.menu.cells[*i])).map(Spot::Cell).collect();
+        for (s, r) in [(Spot::All, self.menu.all), (Spot::User, self.menu.user), (Spot::Power, self.menu.power), (Spot::More, self.menu.more)] {
+            if r.w > 0.0 {
+                all.push(s);
+            }
+        }
+        // in full height, as if nothing were scrolled away
+        let full = |s: Spot| match s {
+            Spot::Cell(i) => self.menu.cells[i].r,
+            s => self.spot_rect(s),
+        };
+        let Some(from) = self.menu.active.filter(|a| all.contains(a)) else {
+            self.menu.active = if dy < 0.0 { all.iter().rev().find(|s| matches!(s, Spot::Cell(i) if self.menu.cells[*i].pane == 0)).copied() } else { all.first().copied() };
+            self.show_active();
+            return;
+        };
+        let pane = |s: Spot| if let Spot::Cell(i) = s { self.menu.cells[i].pane } else { 9 };
+        let a = full(from);
+        let (ax, ay) = (a.x + a.w / 2.0, self.spot_rect(from).y + a.h / 2.0);
+        let mut best: Option<(f32, Spot)> = None;
+        for s in all.iter().copied().filter(|s| *s != from) {
+            // inside one list by its own order, to another one by what is on the screen
+            let same = pane(s) == pane(from) && pane(s) != 9;
+            let (r, cy) = if same { (full(s), a.y + a.h / 2.0) } else { (self.spot_rect(s), ay) };
+            let (x, y) = (r.x + r.w / 2.0 - ax, r.y + r.h / 2.0 - cy);
+            let (along, off) = if dx != 0.0 { (x * dx, y.abs()) } else { (y * dy, (r.x - ax).max(ax - r.right()).max(0.0) * 4.0 + x.abs() * 0.2) };
+            if along < 4.0 || (dy != 0.0 && !same && off > 200.0) {
+                continue;
+            }
+            let d = along + off * if dx != 0.0 { 3.0 } else { 1.0 } + if same { 0.0 } else { 60.0 };
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, s));
+            }
+        }
+        if let Some((_, s)) = best {
+            self.menu.active = Some(s);
+            self.show_active();
+        }
+    }
+
+    // ------------------------------------------------------------ doing
+
+    pub fn repaint_menu(&self) {
+        if self.menu.shown {
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.menu.h), None, false);
+            }
+        }
+    }
+
+    fn start(&mut self, target: &str, g: Go) {
+        if !matches!(g, Go::Properties(_) | Go::Show(_)) {
+            self.usage.hit(target, util::unix_now());
+            self.fx.push(Fx::SaveUsage);
+        }
+        self.fx.push(Fx::Hide);
+        self.fx.push(Fx::Go(g));
+    }
+    pub fn launch(&mut self, target: &str, admin: bool) {
+        self.start(target, if admin { Go::Admin(target.into()) } else { Go::Open(target.into()) });
+    }
+
+    fn act_cell(&mut self, i: usize, admin: bool) {
+        let Some(c) = self.menu.cells.get(i) else { return };
+        let r = self.spot_rect(Spot::Cell(i));
+        match c.what.clone() {
+            What::App(t, _) | What::Hit(Hit::App(t)) => self.launch(&t, admin),
+            What::Folder(f) => {
+                if !self.menu.open.remove(&f) {
+                    self.menu.open.insert(f);
+                }
+                self.build();
+            }
+            What::Side(n) => {
+                let Some(s) = self.cfg.side.get(n).cloned() else { return };
+                match known::folder_of(&s.target).filter(|_| s.menu) {
+                    Some(d) => self.folder_popup(d, r),
+                    None => self.start(&s.target, if admin { Go::Admin(s.target.clone()) } else { Go::Open(s.target.clone()) }),
+                }
+            }
+            What::Hit(h) => {
+                let g = match h {
+                    Hit::Setting(u) => Go::Run(format!("ms-settings:{u}"), String::new()),
+                    Hit::Task(i) => match self.tasks.get(i) {
+                        Some(t) => Go::Task(t.id.clone()),
+                        None => return,
+                    },
+                    Hit::File(p, _) => Go::Open(p),
+                    Hit::Sum(s) => Go::Copy(s),
+                    Hit::Command(f, a) if a.is_empty() && admin => Go::Admin(f),
+                    Hit::Command(f, a) => Go::Run(f, a),
+                    Hit::Web => Go::Run(search::web(self.cfg.engine, &self.menu.q.text()), String::new()),
+                    Hit::App(_) => return,
+                };
+                self.fx.push(Fx::Hide);
+                self.fx.push(Fx::Go(g));
+            }
+            What::Group(_) | What::Nothing => {}
+        }
+    }
+
+    fn act_spot(&mut self, s: Spot, admin: bool) {
+        match s {
+            Spot::Cell(i) => self.act_cell(i, admin),
+            Spot::Power if self.cfg.power != PowerDo::Menu => {
+                self.fx.push(Fx::Hide);
+                self.fx.push(Fx::Power(self.cfg.power, false));
+            }
+            Spot::Power | Spot::More => self.power_popup(s),
+            Spot::All => self.toggle_all(),
+            Spot::User => self.user_popup(),
+        }
+    }
+    pub fn toggle_all(&mut self) {
+        self.menu.view = if self.menu.view == View::All { View::Home } else { View::All };
+        self.menu.q.clear();
+        self.menu.panes[0].at = 0.0;
+        self.menu.active = None;
+        self.build();
+        self.repaint_menu();
+    }
+
+    fn power_popup(&mut self, s: Spot) {
+        let r = self.spot_rect(s);
+        let v = power_items();
+        self.open_popup(v, r, "");
+    }
+    fn user_popup(&mut self) {
+        let r = self.menu.user;
+        let v = vec![
+            Item::new('\u{E77B}', tr("Kontoeinstellungen", "Account settings"), Act::Go(Go::Run("ms-settings:yourinfo".into(), String::new()))),
+            Item::new('\u{E72E}', tr("Sperren", "Lock"), Act::Power(PowerDo::Lock, false)).line(),
+            Item::new('\u{F3B1}', tr("Abmelden", "Sign out"), Act::Power(PowerDo::SignOut, false)),
+        ];
+        self.open_popup(v, r, "");
+    }
+
+    /// The menu of the right mouse button.
+    pub fn context(&mut self, s: Option<Spot>, at: Rect) {
+        let mut v: Vec<Item> = Vec::new();
+        let mut title = String::new();
+        match s {
+            Some(Spot::Cell(i)) => {
+                let c = self.menu.cells[i].clone();
+                title = c.label.clone();
+                match c.what {
+                    What::App(t, pin) => self.app_items(&mut v, &t, pin),
+                    What::Hit(Hit::App(t)) => self.app_items(&mut v, &t, None),
+                    What::Hit(Hit::File(p, dir)) => {
+                        v.push(Item::new('\u{E8E5}', tr("Öffnen", "Open"), Act::Go(Go::Open(p.clone()))));
+                        v.push(Item::new('\u{E838}', tr("Im Ordner zeigen", "Show in folder"), Act::Go(Go::Show(p.clone()))));
+                        v.push(Item::new('\u{E8C8}', tr("Pfad kopieren", "Copy path"), Act::Go(Go::Copy(p.clone()))));
+                        v.push(self.pin_item(&p).line());
+                        if dir {
+                            v.push(Item::new('\u{E8A9}', tr("In die Symbolleiste", "Add to side bar"), Act::SideAdd(p)));
+                        }
+                    }
+                    What::Side(n) => self.side_items(&mut v, n),
+                    What::Group(g) => {
+                        v.push(Item::new('\u{E8AC}', tr("Umbenennen", "Rename"), Act::RenameGroup(g)));
+                        if g > 0 {
+                            v.push(Item::new('\u{E70E}', tr("Nach oben", "Move up"), Act::GroupUp(g)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Some(Spot::Power | Spot::More) => return self.power_popup(Spot::Power),
+            _ => {}
+        }
+        if v.is_empty() {
+            title.clear();
+            for (l, g, n) in crate::settings::layouts() {
+                v.push(Item::new(g, n, Act::set(move |c| c.layout = l)).check(self.cfg.layout == l));
+            }
+        }
+        v.push(Item::new('\u{E713}', tr("Gimbo Start einstellen", "Gimbo Start settings"), Act::Settings(0)).line());
+        self.open_popup(v, at, &title);
+    }
+
+    fn pin_item(&self, t: &str) -> Item {
+        if self.cfg.is_pinned(t) { Item::new('\u{E77A}', tr("Lösen", "Unpin"), Act::Unpin(t.into())) } else { Item::new('\u{E718}', tr("Anheften", "Pin"), Act::Pin(t.into())) }
+    }
+
+    fn app_items(&mut self, v: &mut Vec<Item>, t: &str, pin: Option<(usize, usize)>) {
+        let is_dir = !crate::apps::is_packaged(t) && known::find(t).is_none() && std::path::Path::new(&util::expand(t)).is_dir();
+        let id = self.find_app(t).map(|a| a.aumid.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| {
+            // a pin beside the Start menu: the program of the same name
+            let k = util::fold(&self.app_name(t));
+            self.apps.iter().find(|a| a.key == k).map(|a| a.aumid.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| crate::apps::aumid_of(t))
+        });
+        for (n, p) in crate::apps::recent(&id).into_iter().take(6) {
+            let mut i = Item::new('\u{E8A5}', &n, Act::Go(Go::Open(p.clone())));
+            i.icon = p;
+            v.push(i);
+        }
+        let first = v.len();
+        v.push(Item::new('\u{E8E5}', tr("Öffnen", "Open"), Act::Launch(t.into(), false)));
+        if first > 0 {
+            v[first].sep = true;
+        }
+        if is_dir {
+            v.push(Item::new('\u{E8B7}', tr("Inhalt als Menü", "Contents as a menu"), Act::Drill(util::expand(t).into())));
+        } else {
+            v.push(Item::new('\u{E7EF}', tr("Als Administrator", "As administrator"), Act::Launch(t.into(), true)));
+        }
+        if !crate::apps::is_packaged(t) {
+            v.push(Item::new('\u{E838}', tr("Im Ordner zeigen", "Show in folder"), Act::Go(Go::Show(t.into()))));
+        }
+        v.push(self.pin_item(t).line());
+        if let Some(p) = pin {
+            v.push(Item::new('\u{E8AC}', tr("Umbenennen", "Rename"), Act::Rename(p.0, p.1)));
+            if self.cfg.pins.iter().map(|g| g.items.len()).sum::<usize>() > 1 {
+                v.push(Item::new('\u{E8F4}', tr("In neue Gruppe", "Into a new group"), Act::NewGroup(p.0, p.1)));
+            }
+        }
+        if self.cfg.side.iter().any(|s| s.target.eq_ignore_ascii_case(t)) {
+            v.push(Item::new('\u{E738}', tr("Aus der Symbolleiste", "Remove from side bar"), Act::SideRemove(t.into())));
+        } else {
+            v.push(Item::new('\u{E8A9}', tr("In die Symbolleiste", "Add to side bar"), Act::SideAdd(t.into())));
+        }
+        if !is_dir {
+            v.push(Item::new('\u{E74D}', tr("Deinstallieren …", "Uninstall …"), Act::Go(Go::Run("ms-settings:appsfeatures".into(), String::new()))).line());
+        }
+        if !crate::apps::is_packaged(t) {
+            v.push(Item::new('\u{E946}', tr("Eigenschaften", "Properties"), Act::Go(Go::Properties(t.into()))));
+        }
+    }
+
+    fn side_items(&mut self, v: &mut Vec<Item>, n: usize) {
+        let Some(s) = self.cfg.side.get(n).cloned() else { return };
+        v.push(Item::new('\u{E8E5}', tr("Öffnen", "Open"), Act::Launch(s.target.clone(), false)));
+        let runs = matches!(known::find(&s.target), Some(k) if matches!(k.open, known::Open::Run(f, _) if f.ends_with(".exe") && f != "explorer.exe"));
+        let folder = known::folder_of(&s.target).filter(|_| !runs && !crate::apps::is_packaged(&s.target)).filter(|d| d.is_dir());
+        if runs || (folder.is_none() && known::find(&s.target).is_none()) {
+            v.push(Item::new('\u{E7EF}', tr("Als Administrator", "As administrator"), Act::Launch(s.target.clone(), true)));
+        }
+        if let Some(d) = folder {
+            v.push(Item::new('\u{E8B7}', tr("Inhalt als Menü", "Contents as a menu"), Act::Drill(d)));
+            v.push(Item::new('\u{E8FD}', tr("Immer als Menü öffnen", "Always open as a menu"), Act::SideMenu(s.target.clone())).check(s.menu).line());
+        }
+        if n > 0 {
+            v.push(Item::new('\u{E70E}', tr("Weiter nach oben", "Move up"), Act::SideMove(s.target.clone(), -1)));
+        }
+        if n + 1 < self.cfg.side.len() {
+            v.push(Item::new('\u{E70D}', tr("Weiter nach unten", "Move down"), Act::SideMove(s.target.clone(), 1)));
+        }
+        v.push(Item::new('\u{E738}', tr("Entfernen", "Remove"), Act::SideRemove(s.target)));
+    }
+
+    // ------------------------------------------------------------ keyboard
+
+    pub fn menu_key(&mut self, vk: VIRTUAL_KEY) {
+        let m = ui::mods();
+        if self.menu.rename.is_some() {
+            match vk {
+                VK_RETURN | VK_TAB => self.finish_rename(true),
+                VK_ESCAPE => self.finish_rename(false),
+                _ => {
+                    if let Some((_, f)) = &mut self.menu.rename {
+                        f.key(vk, &m);
+                    }
+                }
+            }
+            return self.repaint_menu();
+        }
+        let grid = self.cfg.layout == Layout::Grid || self.cfg.layout == Layout::Tiles;
+        // left and right move in the text only while someone is writing in it
+        let in_text = self.searching() && !(vk == VK_RIGHT && self.menu.q.at_end()) && !(grid && self.menu.active.is_none());
+        match vk {
+            VK_ESCAPE => {
+                if self.searching() {
+                    self.menu.q.clear();
+                    self.typed();
+                } else if self.menu.view == View::All {
+                    self.toggle_all();
+                } else {
+                    self.fx.push(Fx::Hide);
+                }
+            }
+            VK_RETURN => {
+                if let Some(s) = self.menu.active {
+                    self.act_spot(s, m.ctrl && m.shift);
+                }
+            }
+            VK_DOWN => self.go(0.0, 1.0),
+            VK_UP => self.go(0.0, -1.0),
+            VK_RIGHT if !in_text => self.go(1.0, 0.0),
+            VK_LEFT if !in_text => self.go(-1.0, 0.0),
+            VK_NEXT | VK_PRIOR => {
+                let n = (self.menu.panes[0].r.h / self.row_h()) as i32 - 1;
+                for _ in 0..n.max(1) {
+                    self.go(0.0, if vk == VK_NEXT { 1.0 } else { -1.0 });
+                }
+            }
+            VK_TAB => self.next_area(m.shift),
+            VK_APPS | VK_F10 if vk == VK_APPS || m.shift => {
+                if let Some(s) = self.menu.active {
+                    let r = self.spot_rect(s);
+                    self.context(Some(s), r);
+                }
+            }
+            VK_F2 => {
+                if let Some(What::App(_, Some(p))) = self.active_cell().map(|c| c.what.clone()) {
+                    self.do_act(Act::Rename(p.0, p.1));
+                }
+            }
+            _ => {
+                if self.menu.q.key(vk, &m) == Some(true) {
+                    return self.typed();
+                }
+            }
+        }
+        self.menu.by_key = true;
+        self.repaint_menu();
+    }
+
+    /// Tab: list → pins → side bar → power, and round again.
+    fn next_area(&mut self, back: bool) {
+        let mut v: Vec<Spot> = Vec::new();
+        for p in 0..3 {
+            v.extend(self.menu.cells.iter().position(|c| c.pane == p && selectable(c)).map(Spot::Cell));
+        }
+        for (s, r) in [(Spot::All, self.menu.all), (Spot::Power, self.menu.power)] {
+            if r.w > 0.0 {
+                v.push(s);
+            }
+        }
+        if v.is_empty() {
+            return;
+        }
+        let at = self.menu.active.and_then(|a| v.iter().position(|s| *s == a || matches!((*s, a), (Spot::Cell(i), Spot::Cell(j)) if self.menu.cells[i].pane == self.menu.cells[j].pane)));
+        let n = v.len();
+        self.menu.active = Some(v[match at {
+            None => 0,
+            Some(i) if back => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+        }]);
+        self.show_active();
+    }
+
+    pub fn menu_char(&mut self, u: u16) {
+        if let Some((_, f)) = &mut self.menu.rename {
+            f.char(u);
+            self.repaint_menu();
+        } else if !(self.menu.q.is_empty() && u == 32) && self.menu.q.char(u) {
+            self.typed();
+        }
+    }
+
+    pub fn finish_rename(&mut self, keep: bool) {
+        let Some((w, f)) = self.menu.rename.take() else { return };
+        if keep {
+            let t = f.text().trim().to_string();
+            match w {
+                What::App(target, Some((g, i))) => {
+                    let own = self.app_name(&target);
+                    if let Some(p) = self.cfg.pins.get_mut(g).and_then(|g| g.items.get_mut(i)).filter(|p| p.target == target) {
+                        p.name = if t == own { String::new() } else { t };
+                    }
+                }
+                What::Group(g) => {
+                    if let Some(g) = self.cfg.pins.get_mut(g) {
+                        g.name = t;
+                    }
+                }
+                _ => {}
+            }
+            self.changed();
+        }
+        self.build();
+        self.repaint_menu();
+    }
+
+    // ------------------------------------------------------------ mouse
+
+    fn bar_rect(&self, p: usize) -> Option<(Rect, Rect)> {
+        let k = &self.menu.panes[p];
+        if k.max() <= 0.5 || k.r.w < 60.0 {
+            return None;
+        }
+        let track = rc(k.r.right() - 8.0, k.r.y + 2.0, 8.0, k.r.h - 4.0);
+        let h = (track.h * k.r.h / k.full).max(28.0);
+        Some((track, rc(track.x, track.y + (track.h - h) * k.at / k.max(), 8.0, h)))
+    }
+
+    pub fn menu_mouse(&mut self, msg: u32, x: f32, y: f32) {
+        let moved = (x, y) != self.menu.mouse;
+        self.menu.mouse = (x, y);
+        match msg {
+            WM_MOUSEMOVE => {
+                if let Some((p, off)) = self.menu.bar {
+                    if let Some((track, thumb)) = self.bar_rect(p) {
+                        let k = &mut self.menu.panes[p];
+                        k.at = ((y - off - track.y) / (track.h - thumb.h).max(1.0) * (k.full - k.r.h)).clamp(0.0, (k.full - k.r.h).max(0.0));
+                    }
+                    return self.repaint_menu();
+                }
+                if self.menu.drag.is_some() {
+                    return self.drag_to(x, y);
+                }
+                if let Some((Spot::Cell(i), dx, dy)) = self.menu.down {
+                    if (x - dx).abs() + (y - dy).abs() > 7.0 && !self.searching() {
+                        if let What::App(_, Some(from)) = self.menu.cells[i].what {
+                            self.menu.drag = Some(Drag { from, cell: i, x, y, to: None, mark: rc(0.0, 0.0, 0.0, 0.0) });
+                            return self.drag_to(x, y);
+                        }
+                    }
+                }
+                // a menu opening under a resting pointer keeps the keyboard's choice
+                if moved {
+                    let s = self.hit(x, y);
+                    if s != self.menu.active || self.menu.by_key {
+                        if s.is_some() || !self.searching() {
+                            self.menu.active = s;
+                            self.menu.by_key = false;
+                        }
+                        self.repaint_menu();
+                    }
+                }
+            }
+            WM_LBUTTONDOWN => {
+                if self.menu.rename.is_some() {
+                    self.finish_rename(true);
+                }
+                for p in 0..3 {
+                    if let Some((track, thumb)) = self.bar_rect(p).filter(|b| b.0.has(x, y)) {
+                        let off = if thumb.has(x, y) { y - thumb.y } else { thumb.h / 2.0 };
+                        self.menu.bar = Some((p, off));
+                        let _ = track;
+                        return self.menu_mouse(WM_MOUSEMOVE, x, y);
+                    }
+                }
+                self.menu.down = self.hit(x, y).map(|s| (s, x, y));
+                if self.menu.search.has(x, y) {
+                    let (r, k) = (self.search_text(), self.search_font());
+                    if x > self.menu.search.right() - 36.0 && self.searching() {
+                        self.menu.q.clear();
+                        return self.typed();
+                    }
+                    self.menu.q.click(&mut self.gfx, r, k, x);
+                }
+                self.repaint_menu();
+            }
+            WM_LBUTTONUP => {
+                self.menu.bar = None;
+                if let Some(d) = self.menu.drag.take() {
+                    self.menu.down = None;
+                    if let Some(to) = d.to {
+                        if self.cfg.move_pin(d.from, to) {
+                            self.changed();
+                        }
+                    }
+                    self.build();
+                    return self.repaint_menu();
+                }
+                let s = self.hit(x, y);
+                if let Some((d, _, _)) = self.menu.down.take() {
+                    if s == Some(d) {
+                        // the arrow at the end of a row opens its menu
+                        if let Spot::Cell(i) = d {
+                            let r = self.spot_rect(d);
+                            if has_arrow(&self.menu.cells[i]) && x > r.right() - 34.0 {
+                                self.context(Some(d), r);
+                                return self.repaint_menu();
+                            }
+                        }
+                        let m = ui::mods();
+                        self.act_spot(d, m.ctrl && m.shift);
+                    }
+                }
+                self.repaint_menu();
+            }
+            WM_RBUTTONUP => {
+                let s = self.hit(x, y).or_else(|| self.head_at(x, y));
+                self.menu.active = s.filter(|s| !matches!(s, Spot::Cell(i) if self.menu.cells[*i].kind == Kind::Head));
+                self.context(s, rc(x, y, 0.0, 0.0));
+                self.repaint_menu();
+            }
+            WM_MOUSELEAVE_ => {
+                if self.menu.drag.is_none() && !self.menu.by_key && !self.searching() && self.menu.active.is_some() && !self.popup.shown {
+                    self.menu.active = None;
+                    self.repaint_menu();
+                }
+            }
+            _ => {}
+        }
+    }
+    fn head_at(&self, x: f32, y: f32) -> Option<Spot> {
+        let m = &self.menu;
+        (0..m.cells.len()).find(|i| matches!(m.cells[*i].what, What::Group(_)) && m.panes[m.cells[*i].pane].r.has(x, y) && self.spot_rect(Spot::Cell(*i)).has(x, y)).map(Spot::Cell)
+    }
+
+    pub fn menu_wheel(&mut self, delta: f32, x: f32, y: f32) {
+        let p = (0..3).find(|p| self.menu.panes[*p].r.has(x, y)).filter(|p| self.menu.panes[*p].max() > 0.0).unwrap_or(0);
+        let k = &mut self.menu.panes[p];
+        let old = k.at;
+        k.at = (k.at - delta * 72.0).clamp(0.0, k.max());
+        if old != k.at {
+            if !self.menu.by_key {
+                self.menu.active = self.hit(x, y);
+            }
+            self.repaint_menu();
+        }
+    }
+
+    /// Finds the gap between the pins next to the pointer.
+    fn drag_to(&mut self, x: f32, y: f32) {
+        let mut best: Option<(f32, (usize, usize), Rect)> = None;
+        for (i, c) in self.menu.cells.iter().enumerate() {
+            let r = self.spot_rect(Spot::Cell(i));
+            let (at, tile) = match (&c.what, c.kind) {
+                (What::App(_, Some(at)), k) => (*at, k == Kind::Tile),
+                (What::Group(g), _) => {
+                    // onto a headline: to the front of the group
+                    if r.has(x, y) {
+                        best = Some((-1.0, (*g, 0), rc(r.x + 4.0, r.bottom() - 2.0, r.w - 8.0, 2.0)));
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            let (d, after, mark) = if tile {
+                let after = x > r.x + r.w / 2.0;
+                let mx = if after { r.right() } else { r.x };
+                (((mx - x).powi(2) + (r.y + r.h / 2.0 - y).powi(2)).sqrt(), after, rc(mx - 1.0, r.y + 8.0, 2.0, r.h - 16.0))
+            } else {
+                let after = y > r.y + r.h / 2.0;
+                let my = if after { r.bottom() } else { r.y };
+                ((my - y).abs(), after, rc(r.x + 4.0, my - 1.0, r.w - 8.0, 2.0))
+            };
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, (at.0, at.1 + after as usize), mark));
+            }
+        }
+        // at the edge the list moves on
+        for p in 0..2 {
+            let k = &mut self.menu.panes[p];
+            if x >= k.r.x && x < k.r.right() {
+                let step = if y < k.r.y + 18.0 { -8.0 } else if y > k.r.bottom() - 18.0 { 8.0 } else { 0.0 };
+                k.at = (k.at + step).clamp(0.0, k.max());
+            }
+        }
+        let inside = x > -30.0 && y > -30.0 && x < self.menu.w + 30.0 && y < self.menu.hgt + 30.0;
+        if let Some(d) = &mut self.menu.drag {
+            (d.x, d.y) = (x, y);
+            d.to = best.filter(|_| inside).map(|b| b.1);
+            d.mark = best.map_or(rc(0.0, 0.0, 0.0, 0.0), |b| b.2);
+        }
+        self.repaint_menu();
+    }
+
+    // ------------------------------------------------------------ drawing
+
+    fn search_font(&self) -> crate::gfx::Fnt {
+        if self.cfg.layout == Layout::Compact { f(18.0) } else { f(13.5) }
+    }
+    fn search_text(&self) -> Rect {
+        let r = self.menu.search;
+        rc(r.x + 13.0, r.y, r.w - 13.0 - 38.0, r.h)
+    }
+
+    pub fn draw_menu(&mut self, s: &Surface, sharp: bool) {
+        let t = self.mtheme;
+        let glass = if self.demo { self.cfg.glass } else { ui::glass_now(self.cfg.glass) };
+        if !self.gfx.begin(s, self.menu.scale, sharp && glass == Glass::Solid) {
+            return;
+        }
+        let alpha = if glass == Glass::Solid { 1.0 } else { self.cfg.opacity as f32 / 100.0 };
+        self.gfx.clear(t.base.a(alpha));
+        let whole = rc(0.0, 0.0, self.menu.w, self.menu.hgt);
+        if let Some(p) = self.texture.clone() {
+            self.gfx.image_round(&p, whole, 0.0, self.cfg.picture_strength as f32 / 100.0);
+        }
+        self.draw_ground(&t, alpha);
+        self.draw_search(&t);
+        for p in 0..3 {
+            self.draw_pane(p, &t);
+        }
+        self.draw_buttons(&t);
+        self.draw_drag(&t);
+        self.draw_tip(&t);
+        self.gfx.end();
+    }
+
+    /// Areas set apart from the ground.
+    fn draw_ground(&mut self, t: &Theme, _a: f32) {
+        let (w, h) = (self.menu.w, self.menu.hgt);
+        let tint = |a: f32| if t.dark { hex(0).a(a) } else { hex(0xFFFFFF).a(a * 1.3) };
+        match self.cfg.layout {
+            Layout::Columns => {
+                let x = self.menu.panes[2].r.x - 6.0;
+                self.gfx.round(rc(x, PAD, w - x - PAD, h - 2.0 * PAD), 8.0, tint(0.20));
+            }
+            Layout::Grid | Layout::Compact => {
+                let foot = if self.cfg.layout == Layout::Grid { 60.0 } else { 50.0 };
+                self.gfx.fill(rc(0.0, h - foot, w, foot), tint(0.18));
+                self.gfx.hair(0.0, h - foot, w, t.line.a(0.08));
+            }
+            Layout::Tiles => self.gfx.fill(rc(0.0, 0.0, 48.0, h), tint(0.20)),
+            Layout::Slim => {}
+        }
+    }
+
+    fn draw_search(&mut self, t: &Theme) {
+        let r = self.menu.search;
+        let rad = if self.cfg.corner == Corner::Square { 2.0 } else { 7.0 };
+        self.gfx.round(r, rad, t.field.a(if t.dark { 0.78 } else { 0.86 }));
+        self.gfx.frame(r, rad, t.line.a(0.14), self.gfx.px());
+        let k = self.search_font();
+        let tr_ = self.search_text();
+        if self.searching() {
+            let caret = self.menu.rename.is_none();
+            let q = self.menu.q.clone();
+            q.draw(&mut self.gfx, tr_, k, t, caret);
+            self.gfx.glyph('\u{E711}', rc(r.right() - 38.0, r.y, 34.0, r.h), 12.0, t.text2);
+        } else {
+            let hint = match self.cfg.find_files {
+                true => tr("Programme und Dateien durchsuchen", "Search programs and files"),
+                false => tr("Programme durchsuchen", "Search programs"),
+            };
+            if self.menu.rename.is_none() {
+                self.gfx.fill(rc(self.gfx.snap(tr_.x), r.y + r.h / 2.0 - 8.0, self.gfx.px().max(1.0), 16.0), t.text.a(0.8));
+            }
+            let small = self.gfx.width(hint, k.italic()) > tr_.w - 3.0;
+            self.gfx.text(hint, rc(tr_.x + 3.0, tr_.y, tr_.w + 6.0, tr_.h), if small { f(12.0) } else { k }.italic(), t.text2, Al::L);
+            self.gfx.glyph('\u{E721}', rc(r.right() - 38.0, r.y, 34.0, r.h), 15.0, t.text2);
+        }
+    }
+
+    fn draw_pane(&mut self, p: usize, t: &Theme) {
+        let k = self.menu.panes[p];
+        if k.r.w <= 0.0 || k.r.h <= 0.0 {
+            return;
+        }
+        self.gfx.clip(k.r);
+        for i in 0..self.menu.cells.len() {
+            if self.menu.cells[i].pane == p {
+                let r = self.spot_rect(Spot::Cell(i));
+                if r.bottom() > k.r.y && r.y < k.r.bottom() {
+                    self.draw_cell(i, r, t);
+                }
+            }
+        }
+        self.gfx.unclip();
+        if let Some((_, th)) = self.bar_rect(p) {
+            let on = self.menu.bar.is_some_and(|b| b.0 == p) || th.inset(-6.0, 0.0).has(self.menu.mouse.0, self.menu.mouse.1);
+            let w = if on { 5.0 } else { 3.0 };
+            self.gfx.round(rc(th.right() - w - 1.0, th.y, w, th.h), 3.0, t.text.a(if on { 0.45 } else { 0.28 }));
+        }
+    }
+
+    pub fn draw_icon(&mut self, target: &str, r: Rect, size: f32, t: &Theme) {
+        let px = (size * self.gfx.scale).round().max(1.0) as u32;
+        let b = rc(r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0, size, size);
+        if let Some(k) = known::find(target) {
+            if self.cfg.mono_icons || k.folder().is_none() && !matches!(k.open, known::Open::Run(f, _) if f.ends_with(".exe")) {
+                return self.gfx.glyph(k.glyph, r, (size * 0.8).round().max(15.0), t.text);
+            }
+            let path = match &k.open {
+                known::Open::Folder(_) => k.folder().unwrap_or_default().to_string_lossy().into_owned(),
+                known::Open::Run(f, _) => ["%windir%\\", "%windir%\\System32\\", "%windir%\\System32\\WindowsPowerShell\\v1.0\\", "%localappdata%\\Microsoft\\WindowsApps\\"]
+                    .iter()
+                    .map(|d| util::expand(&format!("{d}{f}")))
+                    .find(|p| std::fs::symlink_metadata(p).is_ok())
+                    .unwrap_or_default(),
+            };
+            match self.icons.get(&path, px) {
+                Some(i) => self.gfx.image(&i, b, 1.0),
+                None => self.gfx.glyph(k.glyph, r, (size * 0.8).round().max(15.0), t.text),
+            }
+            return;
+        }
+        match self.icons.get(target, px) {
+            Some(i) => self.gfx.image(&i, b, 1.0),
+            None => self.gfx.round(b.inset(size * 0.12, size * 0.12), size * 0.2, t.text.a(0.08)),
+        }
+    }
+
+    fn draw_cell(&mut self, i: usize, r: Rect, t: &Theme) {
+        let c = self.menu.cells[i].clone();
+        let on = self.menu.active == Some(Spot::Cell(i)) && self.menu.drag.is_none();
+        let pressed = on && self.menu.down.is_some_and(|d| d.0 == Spot::Cell(i));
+        let rad = if self.cfg.corner == Corner::Square { 0.0 } else { 6.0 };
+        let gone = self.menu.drag.as_ref().is_some_and(|d| d.cell == i);
+        let ink = if gone { t.text.a(0.35) } else { t.text };
+        let renaming = self.menu.rename.as_ref().is_some_and(|x| x.0 == c.what);
+        match c.kind {
+            Kind::Line => {
+                if r.w > r.h {
+                    self.gfx.hair(r.x + 6.0, r.y + r.h / 2.0, r.w - 12.0, t.line.a(0.2));
+                } else {
+                    let x = self.gfx.snap(r.x + r.w / 2.0);
+                    self.gfx.fill(rc(x, r.y + 8.0, self.gfx.px(), r.h - 16.0), t.line.a(0.2));
+                }
+            }
+            Kind::Hint => self.gfx.text(&c.label, r.inset(10.0, 10.0), f(12.5).wrap(), t.text2, Al::C),
+            Kind::Head => {
+                let b = rc(r.x + 10.0, r.bottom() - 26.0, r.w - 20.0, 24.0);
+                if renaming {
+                    self.draw_rename(b, f(12.0).semi(), t);
+                } else {
+                    self.gfx.text(&c.label, b, f(12.0).semi(), t.text2, Al::L);
+                }
+            }
+            Kind::Icon => {
+                let b = r.inset(((r.w - 36.0) / 2.0).max(1.0), ((r.h - 34.0) / 2.0).max(1.0));
+                self.plate(b, rad, on, pressed, t);
+                if let What::Side(n) = c.what {
+                    let target = self.cfg.side.get(n).map(|s| s.target.clone()).unwrap_or_default();
+                    self.draw_icon(&target, b, 20.0, t);
+                }
+            }
+            Kind::Tile => {
+                let b = r.inset(2.0, 2.0);
+                if self.cfg.layout == Layout::Tiles {
+                    self.gfx.round(b, rad, if t.dark { hex(0xFFFFFF).a(0.055) } else { hex(0xFFFFFF).a(0.5) });
+                }
+                self.plate(b, rad, on, pressed, t);
+                let size = self.cfg.icon.max(32) as f32;
+                let top = b.y + if self.cfg.layout == Layout::Tiles { 10.0 } else { 9.0 };
+                let What::App(target, _) = &c.what else { return };
+                self.draw_icon(target, rc(b.x, top, b.w, size), size, t);
+                let lr = rc(b.x + 4.0, top + size + 5.0, b.w - 8.0, 34.0);
+                if renaming {
+                    self.draw_rename(rc(lr.x, lr.y, lr.w, 20.0), f(12.0), t);
+                } else {
+                    self.gfx.text(&c.label, lr, f(12.0).wrap(), ink, Al::C);
+                }
+                if c.new {
+                    self.gfx.dot(b.right() - 12.0, b.y + 12.0, 3.5, t.link);
+                }
+            }
+            Kind::Row => {
+                let b = r.inset(0.0, 1.0);
+                self.plate(b, rad, on, pressed, t);
+                let icon = if matches!(c.what, What::Side(_)) { 18.0 } else { self.cfg.icon as f32 };
+                let x = b.x + 9.0 + if c.indent { 22.0 } else { 0.0 };
+                let ir = rc(x, b.y, icon, b.h);
+                match &c.what {
+                    What::App(a, _) | What::Hit(Hit::App(a)) => self.draw_icon(a, ir, icon, t),
+                    What::Side(n) => {
+                        let target = self.cfg.side.get(*n).map(|s| s.target.clone()).unwrap_or_default();
+                        self.draw_icon(&target, ir, icon, t);
+                    }
+                    What::Folder(_) => self.gfx.glyph('\u{E8B7}', ir, icon * 0.78, t.text2),
+                    What::Hit(h) => {
+                        let g = match h {
+                            Hit::Setting(_) => '\u{E713}',
+                            Hit::Task(_) => '\u{E9E9}',
+                            Hit::Sum(_) => '\u{E8EF}',
+                            Hit::Command(..) => '\u{E756}',
+                            Hit::Web => '\u{E774}',
+                            _ => ' ',
+                        };
+                        if let Hit::File(p, _) = h {
+                            self.draw_icon(p, ir, icon, t);
+                        } else {
+                            self.gfx.glyph(g, ir, icon * 0.76, t.text2);
+                        }
+                    }
+                    _ => {}
+                }
+                let arrow = on && has_arrow(&c);
+                let folder = matches!(c.what, What::Folder(_));
+                let menu = matches!(c.what, What::Side(n) if self.cfg.side.get(n).is_some_and(|s| s.menu));
+                let tx = x + icon + 12.0;
+                let tw = b.right() - tx - if arrow || folder || menu { 34.0 } else if c.new { 24.0 } else { 10.0 };
+                if renaming {
+                    self.draw_rename(rc(tx, b.y + 2.0, tw, b.h - 4.0), f(13.0), t);
+                } else if c.sub.is_empty() {
+                    self.gfx.text(&c.label, rc(tx, b.y, tw, b.h), f(13.0), ink, Al::L);
+                } else {
+                    let m = b.y + b.h / 2.0;
+                    self.gfx.text(&c.label, rc(tx, m - 18.0, tw, 19.0), f(13.0), ink, Al::L);
+                    self.gfx.text(&c.sub, rc(tx, m, tw, 16.0), f(11.0), t.text2, Al::L);
+                }
+                if arrow || menu {
+                    self.gfx.glyph('\u{E76C}', rc(b.right() - 34.0, b.y, 28.0, b.h), 11.0, t.text2);
+                } else if folder {
+                    let open = matches!(&c.what, What::Folder(n) if self.menu.open.contains(n));
+                    self.gfx.glyph(if open { '\u{E70E}' } else { '\u{E70D}' }, rc(b.right() - 34.0, b.y, 28.0, b.h), 10.0, t.text2);
+                }
+                if c.new && !arrow && !folder {
+                    self.gfx.dot(b.right() - 14.0, b.y + b.h / 2.0, 3.5, t.link);
+                }
+            }
+        }
+    }
+
+    fn plate(&mut self, b: Rect, rad: f32, on: bool, pressed: bool, t: &Theme) {
+        if on {
+            self.gfx.round(b, rad, if pressed { t.press } else { t.hover });
+            if self.menu.by_key {
+                self.gfx.frame(b, rad, t.link.a(0.9), 1.5);
+            }
+        }
+    }
+
+    fn draw_rename(&mut self, r: Rect, k: crate::gfx::Fnt, t: &Theme) {
+        self.gfx.round(r.inset(-4.0, 0.0), 4.0, t.field);
+        self.gfx.frame(r.inset(-4.0, 0.0), 4.0, t.link, 1.0);
+        if let Some((_, fl)) = self.menu.rename.clone() {
+            fl.draw(&mut self.gfx, r, k, t, true);
+        }
+    }
+
+    fn draw_buttons(&mut self, t: &Theme) {
+        let rad = if self.cfg.corner == Corner::Square { 0.0 } else { 6.0 };
+        let m = (self.menu.power, self.menu.more, self.menu.all, self.menu.user);
+        let state = |a: &App, s: Spot| (a.menu.active == Some(s), a.menu.down.is_some_and(|d| d.0 == s));
+        // power
+        let (on, dn) = state(self, Spot::Power);
+        if self.cfg.layout == Layout::Columns {
+            let label = power_name(if self.cfg.power == PowerDo::Menu { PowerDo::Shutdown } else { self.cfg.power });
+            let label = if self.cfg.power == PowerDo::Menu { tr("Ein/Aus", "Power") } else { label };
+            self.plate(m.0, rad, on, dn, t);
+            self.gfx.glyph(power_glyph(self.cfg.power), rc(m.0.x + 6.0, m.0.y, 24.0, m.0.h), 15.0, t.text);
+            self.gfx.text(label, rc(m.0.x + 39.0, m.0.y, m.0.w - 42.0, m.0.h), f(13.0), t.text, Al::L);
+            let (on, dn) = state(self, Spot::More);
+            self.plate(m.1, rad, on, dn, t);
+            self.gfx.glyph('\u{E76C}', m.1, 10.0, t.text2);
+        } else {
+            let b = rc(m.0.x + (m.0.w - 36.0) / 2.0, m.0.y + (m.0.h - 36.0) / 2.0, 36.0, 36.0);
+            self.plate(b, rad, on, dn, t);
+            self.gfx.glyph(power_glyph(self.cfg.power), b, 17.0, t.text);
+        }
+        // all programs
+        if m.2.w > 0.0 {
+            let (on, dn) = state(self, Spot::All);
+            let back = self.menu.view == View::All;
+            let g = if back { '\u{E72B}' } else { '\u{E71D}' };
+            let label = if back { tr("Zurück", "Back") } else { tr("Alle Programme", "All programs") };
+            match self.cfg.layout {
+                Layout::Columns => {
+                    self.gfx.hair(m.2.x + 6.0, m.2.y, m.2.w - 12.0, t.line);
+                    let b = rc(m.2.x, m.2.y + 3.0, m.2.w, m.2.h - 3.0);
+                    self.plate(b, rad, on, dn, t);
+                    self.gfx.glyph(g, rc(b.x + 9.0, b.y, 24.0, b.h), 13.0, t.text2);
+                    self.gfx.text(label, rc(b.x + 45.0, b.y, b.w - 50.0, b.h), f(13.0), t.text, Al::L);
+                }
+                Layout::Grid => {
+                    if !self.searching() {
+                        self.gfx.round(m.2, 6.0, if on { t.press } else { t.hover });
+                        self.gfx.text(if back { label } else { tr("Alle", "All") }, rc(m.2.x + 12.0, m.2.y, m.2.w - 38.0, m.2.h), f(12.0), t.text, Al::C);
+                        self.gfx.glyph(if back { '\u{E76B}' } else { '\u{E76C}' }, rc(m.2.right() - 26.0, m.2.y, 20.0, m.2.h), 9.0, t.text2);
+                    }
+                }
+                _ => {
+                    let b = rc(m.2.x + (m.2.w - 36.0) / 2.0, m.2.y + (m.2.h - 34.0) / 2.0, 36.0, 34.0);
+                    self.plate(b, rad, on, dn, t);
+                    self.gfx.glyph(g, b, 16.0, t.text);
+                }
+            }
+        }
+        if self.cfg.layout == Layout::Grid {
+            let y = self.menu.panes[0].r.y - 34.0;
+            let s = if self.searching() {
+                tr("Ergebnisse", "Results")
+            } else if self.menu.view == View::All {
+                tr("Alle Programme", "All programs")
+            } else if self.cfg.most_used {
+                ""
+            } else {
+                match self.cfg.pins.first() {
+                    Some(g) if !g.name.is_empty() => "",
+                    _ => tr("Angeheftet", "Pinned"),
+                }
+            };
+            self.gfx.text(s, rc(self.menu.search.x + 4.0, y, 260.0, 28.0), f(14.0).semi(), t.text, Al::L);
+        }
+        // user
+        if m.3.w > 0.0 {
+            let (on, dn) = state(self, Spot::User);
+            self.plate(m.3, rad, on, dn, t);
+            let d = (m.3.h - 12.0).min(36.0);
+            let pr = rc(m.3.x + 6.0, m.3.y + (m.3.h - d) / 2.0, d, d);
+            match self.user.picture.clone() {
+                Some(p) => self.gfx.image_round(&p, pr, d / 2.0, 1.0),
+                None => {
+                    self.gfx.dot(pr.x + d / 2.0, pr.y + d / 2.0, d / 2.0, t.accent);
+                    let c: String = self.user.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                    self.gfx.text(&c, pr, f(d * 0.45).semi(), t.on_accent, Al::C);
+                }
+            }
+            let n = self.user.name.clone();
+            self.gfx.text(&n, rc(pr.right() + 10.0, m.3.y, m.3.right() - pr.right() - 14.0, m.3.h), f(13.0).semi(), t.text, Al::L);
+        }
+    }
+
+    fn draw_drag(&mut self, t: &Theme) {
+        let Some(d) = &self.menu.drag else { return };
+        let (mark, to, x, y, cell) = (d.mark, d.to, d.x, d.y, d.cell);
+        if to.is_some() {
+            self.gfx.round(mark, 1.0, t.link);
+        }
+        let Some(c) = self.menu.cells.get(cell).cloned() else { return };
+        if let What::App(target, _) = &c.what {
+            let size = self.cfg.icon as f32;
+            let w = (self.gfx.width(&c.label, f(12.5)) + size + 34.0).min(220.0);
+            let b = rc((x + 10.0).min(self.menu.w - w - 4.0).max(4.0), (y + 8.0).min(self.menu.hgt - size - 18.0), w, size + 12.0);
+            self.gfx.round(b, 7.0, t.card.a(0.96));
+            self.gfx.frame(b, 7.0, t.link.a(0.7), 1.0);
+            self.draw_icon(target, rc(b.x + 8.0, b.y, size, b.h), size, t);
+            self.gfx.text(&c.label, rc(b.x + size + 17.0, b.y, w - size - 26.0, b.h), f(12.5), t.text, Al::L);
+        }
+    }
+
+    /// Name of the entry under the pointer where only its icon is shown.
+    fn draw_tip(&mut self, t: &Theme) {
+        if self.popup.shown || self.menu.drag.is_some() {
+            return;
+        }
+        let Some(s) = self.menu.active else { return };
+        let label = match s {
+            Spot::Cell(i) => match self.menu.cells.get(i) {
+                Some(c) if c.kind == Kind::Icon => c.label.clone(),
+                _ => return,
+            },
+            Spot::Power if self.cfg.layout != Layout::Columns => (if self.cfg.power == PowerDo::Menu { tr("Ein/Aus", "Power") } else { power_name(self.cfg.power) }).into(),
+            Spot::All if matches!(self.cfg.layout, Layout::Slim | Layout::Compact) => (if self.menu.view == View::All { tr("Zurück", "Back") } else { tr("Alle Programme", "All programs") }).into(),
+            _ => return,
+        };
+        let r = self.spot_rect(s);
+        let w = (self.gfx.width(&label, f(12.0)) + 20.0).min(self.menu.w - 60.0);
+        let h = 26.0;
+        let b = match self.cfg.layout {
+            Layout::Slim => rc(r.x - w - 4.0, r.y + (r.h - h) / 2.0, w, h),
+            Layout::Tiles => rc(r.right() + 8.0, r.y + (r.h - h) / 2.0, w, h),
+            _ => rc((r.x + r.w / 2.0 - w / 2.0).clamp(6.0, self.menu.w - w - 6.0), r.y - h - 5.0, w, h),
+        };
+        self.gfx.round(b, 6.0, if t.dark { hex(0x0C0D10) } else { hex(0x2A2C31) }.a(0.94));
+        self.gfx.text(&label, b.inset(9.0, 0.0), f(12.0), hex(0xFFFFFF), Al::C);
+    }
+}
+
+#[allow(non_upper_case_globals)]
+pub const WM_MOUSELEAVE_: u32 = windows::Win32::UI::Controls::WM_MOUSELEAVE;
+
+fn selectable(c: &Cell) -> bool {
+    !matches!(c.kind, Kind::Head | Kind::Line | Kind::Hint)
+}
+fn has_arrow(c: &Cell) -> bool {
+    c.kind == Kind::Row && matches!(c.what, What::App(..) | What::Hit(Hit::App(_) | Hit::File(..)))
+}
+
+pub fn power_name(p: PowerDo) -> &'static str {
+    match p {
+        PowerDo::Menu => tr("Auswahl zeigen", "Show choices"),
+        PowerDo::Shutdown => tr("Herunterfahren", "Shut down"),
+        PowerDo::Restart => tr("Neu starten", "Restart"),
+        PowerDo::Sleep => tr("Energie sparen", "Sleep"),
+        PowerDo::Hibernate => tr("Ruhezustand", "Hibernate"),
+        PowerDo::Lock => tr("Sperren", "Lock"),
+        PowerDo::SignOut => tr("Abmelden", "Sign out"),
+    }
+}
+pub fn power_glyph(p: PowerDo) -> char {
+    match p {
+        PowerDo::Menu | PowerDo::Shutdown => '\u{E7E8}',
+        PowerDo::Restart => '\u{E777}',
+        PowerDo::Sleep => '\u{E708}',
+        PowerDo::Hibernate => '\u{E823}',
+        PowerDo::Lock => '\u{E72E}',
+        PowerDo::SignOut => '\u{F3B1}',
+    }
+}
+pub fn power_items() -> Vec<Item> {
+    let can = launch::can();
+    let i = |p: PowerDo| Item::new(power_glyph(p), power_name(p), Act::Power(p, false));
+    let mut v = vec![i(PowerDo::Lock), i(PowerDo::SignOut)];
+    if can.sleep {
+        v.push(i(PowerDo::Sleep));
+    }
+    if can.hibernate {
+        v.push(i(PowerDo::Hibernate));
+    }
+    v[2..].first_mut().map(|x| x.sep = true);
+    if can.updates {
+        v.push(Item::new('\u{E895}', tr("Aktualisieren und neu starten", "Update and restart"), Act::Power(PowerDo::Restart, true)).line());
+        v.push(Item::new('\u{E895}', tr("Aktualisieren und herunterfahren", "Update and shut down"), Act::Power(PowerDo::Shutdown, true)));
+    }
+    v.push(i(PowerDo::Restart).line());
+    v.push(i(PowerDo::Shutdown));
+    v
+}

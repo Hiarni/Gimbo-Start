@@ -1,0 +1,386 @@
+//! `--bilder <folder> <icons>`: the pictures of the README, drawn by the program itself. Names
+//! and icons are invented or our own; nothing of the PC it runs on is shown.
+
+use std::path::{Path, PathBuf};
+
+use windows::Win32::Foundation::HWND;
+
+use crate::app::{Act, App, User};
+use crate::cfg::*;
+use crate::gfx::{Al, Rect, Surface, f, hex, load_picture, rc, save_png};
+use crate::menu::{Spot, View, What};
+use crate::popup::Item;
+use crate::symbol::{self, Style, over};
+use crate::util::{self, tr};
+use crate::{apps, menu, ui};
+
+const Z: f32 = 2.0;
+
+struct Scene {
+    s: Surface,
+    /// the same behind frosted glass
+    soft: Vec<u32>,
+}
+
+fn wall(a: &mut App, w: f32, h: f32, kind: usize) -> Result<Scene, String> {
+    let mut s = Surface::new((w * Z) as i32, (h * Z) as i32).ok_or("surface")?;
+    let (base, spots): (u32, [(f32, f32, f32, u32); 4]) = [
+        (0x1B2A41, [(0.15, 0.95, 0.75, 0xC8553D), (0.85, 0.15, 0.6, 0x2A9D8F), (0.6, 0.9, 0.5, 0xE9A03B), (0.35, 0.2, 0.45, 0x3D5A98)]),
+        (0x2B2140, [(0.1, 0.2, 0.7, 0x7A4FA3), (0.9, 0.85, 0.7, 0xE0637A), (0.45, 1.0, 0.5, 0xF3A552), (0.75, 0.1, 0.5, 0x3B6FB5)]),
+        (0x163A36, [(0.2, 0.1, 0.7, 0x2FA58C), (0.9, 0.9, 0.7, 0x2B6C9B), (0.3, 1.0, 0.5, 0xA7C957), (0.8, 0.2, 0.4, 0x1F6F78)]),
+        (0xE7D8C3, [(0.1, 0.9, 0.7, 0xE9B384), (0.9, 0.2, 0.7, 0x9CC5C9), (0.6, 1.0, 0.5, 0xF2C894), (0.4, 0.1, 0.5, 0xD6A6A1)]),
+    ][kind % 4];
+    let (gw, gh) = (s.w as u32, s.h as u32);
+    let back = symbol::Img::new(gw, gh, symbol::glow(gw, gh, base, &spots.map(|s| (s.0, s.1, s.2 * 1.35 * (h / 600.0).clamp(1.0, 1.2), s.3))));
+    a.gfx.begin(&s, Z, false);
+    a.gfx.image(&back, rc(0.0, 0.0, w, h), 1.0);
+    // folds of a cloth, so the glass has something to blur
+    for i in 0..9 {
+        let x = w * (i as f32 / 8.0);
+        a.gfx.circle(x - 80.0, h * 1.35, h * (0.55 + i as f32 * 0.06), hex(0xFFFFFF).a(0.05), 18.0);
+    }
+    a.gfx.end();
+    let (pw, ph) = (s.w as usize, s.h as usize);
+    let mut soft = s.px().to_vec();
+    for _ in 0..3 {
+        soft = blur(&soft, pw, ph, 26);
+        soft = turn(&soft, pw, ph);
+        soft = blur(&soft, ph, pw, 26);
+        soft = turn(&soft, ph, pw);
+    }
+    Ok(Scene { s, soft })
+}
+fn turn(v: &[u32], w: usize, h: usize) -> Vec<u32> {
+    let mut o = vec![0; v.len()];
+    for y in 0..h {
+        for x in 0..w {
+            o[x * h + y] = v[y * w + x];
+        }
+    }
+    o
+}
+fn blur(v: &[u32], w: usize, h: usize, r: usize) -> Vec<u32> {
+    let mut o = vec![0; v.len()];
+    for y in 0..h {
+        let l = &v[y * w..(y + 1) * w];
+        let mut sum = [0u32; 3];
+        let add = |s: &mut [u32; 3], c: u32, on: bool| {
+            for (i, s) in s.iter_mut().enumerate() {
+                let k = c >> (i * 8) & 255;
+                *s = if on { *s + k } else { *s - k };
+            }
+        };
+        for i in 0..=2 * r {
+            add(&mut sum, l[i.saturating_sub(r).min(w - 1)], true);
+        }
+        let n = 2 * r as u32 + 1;
+        for x in 0..w {
+            o[y * w + x] = 0xFF00_0000 | sum[2] / n << 16 | sum[1] / n << 8 | sum[0] / n;
+            add(&mut sum, l[x.saturating_sub(r)], false);
+            add(&mut sum, l[(x + r + 1).min(w - 1)], true);
+        }
+    }
+    o
+}
+
+/// Coverage of a rounded rectangle, and the distance to it for the shadow.
+fn dist(x: f32, y: f32, r: &Rect, rad: f32) -> f32 {
+    let q = ((x - r.x - r.w / 2.0).abs() - r.w / 2.0 + rad, (y - r.y - r.h / 2.0).abs() - r.h / 2.0 + rad);
+    q.0.max(0.0).hypot(q.1.max(0.0)) + q.0.max(q.1).min(0.0) - rad
+}
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let c = |s: u32| ((a >> s & 255) as f32 * (1.0 - t) + (b >> s & 255) as f32 * t).round() as u32;
+    0xFF00_0000 | c(16) << 16 | c(8) << 8 | c(0)
+}
+
+impl Scene {
+    /// Lays a window on the picture: shadow, glass, contents, border.
+    fn put(&mut self, win: &mut Surface, x: f32, y: f32, rad: f32, border: u32, glass: Glass) {
+        let r = rc((x * Z).round(), (y * Z).round(), win.w as f32, win.h as f32);
+        let (w, h) = (self.s.w, self.s.h);
+        let px = win.px().to_vec();
+        let (ww, wh) = (win.w, win.h);
+        let soft = &self.soft;
+        let out = self.s.px();
+        let sh = rc(r.x, r.y + 14.0, r.w, r.h);
+        for yy in 0..h {
+            for xx in 0..w {
+                let i = (yy * w + xx) as usize;
+                let (fx, fy) = (xx as f32 + 0.5, yy as f32 + 0.5);
+                let d = dist(fx, fy, &r, rad * Z);
+                if d > 80.0 {
+                    continue;
+                }
+                let k = (1.0 - dist(fx, fy, &sh, rad * Z).max(0.0) / 60.0).clamp(0.0, 1.0);
+                let mut c = mix(out[i], 0xFF000000, k * k * 0.42);
+                if d < 1.0 {
+                    let (ix, iy) = (xx - r.x as i32, yy - r.y as i32);
+                    if ix >= 0 && iy >= 0 && ix < ww && iy < wh {
+                        let back = if glass == Glass::Acrylic { soft[i] } else { out[i] };
+                        let mut n = over(back, px[(iy * ww + ix) as usize]) | 0xFF00_0000;
+                        if d > -2.0 {
+                            n = mix(n, border, 0.55);
+                        }
+                        c = mix(c, n, (0.5 - d).clamp(0.0, 1.0));
+                    }
+                }
+                out[i] = c;
+            }
+        }
+    }
+    fn save(mut self, p: &Path) -> Result<(), String> {
+        let (w, h) = (self.s.w as u32, self.s.h as u32);
+        // round the picture itself
+        let r = rc(0.0, 0.0, w as f32, h as f32);
+        let v = self.s.px();
+        for y in 0..h {
+            for x in 0..w {
+                let a = (0.5 - dist(x as f32 + 0.5, y as f32 + 0.5, &r, 14.0 * Z)).clamp(0.0, 1.0);
+                if a < 1.0 {
+                    let i = (y * w + x) as usize;
+                    v[i] = symbol::premul(v[i] & 0xFFFFFF, a);
+                }
+            }
+        }
+        save_png(p, w, h, v).map_err(|e| format!("{}: {e}", p.display()))
+    }
+    /// Taskbar with the own start symbol; returns nothing, only paints.
+    fn bar(&mut self, a: &mut App, style: Style, t: f32, w: f32, h: f32) {
+        let mut b = Surface::new((w * Z) as i32, (44.0 * Z) as i32).unwrap();
+        a.gfx.begin(&b, Z, false);
+        let light = !a.mtheme.dark;
+        a.gfx.clear(if light { hex(0xF1F3F6).a(0.82) } else { hex(0x1A1B20).a(0.80) });
+        let ink = if light { 0x1B1B1B } else { 0xFFFFFF };
+        let n = 7;
+        let x0 = w / 2.0 - (n as f32 * 44.0) / 2.0;
+        a.gfx.round(rc(x0 + 4.0, 4.0, 36.0, 36.0), 5.0, hex(ink).a(0.10));
+        let i = symbol::render(style, t, (23.0 * Z) as u32, ink);
+        a.gfx.image(&i, rc(x0 + 10.5, 10.5, 23.0, 23.0), 1.0);
+        for (k, p) in a.cfg.pins[0].items.clone().into_iter().take(n - 1).enumerate() {
+            let th = a.mtheme;
+            a.draw_icon(&p.target, rc(x0 + 44.0 * (k + 1) as f32, 0.0, 44.0, 44.0), 24.0, &th);
+        }
+        a.gfx.text("10:24", rc(w - 80.0, 4.0, 64.0, 18.0), f(11.5), hex(ink), Al::R);
+        a.gfx.text(tr("16.03.2027", "3/16/2027"), rc(w - 100.0, 21.0, 84.0, 18.0), f(11.5), hex(ink), Al::R);
+        a.gfx.end();
+        let top = ((h - 44.0) * Z) as i32;
+        let (sw, src) = (self.s.w, b.px().to_vec());
+        let soft = &self.soft;
+        let out = self.s.px();
+        for (k, c) in src.iter().enumerate() {
+            let i = (top * sw) as usize + k;
+            out[i] = over(soft[i], *c) | 0xFF00_0000;
+        }
+    }
+}
+
+fn demo(icons: &Path) -> Result<App, String> {
+    let mut a = App::new(HWND::default(), Loaded { cfg: Config::default(), locked: true, fresh: false }).map_err(|e| e.to_string())?;
+    a.demo = true;
+    a.ready = true;
+    a.usage = Usage::default();
+    a.user = User { name: "Alex".into(), picture: None };
+    let mut v: Vec<PathBuf> = std::fs::read_dir(icons).map_err(|e| format!("{}: {e}", icons.display()))?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "png")).collect();
+    v.sort();
+    for p in &v {
+        let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let target = format!("demo!{name}");
+        for px in [24, 48, 64, 72] {
+            if let Some(i) = load_picture(&p.to_string_lossy(), px) {
+                a.icons.put(&target, px, i);
+            }
+        }
+        a.apps.push(apps::App { key: util::fold(&name), name, target: target.clone(), folder: String::new(), aumid: String::new() });
+        a.cfg.pin(&target);
+    }
+    if a.apps.len() < 9 {
+        return Err(format!("{}: PNG?", icons.display()));
+    }
+    a.apps.sort_by(|x, y| x.key.cmp(&y.key));
+    a.cfg.accent = Some(0xF3A552);
+    a.cfg.mode = Mode::Dark;
+    a.cfg.side = ["known:downloads", "known:pictures", "known:documents", "-", "known:explorer", "known:terminal", "known:control", "known:settings"].map(side).to_vec();
+    Ok(a)
+}
+
+impl App {
+    fn demo_menu(&mut self, limit: f32) -> Result<Surface, String> {
+        self.mtheme = ui::Theme::menu(&self.cfg);
+        self.theme = ui::Theme::from(&self.cfg);
+        self.picture_of_menu(Z, limit).ok_or("menu".into())
+    }
+    fn find_cell(&self, f: impl Fn(&menu::Cell) -> bool) -> Option<Spot> {
+        self.menu.cells.iter().position(f).map(Spot::Cell)
+    }
+    fn border(&self) -> u32 {
+        0xFF00_0000 | self.mtheme.base.mix(self.mtheme.text, 0.25).0
+    }
+}
+
+/// `only`: names of the pictures wanted, empty = all. Both languages at the same time.
+pub fn run(dir: &Path, icons: &Path, only: &str) -> Result<(), String> {
+    let me = util::exe_path();
+    if only.contains("de:") || only.contains("en:") {
+        return draw(dir, icons, only.starts_with("de:"), &only[3..]);
+    }
+    let kids: Vec<_> = ["de:", "en:"].iter().map(|l| std::process::Command::new(&me).arg("--bilder").arg(dir).arg(icons).arg(format!("{l}{only}")).spawn()).collect();
+    for k in kids {
+        if !k.map_err(|e| e.to_string())?.wait().is_ok_and(|s| s.success()) {
+            return Err("--bilder".into());
+        }
+    }
+    Ok(())
+}
+
+fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String> {
+    unsafe {
+        let _ = windows::Win32::System::Ole::OleInitialize(None);
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let want = |n: &str| only.is_empty() || only.split(',').any(|o| n.starts_with(o));
+    {
+        let name = |n: &str| dir.join(format!("{n}{}.png", if german { "" } else { ".en" }));
+        let fresh = || -> Result<App, String> {
+            let mut a = demo(icons)?;
+            util::set_german(german);
+            a.cfg.lang = if german { Lang::De } else { Lang::En };
+            Ok(a)
+        };
+        let radius = |a: &App| if a.cfg.corner == Corner::Square { 0.0 } else { 8.0 };
+
+        // the default, with a menu of the right mouse button
+        if want("menue") {
+        let mut a = fresh()?;
+        a.cfg.pins[0].items.truncate(12);
+        a.demo_menu(700.0)?;
+        a.menu.active = a.find_cell(|c| matches!(&c.what, What::App(..))).map(|s| if let Spot::Cell(i) = s { Spot::Cell(i + 7) } else { s });
+        let mut m = Surface::new((a.menu.w * Z).round() as i32, (a.menu.hgt * Z).round() as i32).ok_or("surface")?;
+        a.draw_menu(&m, false);
+        let (w, h) = (960.0, 600.0);
+        let mut s = wall(&mut a, w, h, 0)?;
+        s.bar(&mut a, Style::Arrows, 2.0, w, h);
+        let x = w / 2.0 - 132.0 - a.menu.w / 2.0;
+        let y = h - 44.0 - 10.0 - a.menu.hgt;
+        s.put(&mut m, x, y, radius(&a), a.border(), a.cfg.glass);
+        let r = a.spot_rect(a.menu.active.unwrap());
+        let items = vec![
+            Item::new('\u{E8E5}', tr("Öffnen", "Open"), Act::Back),
+            Item::new('\u{E7EF}', tr("Als Administrator", "As administrator"), Act::Back),
+            Item::new('\u{E838}', tr("Im Ordner zeigen", "Show in folder"), Act::Back),
+            Item::new('\u{E77A}', tr("Lösen", "Unpin"), Act::Back).line(),
+            Item::new('\u{E8AC}', tr("Umbenennen", "Rename"), Act::Back),
+            Item::new('\u{E8F4}', tr("In neue Gruppe", "Into a new group"), Act::Back),
+            Item::new('\u{E8A9}', tr("In die Symbolleiste", "Add to side bar"), Act::Back),
+            Item::new('\u{E713}', tr("Gimbo Start einstellen", "Gimbo Start settings"), Act::Back).line(),
+        ];
+        let label = a.menu.cells.iter().filter(|c| matches!(c.what, What::App(..))).nth(7).map(|c| c.label.clone()).unwrap_or_default();
+        a.open_popup(items, r, &label);
+        a.popup.scale = Z;
+        a.popup.hgt = a.popup.full;
+        a.popup.theme = Some(a.mtheme);
+        a.popup.active = Some(4);
+        let mut p = Surface::new((a.popup.w * Z).round() as i32, (a.popup.hgt * Z).round() as i32).ok_or("surface")?;
+        a.draw_popup(&p);
+        s.put(&mut p, x + a.menu.w - 4.0, (y + r.y).min(h - 60.0 - a.popup.hgt), 8.0, a.border(), Glass::Solid);
+        a.popup.shown = false;
+        s.save(&name("menue"))?;
+        }
+
+        // the other layouts, each in its own colours
+        type Setup = fn(&mut Config);
+        let list: [(&str, usize, f32, Setup); 4] = [
+            ("spalten", 1, 620.0, |c| {
+                c.layout = Layout::Columns;
+                c.color = Some(0x3A2A4C);
+                c.pins[0].items.truncate(12);
+            }),
+            ("raster", 3, 700.0, |c| {
+                c.layout = Layout::Grid;
+                c.mode = Mode::Light;
+                c.accent = Some(0x2B6C9B);
+                c.opacity = 72;
+                c.icon = 36;
+            }),
+            ("kacheln", 2, 660.0, |c| {
+                c.layout = Layout::Tiles;
+                c.columns = 4;
+                let rest = c.pins[0].items.split_off(8);
+                c.pins[0].name = tr("Täglich", "Every day").into();
+                c.pins.push(Group { name: tr("Werkzeuge", "Tools").into(), items: rest });
+            }),
+            ("suchleiste", 0, 560.0, |c| {
+                c.layout = Layout::Compact;
+                c.mode = Mode::Warm;
+                c.opacity = 82;
+                c.rows = 8;
+            }),
+        ];
+        for (n, wp, h, set) in list.into_iter().filter(|l| want(l.0)) {
+            let mut a = fresh()?;
+            set(&mut a.cfg);
+            let mut m = a.demo_menu(h - 90.0)?;
+            let w = 960.0;
+            let mut s = wall(&mut a, w, h, wp)?;
+            s.bar(&mut a, Style::ALL_DEMO[wp % 4], 2.0, w, h);
+            let y = if a.cfg.layout == Layout::Compact { (h - 44.0 - a.menu.hgt) / 2.0 } else { h - 54.0 - a.menu.hgt };
+            s.put(&mut m, (w - a.menu.w) / 2.0, y, radius(&a), a.border(), a.cfg.glass);
+            s.save(&name(n))?;
+        }
+
+        // searching
+        if want("suche") {
+        let mut a = fresh()?;
+        a.cfg.pins[0].items.truncate(12);
+        a.menu.q.insert("au");
+        a.cfg.find_files = false;
+        a.cfg.rows = 11;
+        let mut m = a.demo_menu(640.0)?;
+        a.menu.active = a.find_cell(|c| matches!(c.what, What::Hit(_)));
+        a.draw_menu(&m, false);
+        let (w, h) = (960.0, 560.0);
+        let mut s = wall(&mut a, w, h, 2)?;
+        s.bar(&mut a, Style::Arrows, 2.0, w, h);
+        s.put(&mut m, (w - a.menu.w) / 2.0, h - 54.0 - a.menu.hgt, 8.0, a.border(), a.cfg.glass);
+        s.save(&name("suche"))?;
+        }
+
+        // settings: every page, for checking; the README uses some
+        for i in (0..crate::settings::pages().len()).filter(|i| want(&format!("einstellungen-{}", i + 1))) {
+            let mut a = fresh()?;
+            a.cfg.pins[0].items.truncate(12);
+            a.mtheme = ui::Theme::menu(&a.cfg);
+            a.theme = ui::Theme::from(&a.cfg);
+            a.menu.view = View::Home;
+            let mut s = a.picture_of_page(i, 1064.0, 721.0, Z).ok_or("page")?;
+            let (w, h) = (s.w as u32, s.h as u32);
+            save_png(&name(&format!("einstellungen-{}", i + 1)), w, h, s.px()).map_err(|e| e.to_string())?;
+        }
+
+        // the symbols of the start button in their three states
+        if want("symbole") {
+        let mut a = fresh()?;
+        let (w, h) = (960.0, 200.0);
+        let mut s = wall(&mut a, w, h, 0)?;
+        let styles: Vec<Style> = symbol::STYLES.into_iter().filter(|s| *s != Style::Image).collect();
+        let step = (w - 60.0) / styles.len() as f32;
+        let mut p = Surface::new(((w - 60.0) * Z) as i32, (130.0 * Z) as i32).ok_or("surface")?;
+        a.gfx.begin(&p, Z, false);
+        a.gfx.clear(hex(0x1A1B20).a(0.8));
+        for (i, st) in styles.iter().enumerate() {
+            for (k, t) in [0.0, 1.0, 2.0].into_iter().enumerate() {
+                let r = rc(i as f32 * step + step / 2.0 - 60.0 + k as f32 * 40.0, 30.0, 40.0, 40.0);
+                if k > 0 {
+                    a.gfx.round(r.inset(2.0, 2.0), 5.0, hex(0xFFFFFF).a(if k == 1 { 0.10 } else { 0.06 }));
+                }
+                let im = symbol::render(*st, t, (24.0 * Z) as u32, if i % 2 == 0 { 0xFFFFFF } else { 0xF3A552 });
+                a.gfx.image(&im, rc(r.x + 8.0, r.y + 8.0, 24.0, 24.0), 1.0);
+            }
+            a.gfx.text(crate::settings::style_name(*st), rc(i as f32 * step, 84.0, step, 22.0), f(12.5), hex(0xFFFFFF).a(0.85), Al::C);
+        }
+        a.gfx.end();
+        s.put(&mut p, 30.0, 30.0, 10.0, 0xFF50535C, Glass::Acrylic);
+        s.save(&name("symbole"))?;
+        }
+    }
+    Ok(())
+}

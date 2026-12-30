@@ -1,0 +1,586 @@
+//! Searching: programs, Windows settings, files, sums. Matching runs in memory on every key;
+//! only the list of files is collected on a worker, and forgotten when the menu closes.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::core::{Interface, PCWSTR};
+
+use crate::cfg::Engine;
+use crate::util;
+
+// ---------------------------------------------------------------- matching
+
+/// How well `key` (folded) fits the words of `query` (folded). None = not at all.
+pub fn score(query: &str, key: &str) -> Option<i32> {
+    let query = query.trim();
+    if query.is_empty() {
+        return None;
+    }
+    if key == query {
+        return Some(5000);
+    }
+    let mut sum = 0;
+    for w in query.split_whitespace() {
+        sum += word(w, key)?;
+    }
+    if key.starts_with(query) {
+        sum += 200;
+    }
+    // of two equal hits the shorter name is meant
+    Some(sum * 4 - (key.chars().count() as i32).min(60))
+}
+
+fn word(w: &str, key: &str) -> Option<i32> {
+    let mut best = None;
+    for (i, _) in key.match_indices(w) {
+        let start = i == 0 || !key[..i].chars().next_back().is_some_and(char::is_alphanumeric);
+        best = best.max(Some(if start { 100 } else { 50 }));
+    }
+    if best.is_some() {
+        return best;
+    }
+    // first letters: "vsc" finds "Visual Studio Code"
+    let n = w.chars().count();
+    if n >= 2 {
+        let firsts: String = key.split(|c: char| !c.is_alphanumeric()).filter_map(|p| p.chars().next()).collect();
+        if firsts.contains(w) {
+            return Some(70);
+        }
+    }
+    // letters in order, beginning at the start of a word: "ntpd" finds "notepad"
+    if n >= 3 {
+        let mut it = key.chars();
+        if key.starts_with(&w[..w.chars().next()?.len_utf8()]) && w.chars().all(|c| it.any(|k| k == c)) {
+            return Some(15);
+        }
+        // one letter wrong, missing or swapped at the start of a word
+        if n >= 4 && key.split(|c: char| !c.is_alphanumeric()).any(|p| near(w, p)) {
+            return Some(12);
+        }
+    }
+    None
+}
+
+/// `w` is the beginning of `p` with at most one typing mistake.
+fn near(w: &str, p: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (w.chars().collect(), p.chars().collect());
+    let i = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    if i == 0 || i >= b.len() || i >= a.len() {
+        return false;
+    }
+    let rest = |a: &[char], b: &[char]| b.len() >= a.len() && a == &b[..a.len()];
+    rest(&a[i + 1..], &b[i + 1..]) || rest(&a[i + 1..], &b[i..]) || rest(&a[i..], &b[i + 1..]) || (a.len() > i + 1 && b.len() > i + 1 && a[i] == b[i + 1] && a[i + 1] == b[i] && rest(&a[i + 2..], &b[i + 2..]))
+}
+
+// ---------------------------------------------------------------- sums
+
+/// "12,5*3" → 37.5. Only for texts that are a sum, not for "7-zip" or "2024".
+pub fn calc(s: &str) -> Option<f64> {
+    let t: Vec<char> = s.trim().trim_end_matches('=').chars().filter(|c| !c.is_whitespace()).collect();
+    if !t.iter().any(|c| c.is_ascii_digit()) || !t.iter().skip(1).any(|c| "+-*/^x×÷:%−".contains(*c)) || t.len() > 200 {
+        return None;
+    }
+    let mut p = Calc { t, i: 0, deep: 0 };
+    let v = p.sum()?;
+    (p.i == p.t.len() && v.is_finite()).then_some(v)
+}
+struct Calc {
+    t: Vec<char>,
+    i: usize,
+    deep: u32,
+}
+impl Calc {
+    fn eat(&mut self, set: &str) -> Option<char> {
+        let c = *self.t.get(self.i)?;
+        set.contains(c).then(|| {
+            self.i += 1;
+            c
+        })
+    }
+    fn sum(&mut self) -> Option<f64> {
+        let mut v = self.product()?;
+        while let Some(o) = self.eat("+-−") {
+            // "200+10%": a share of what is there
+            let at = self.i;
+            let mut r = self.product()?;
+            if self.t.get(self.i.wrapping_sub(1)) == Some(&'%') && self.t[at..self.i - 1].iter().all(|c| c.is_ascii_digit() || ",.".contains(*c)) {
+                r *= v;
+            }
+            v = if o == '+' { v + r } else { v - r };
+        }
+        Some(v)
+    }
+    fn product(&mut self) -> Option<f64> {
+        let mut v = self.power()?;
+        while let Some(o) = self.eat("*/x×÷:") {
+            let r = self.power()?;
+            v = if "*x×".contains(o) { v * r } else { v / r };
+        }
+        Some(v)
+    }
+    fn power(&mut self) -> Option<f64> {
+        if self.eat("-−").is_some() {
+            return self.power_guard().map(|v| -v);
+        }
+        let b = self.atom()?;
+        if self.eat("^").is_some() { Some(b.powf(self.power_guard()?)) } else { Some(b) }
+    }
+    fn power_guard(&mut self) -> Option<f64> {
+        self.deep += 1;
+        let r = if self.deep > 60 { None } else { self.power() };
+        self.deep -= 1;
+        r
+    }
+    fn atom(&mut self) -> Option<f64> {
+        let mut v = if self.eat("(").is_some() {
+            self.deep += 1;
+            if self.deep > 60 {
+                return None;
+            }
+            let v = self.sum()?;
+            self.eat(")")?;
+            self.deep -= 1;
+            v
+        } else {
+            let a = self.i;
+            while self.t.get(self.i).is_some_and(|c| c.is_ascii_digit() || *c == ',' || *c == '.') {
+                self.i += 1;
+            }
+            number(&self.t[a..self.i].iter().collect::<String>())?
+        };
+        while self.eat("%").is_some() {
+            v /= 100.0;
+        }
+        Some(v)
+    }
+}
+/// "1.234,5", "1,234.5", "0,5", "1.5": the last separator is the decimal one, unless it repeats.
+fn number(s: &str) -> Option<f64> {
+    let last = s.rfind([',', '.']);
+    let t: String = match last {
+        None => s.into(),
+        Some(i) => {
+            let sep = s[i..].chars().next()?;
+            let same = s.matches(sep).count();
+            let whole: String = s[..i].chars().filter(char::is_ascii_digit).collect();
+            if same > 1 { s.chars().filter(char::is_ascii_digit).collect() } else { format!("{whole}.{}", &s[i + 1..]) }
+        }
+    };
+    if t == "." { None } else { t.parse().ok() }
+}
+pub fn show_number(v: f64) -> String {
+    let mut s = if v != 0.0 && (v.abs() >= 1e15 || v.abs() < 1e-6) { format!("{v:e}") } else { format!("{v:.10}") };
+    if s.contains('.') && !s.contains('e') {
+        s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+    }
+    if s == "-0" {
+        s = "0".into();
+    }
+    if util::german() { s.replace('.', ",") } else { s }
+}
+
+// ---------------------------------------------------------------- commands
+
+/// Text that is a command itself: an address, a path, "cmd", "ipconfig /all".
+pub fn command(s: &str) -> Option<(String, String)> {
+    let s = s.trim();
+    if s.len() < 2 || s.len() > 1000 {
+        return None;
+    }
+    let low = s.to_ascii_lowercase();
+    if low.starts_with("http://") || low.starts_with("https://") || low.starts_with("shell:") || low.starts_with("ms-settings:") {
+        return Some((s.into(), String::new()));
+    }
+    let whole = util::expand(s.trim_matches('"'));
+    let b = whole.as_bytes();
+    // drives only: a network name would be looked up on every key
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
+        return Path::new(&whole).exists().then_some((whole, String::new()));
+    }
+    if whole.starts_with(r"\\") && whole.len() > 4 {
+        return Some((whole, String::new()));
+    }
+    let (file, args) = s.split_once(' ').unwrap_or((s, ""));
+    if file.contains(['\\', '/', ':']) || file.contains("..") {
+        return None;
+    }
+    on_path(file).map(|p| (p, args.trim().to_string()))
+}
+fn on_path(name: &str) -> Option<String> {
+    let mut b = vec![0u16; 1024];
+    let n = util::wide(name);
+    for ext in [".exe", ".msc", ".cpl", ".cmd", ".bat"] {
+        let e = util::wide(ext);
+        let l = unsafe { windows::Win32::Storage::FileSystem::SearchPathW(None, PCWSTR(n.as_ptr()), PCWSTR(e.as_ptr()), Some(&mut b), None) } as usize;
+        if l > 0 && l < b.len() {
+            let p = util::from_wide(&b);
+            // without its ending the name alone may be a file of another kind
+            if [".exe", ".msc", ".cpl", ".cmd", ".bat"].iter().any(|e| p.to_ascii_lowercase().ends_with(e)) && !Path::new(&p).starts_with(std::env::current_dir().unwrap_or_default()) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+pub fn web(e: Engine, q: &str) -> String {
+    let mut enc = String::new();
+    for b in q.trim().bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => enc.push(b as char),
+            _ => enc.push_str(&format!("%{b:02X}")),
+        }
+    }
+    let base = match e {
+        Engine::DuckDuckGo => "https://duckduckgo.com/?q=",
+        Engine::Google => "https://www.google.com/search?q=",
+        Engine::Bing => "https://www.bing.com/search?q=",
+        Engine::Startpage => "https://www.startpage.com/do/search?q=",
+        Engine::Ecosia => "https://www.ecosia.org/search?q=",
+    };
+    format!("{base}{enc}")
+}
+pub fn engine_name(e: Engine) -> &'static str {
+    ["DuckDuckGo", "Google", "Bing", "Startpage", "Ecosia"][Engine::ALL.iter().position(|x| *x == e).unwrap_or(0)]
+}
+
+// ---------------------------------------------------------------- Windows settings
+
+/// Address, German, English, further words.
+pub const SETTINGS: &[(&str, &str, &str, &str)] = &[
+    ("display", "Anzeige", "Display", "bildschirm monitor auflösung skalierung resolution screen scale"),
+    ("nightlight", "Nachtmodus", "Night light", "blaulicht blue light"),
+    ("display-advancedgraphics", "Grafik", "Graphics", "gpu grafikkarte hags"),
+    ("sound", "Sound", "Sound", "ton lautstärke lautsprecher mikrofon audio volume speaker microphone"),
+    ("apps-volume", "Lautstärkemixer", "Volume mixer", "ton audio"),
+    ("notifications", "Benachrichtigungen", "Notifications", "meldungen nicht stören do not disturb"),
+    ("quiethours", "Fokus", "Focus", "konzentration nicht stören"),
+    ("powersleep", "Netzbetrieb und Energiesparen", "Power & sleep", "strom akku energie standby battery ruhezustand"),
+    ("batterysaver", "Akku", "Battery", "strom energie"),
+    ("storagesense", "Speicher", "Storage", "festplatte platz ssd disk space aufräumen"),
+    ("multitasking", "Multitasking", "Multitasking", "fenster andocken snap desktops"),
+    ("project", "Projizieren auf diesen PC", "Projecting to this PC", "miracast"),
+    ("clipboard", "Zwischenablage", "Clipboard", "kopieren copy verlauf"),
+    ("remotedesktop", "Remotedesktop", "Remote Desktop", "rdp fernzugriff"),
+    ("about", "Info", "About", "pc name system version ram prozessor gerät"),
+    ("bluetooth", "Bluetooth und Geräte", "Bluetooth & devices", "kopfhörer headset"),
+    ("printers", "Drucker und Scanner", "Printers & scanners", "printer scan"),
+    ("mousetouchpad", "Maus", "Mouse", "zeiger scrollen"),
+    ("devices-touchpad", "Touchpad", "Touchpad", "gesten"),
+    ("typing", "Eingabe", "Typing", "tastatur keyboard rechtschreibung"),
+    ("autoplay", "Automatische Wiedergabe", "AutoPlay", "usb stick"),
+    ("usb", "USB", "USB", ""),
+    ("network-status", "Netzwerk und Internet", "Network & internet", "lan ip"),
+    ("network-wifi", "WLAN", "Wi-Fi", "wifi funk wlan"),
+    ("network-ethernet", "Ethernet", "Ethernet", "lan kabel ip adresse"),
+    ("network-vpn", "VPN", "VPN", ""),
+    ("network-mobilehotspot", "Mobiler Hotspot", "Mobile hotspot", "tethering"),
+    ("network-airplanemode", "Flugzeugmodus", "Airplane mode", ""),
+    ("network-proxy", "Proxy", "Proxy", ""),
+    ("network-advancedsettings", "Erweiterte Netzwerkeinstellungen", "Advanced network settings", "adapter dns"),
+    ("personalization", "Personalisierung", "Personalization", "design aussehen look"),
+    ("personalization-background", "Hintergrund", "Background", "wallpaper bild desktop"),
+    ("personalization-colors", "Farben", "Colors", "dunkel hell akzent dark light accent transparenz"),
+    ("themes", "Designs", "Themes", "desktopsymbole mauszeiger"),
+    ("lockscreen", "Sperrbildschirm", "Lock screen", "bildschirmschoner"),
+    ("personalization-start", "Start", "Start", "startmenü"),
+    ("taskbar", "Taskleiste", "Taskbar", "symbole infobereich"),
+    ("fonts", "Schriftarten", "Fonts", "schrift font"),
+    ("appsfeatures", "Installierte Apps", "Installed apps", "deinstallieren programme uninstall entfernen"),
+    ("defaultapps", "Standard-Apps", "Default apps", "browser öffnen mit"),
+    ("optionalfeatures", "Optionale Features", "Optional features", "windows funktionen"),
+    ("startupapps", "Autostart", "Startup apps", "autostart systemstart"),
+    ("yourinfo", "Ihre Infos", "Your info", "konto bild benutzer account"),
+    ("emailandaccounts", "E-Mail und Konten", "Email & accounts", "mail"),
+    ("signinoptions", "Anmeldeoptionen", "Sign-in options", "kennwort passwort pin hello fingerabdruck password"),
+    ("otherusers", "Andere Benutzer", "Other users", "konto familie account"),
+    ("backup", "Windows-Sicherung", "Windows Backup", "onedrive"),
+    ("dateandtime", "Datum und Uhrzeit", "Date & time", "uhr zeitzone clock"),
+    ("regionlanguage", "Sprache und Region", "Language & region", "tastaturlayout keyboard"),
+    ("speech", "Spracherkennung", "Speech", "sprechen"),
+    ("gaming-gamebar", "Game Bar", "Game Bar", "xbox spiele"),
+    ("gaming-gamemode", "Spielmodus", "Game Mode", "spiele"),
+    ("easeofaccess-display", "Textgröße", "Text size", "schrift barrierefreiheit"),
+    ("easeofaccess-visualeffects", "Visuelle Effekte", "Visual effects", "animationen transparenz bildlaufleisten"),
+    ("easeofaccess-mousepointer", "Mauszeiger", "Mouse pointer", "cursor"),
+    ("easeofaccess-magnifier", "Bildschirmlupe", "Magnifier", "zoom vergrößern"),
+    ("easeofaccess-highcontrast", "Kontrastdesigns", "Contrast themes", "hoher kontrast"),
+    ("easeofaccess-narrator", "Sprachausgabe", "Narrator", "vorlesen"),
+    ("easeofaccess-keyboard", "Tastatur", "Keyboard", "einrastfunktion sticky keys"),
+    ("privacy", "Datenschutz und Sicherheit", "Privacy & security", "berechtigungen"),
+    ("privacy-location", "Standort", "Location", "gps ortung"),
+    ("privacy-webcam", "Kamera", "Camera", "webcam datenschutz"),
+    ("privacy-microphone", "Mikrofon", "Microphone", "datenschutz"),
+    ("windowsdefender", "Windows-Sicherheit", "Windows Security", "virus defender firewall antivirus"),
+    ("developers", "Für Entwickler", "For developers", "entwicklermodus sudo"),
+    ("findmydevice", "Mein Gerät suchen", "Find my device", ""),
+    ("windowsupdate", "Windows Update", "Windows Update", "aktualisieren patch"),
+    ("windowsupdate-history", "Updateverlauf", "Update history", "installierte updates"),
+    ("recovery", "Wiederherstellung", "Recovery", "zurücksetzen reset bios uefi neustart"),
+    ("activation", "Aktivierung", "Activation", "lizenz key schlüssel"),
+    ("troubleshoot", "Problembehandlung", "Troubleshoot", "fehler reparieren"),
+];
+
+/// A control panel task ("Umgebungsvariablen bearbeiten"), as the shell lists it.
+#[derive(Clone)]
+pub struct Task {
+    pub name: String,
+    pub key: String,
+    pub id: Vec<u8>,
+}
+
+/// About 200 tasks in Windows' language, read once.
+pub fn tasks() -> Vec<Task> {
+    let mut out: Vec<Task> = Vec::new();
+    unsafe {
+        let Ok(f) = crate::apps::item("shell:::{ED7BA470-8E54-465E-825C-99712043E01C}") else { return out };
+        let Ok(e) = f.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else { return out };
+        while out.len() < 600 {
+            let mut got = [None];
+            let mut n = 0;
+            if e.Next(&mut got, Some(&mut n)).is_err() || n == 0 {
+                break;
+            }
+            let Some(i) = got[0].take() else { continue };
+            let name = crate::apps::display_name(&i);
+            let Ok(p) = i.cast::<IUnknownItem>().map_err(|_| ()).and_then(|u| SHGetIDListFromObject(&u).map_err(|_| ())) else { continue };
+            let len = ILGetSize(Some(p)) as usize;
+            if !name.is_empty() && len > 2 && !out.iter().any(|t| t.name == name) {
+                out.push(Task { key: util::fold(&name), name, id: std::slice::from_raw_parts(p as *const u8, len).to_vec() });
+            }
+            CoTaskMemFree(Some(p as *const _));
+        }
+    }
+    out
+}
+type IUnknownItem = windows::core::IUnknown;
+
+// ---------------------------------------------------------------- files
+
+pub struct File {
+    pub path: PathBuf,
+    pub key: String,
+    pub dir: bool,
+}
+
+#[derive(Default)]
+pub struct Files {
+    pub list: Vec<File>,
+    pub complete: bool,
+    pub full: bool,
+}
+
+const MAX_FILES: usize = 150_000;
+
+pub struct Finder {
+    pub files: Arc<Mutex<Files>>,
+    /// raised to stop the running collection
+    turn: Arc<AtomicU32>,
+    pub active: bool,
+}
+
+impl Finder {
+    pub fn new() -> Finder {
+        Finder { files: Default::default(), turn: Default::default(), active: false }
+    }
+    pub fn start(&mut self, folders: Vec<PathBuf>, hwnd: HWND, msg: u32) {
+        if self.active {
+            return;
+        }
+        self.active = true;
+        let my = self.turn.fetch_add(1, Ordering::SeqCst) + 1;
+        let (turn, files, h) = (self.turn.clone(), self.files.clone(), hwnd.0 as isize);
+        let go = move || {
+            unsafe {
+                // whatever else runs comes first
+                use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            }
+            let mut left = MAX_FILES;
+            let mut batch = Vec::new();
+            let mut last = std::time::Instant::now();
+            // folders in width first: what lies near the top is what people look for
+            let mut level: Vec<(PathBuf, u32)> = folders.into_iter().map(|f| (f, 0)).collect();
+            let mut seen = std::collections::HashSet::new();
+            let deliver = |batch: &mut Vec<File>, complete: bool, full: bool| {
+                let mut g = files.lock().unwrap();
+                if turn.load(Ordering::SeqCst) != my {
+                    return false;
+                }
+                g.list.append(batch);
+                g.complete = complete;
+                g.full = full;
+                drop(g);
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(0), LPARAM(0));
+                }
+                true
+            };
+            while !level.is_empty() && left > 0 {
+                let mut next = Vec::new();
+                for (d, depth) in level {
+                    if turn.load(Ordering::SeqCst) != my {
+                        return;
+                    }
+                    if !seen.insert(d.to_string_lossy().to_lowercase()) {
+                        continue;
+                    }
+                    let Ok(rd) = std::fs::read_dir(&d) else { continue };
+                    for e in rd.flatten() {
+                        use std::os::windows::fs::MetadataExt;
+                        let Ok(m) = e.metadata() else { continue };
+                        let a = m.file_attributes();
+                        // hidden and system files; links and junctions lead in circles
+                        // (OneDrive's placeholders are reparse points too, but no links)
+                        if a & 0x6 != 0 || e.file_type().is_ok_and(|t| t.is_symlink()) {
+                            continue;
+                        }
+                        let n = e.file_name().to_string_lossy().into_owned();
+                        if m.is_dir() {
+                            if n.starts_with('.') || n == "node_modules" || n == "__pycache__" || n == "target" || n == "obj" {
+                                continue;
+                            }
+                            if depth < 12 {
+                                next.push((e.path(), depth + 1));
+                            }
+                        }
+                        batch.push(File { path: e.path(), key: util::fold(&n), dir: m.is_dir() });
+                        left -= 1;
+                        if left == 0 {
+                            break;
+                        }
+                    }
+                    if left == 0 {
+                        break;
+                    }
+                    if last.elapsed().as_millis() > 150 && !batch.is_empty() {
+                        last = std::time::Instant::now();
+                        if !deliver(&mut batch, false, false) {
+                            return;
+                        }
+                    }
+                }
+                level = next;
+            }
+            deliver(&mut batch, true, left == 0);
+        };
+        if let Err(e) = std::thread::Builder::new().name("files".into()).spawn(go) {
+            util::log(&format!("files: {e}"));
+        }
+    }
+    /// Stops collecting and gives the memory back.
+    pub fn stop(&mut self) {
+        if self.active {
+            self.active = false;
+            self.turn.fetch_add(1, Ordering::SeqCst);
+            *self.files.lock().unwrap() = Files::default();
+        }
+    }
+    /// The best hits: (path, is a folder).
+    pub fn best(&self, query: &str, max: usize) -> Vec<(PathBuf, bool)> {
+        let g = self.files.lock().unwrap();
+        let mut v: Vec<(i32, usize, &File)> = g.list.iter().enumerate().filter_map(|(i, f)| Some((file_score(query, &f.key)?, i, f))).collect();
+        v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        v.into_iter().take(max).map(|(_, _, f)| (f.path.clone(), f.dir)).collect()
+    }
+}
+
+/// Files need the words as they are: guessing among 100,000 names finds only noise.
+fn file_score(q: &str, key: &str) -> Option<i32> {
+    let mut sum = 0;
+    for w in q.split_whitespace() {
+        let i = key.find(w)?;
+        sum += if i == 0 { 100 } else if !key[..i].chars().next_back().is_some_and(char::is_alphanumeric) { 80 } else { 40 };
+    }
+    (sum > 0).then(|| sum * 4 - (key.chars().count() as i32).min(100))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn best<'a>(q: &str, names: &[&'a str]) -> Vec<&'a str> {
+        let mut v: Vec<(i32, &str)> = names.iter().filter_map(|n| score(&util::fold(q), &util::fold(n)).map(|s| (s, *n))).collect();
+        v.sort_by_key(|x| -x.0);
+        v.into_iter().map(|x| x.1).collect()
+    }
+    #[test]
+    fn ranking() {
+        let n = ["Notepad++", "Editor", "Visual Studio Code", "Visual Studio Installer", "VLC media player", "Paint", "Größenrechner", "Rechner"];
+        assert_eq!(best("rechner", &n), ["Rechner", "Größenrechner"]);
+        assert_eq!(best("vsc", &n)[0], "Visual Studio Code");
+        assert_eq!(best("studio vis", &n).len(), 2);
+        assert_eq!(best("notpad", &n)[0], "Notepad++");
+        assert_eq!(best("rehcner", &n)[0], "Rechner");
+        assert_eq!(best("gross", &n), ["Größenrechner"]);
+        assert!(best("xyz", &n).is_empty());
+        assert_eq!(best("paint", &["Paint", "Paint.NET", "Repaint"]), ["Paint", "Paint.NET", "Repaint"]);
+    }
+    #[test]
+    fn odd_queries_do_not_crash() {
+        for q in ["ä", "ß", "🎉🎉🎉", "a🎉b", "   ", "\u{307}\u{307}\u{307}", "日本語x"] {
+            for k in ["ärger", "🎉🎉 party", "", "日本語", "abc"] {
+                let _ = score(&util::fold(q), &util::fold(k));
+                let _ = file_score(&util::fold(q), &util::fold(k));
+            }
+        }
+    }
+    #[test]
+    fn sums() {
+        for (s, v) in [("1+2*3", 7.0), ("(1+2)*3", 9.0), ("12,5*2", 25.0), ("1.234,5+0", 1234.5), ("1.234.567+0", 1234567.0), ("-2^2", -4.0), ("2^-1", 0.5), ("200+10%", 220.0), ("200*10%", 20.0), ("50%*4", 2.0), ("10/4=", 2.5), ("3x4", 12.0), ("2 - -3", 5.0), ("0,1+0,2", 0.3)] {
+            let r = calc(s).unwrap_or_else(|| panic!("{s}"));
+            assert!((r - v).abs() < 1e-9, "{s} = {r}");
+        }
+        for s in ["7-zip", "2024", "c++", "1/0", "", "+", "5+", "(1+2", "1+2)", "a+b", "-5", ",+,"] {
+            assert_eq!(calc(s), None, "{s}");
+        }
+        assert_eq!(calc(&("(".repeat(150) + "1+1")), None);
+        assert_eq!(calc(&("2".to_string() + &"^-1".repeat(60))).is_some(), calc(&("2".to_string() + &"^-1".repeat(60))).is_some());
+        util::set_german(true);
+        assert_eq!((show_number(0.1 + 0.2), show_number(1e6), show_number(-0.0)), ("0,3".into(), "1000000".into(), "0".into()));
+    }
+    #[test]
+    fn commands() {
+        assert!(command("cmd").unwrap().0.to_lowercase().ends_with("cmd.exe"));
+        assert_eq!(command("ipconfig /all").unwrap().1, "/all");
+        assert!(command(r"%windir%\explorer.exe").is_some() && command(r"C:\gibt es nicht").is_none());
+        assert!(command("https://example.org").is_some() && command("no such thing").is_none());
+        assert_eq!(web(Engine::DuckDuckGo, "a b&ü"), "https://duckduckgo.com/?q=a%20b%26%C3%BC");
+    }
+    #[test]
+    fn finds_files() {
+        let d = std::env::temp_dir().join(format!("gimbo-start-files-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("a/b")).unwrap();
+        std::fs::create_dir_all(d.join("node_modules")).unwrap();
+        for f in ["Rechnung 2026.pdf", "a/b/rechnung alt.txt", "node_modules/rechnung.js", "other.txt"] {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        let mut f = Finder::new();
+        f.start(vec![d.clone()], HWND::default(), 0);
+        for _ in 0..200 {
+            if f.files.lock().unwrap().complete {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let b = f.best("rechnung", 10);
+        assert_eq!(b.len(), 2, "{b:?}");
+        f.stop();
+        assert!(f.best("rechnung", 10).is_empty());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn control_panel_tasks() {
+        std::thread::spawn(|| unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+            assert!(tasks().len() > 50);
+        })
+        .join()
+        .unwrap();
+    }
+}

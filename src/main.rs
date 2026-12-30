@@ -1,0 +1,101 @@
+//! Gimbo Start: a lean start menu for Windows 11.
+#![windows_subsystem = "windows"]
+
+mod app;
+mod apps;
+mod cfg;
+mod gfx;
+mod hook;
+mod icons;
+mod known;
+mod launch;
+mod menu;
+mod net;
+mod pictures;
+mod popup;
+mod search;
+mod settings;
+mod symbol;
+mod taskbar;
+mod ui;
+mod update;
+mod user;
+mod util;
+
+use windows::Win32::Foundation::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
+
+const HELP: &str = "GimboStart.exe [--toggle | --settings | --quit | --check | --bilder <folder> <icons>]\n";
+
+/// Text for whoever started us from a console.
+fn say(s: &str) {
+    use std::io::Write;
+    unsafe {
+        let _ = windows::Win32::System::Console::AttachConsole(windows::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
+    let _ = std::io::stdout().write_all(s.as_bytes());
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let has = |n: &str| args.iter().any(|a| a == n);
+    let after = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1));
+    if has("--help") || has("-h") {
+        return say(HELP);
+    }
+    if has("--check") {
+        return say(&taskbar::report());
+    }
+    if let Some(d) = after("--bilder") {
+        let mut rest = args.iter().skip_while(|a| *a != d).skip(1);
+        let (icons, only) = (rest.next().cloned().unwrap_or_default(), rest.next().cloned().unwrap_or_default());
+        if let Err(e) = pictures::run(std::path::Path::new(d), std::path::Path::new(&icons), &only) {
+            say(&format!("{e}\n"));
+            std::process::exit(1);
+        }
+        return;
+    }
+    std::panic::set_hook(Box::new(|i| util::log(&format!("crash: {i}"))));
+    let cmd = if has("--quit") { 3 } else if has("--toggle") { 1 } else { 2 };
+
+    // the old version makes room for the new one
+    if let Some(pid) = after("--updated").and_then(|p| p.parse::<u32>().ok()) {
+        unsafe {
+            if let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                WaitForSingleObject(p, 10_000);
+                let _ = CloseHandle(p);
+            }
+        }
+    }
+    unsafe {
+        // one per user session; a second home folder (tests) counts as another program
+        let name = match std::env::var_os("GIMBO_START_HOME") {
+            Some(_) => w!("Local\\GimboStart-test"),
+            None => w!("Local\\GimboStart"),
+        };
+        let m = CreateMutexW(None, false, name);
+        let first = m.is_ok() && WaitForSingleObject(*m.as_ref().unwrap(), 0) != WAIT_TIMEOUT;
+        if !first {
+            if !has("--autostart") {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                if let Ok(h) = FindWindowW(app::CLASS, None) {
+                    let _ = PostMessageW(Some(h), app::WM_CMD, WPARAM(cmd), LPARAM(0));
+                }
+            }
+            return;
+        }
+        if cmd == 3 {
+            return;
+        }
+        // after a crash Windows starts it again (only if it had run for a minute)
+        let _ = windows::Win32::System::Recovery::RegisterApplicationRestart(PCWSTR(util::wide("--autostart").as_ptr()), windows::Win32::System::Recovery::RESTART_NO_REBOOT);
+        if let Err(e) = app::run(if has("--toggle") { 1 } else { 0 }, has("--settings")) {
+            util::log(&format!("ended: {e}"));
+        }
+        if let Ok(m) = m {
+            let _ = ReleaseMutex(m);
+        }
+    }
+}

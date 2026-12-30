@@ -1,0 +1,101 @@
+name: Build
+
+# Builds and tests every push. A new version on main becomes a draft release, signed and published
+# from the developer's PC: the app installs no update without that signature.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README*.md'
+      - '.github/ISSUE_TEMPLATE/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# two pushes in a row would create the same release
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the write token only for the release step, not for every build script
+          persist-credentials: false
+
+      - name: Rust (MSVC, as in rust-toolchain.toml)
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          rustc --version
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup could not be installed ($LASTEXITCODE)" }
+          }
+
+      - name: Build, test and package
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1 -Test -Setup
+          if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed ($LASTEXITCODE)" }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          "VERSION=$version" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Check the package
+        shell: pwsh
+        run: |
+          $zip = "dist\Gimbo-Start-v$env:VERSION-Portable-win-x64.zip"
+          $dir = Join-Path $env:RUNNER_TEMP 'pkg'
+          Expand-Archive $zip $dir
+          # portable means one file: nothing next to the exe but the licence
+          $names = (Get-ChildItem $dir -Recurse -File | ForEach-Object Name | Sort-Object) -join ', '
+          if ($names -ne 'GimboStart.exe, LICENSE.txt') { throw "the package holds: $names" }
+          $exe = Join-Path $dir 'GimboStart.exe'
+          $product = (Get-Item $exe).VersionInfo.ProductVersion
+          if ($product -notlike "$env:VERSION*") { throw "exe reports $product, Cargo.toml $env:VERSION" }
+          Write-Host "Package $env:VERSION ok ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)"
+          $setup = "dist\Gimbo-Start-Setup-v$env:VERSION.exe"
+          if (-not (Test-Path $setup)) { throw "no installer: $setup" }
+          $sv = (Get-Item $setup).VersionInfo.ProductVersion
+          if ($sv -notlike "$env:VERSION*") { throw "installer reports $sv, Cargo.toml $env:VERSION" }
+          Write-Host "Installer $env:VERSION ok ($([math]::Round((Get-Item $setup).Length / 1MB, 1)) MB)"
+
+      - name: Release
+        if: github.ref_name == github.event.repository.default_branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$VERSION"
+          zip="dist/Gimbo-Start-v$VERSION-Portable-win-x64.zip"
+          setup="dist/Gimbo-Start-Setup-v$VERSION.exe"
+          python scripts/release-notes.py "$VERSION" notes.md "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          # checked against the files when signing
+          printf '\n---\n\n| Datei / File | SHA-256 |\n|---|---|\n| `%s` | `%s` |\n| `%s` | `%s` |\n' \
+            "$(basename "$setup")" "$(sha256sum "$setup" | cut -d' ' -f1)" "$(basename "$zip")" "$(sha256sum "$zip" | cut -d' ' -f1)" >> notes.md
+          # a draft has no tag yet: ask the release itself
+          if gh release view "$tag" >/dev/null 2>&1; then
+            assets=$(gh release view "$tag" --json assets -q '.assets[].name')
+            draft=$(gh release view "$tag" --json isDraft -q .isDraft)
+            if [ "$draft" != "true" ] && echo "$assets" | grep -qx "$(basename "$setup")" && echo "$assets" | grep -qx "$(basename "$zip")"; then
+              echo "::notice::$tag exists already – no new release. For a release, raise the version in Cargo.toml."
+              exit 0
+            fi
+            # an earlier run failed or a draft is rebuilt: new packages, back to a draft, sign again
+            gh release upload "$tag" "$setup" "$zip" --clobber
+            gh release edit "$tag" --notes-file notes.md --draft=true --target "$GITHUB_SHA"
+            exit 0
+          fi
+          gh release create "$tag" "$setup" "$zip" --draft --title "Gimbo Start v$VERSION" --notes-file notes.md --target "$GITHUB_SHA"

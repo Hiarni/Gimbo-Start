@@ -1,0 +1,180 @@
+﻿; Gimbo Start Setup (Inno Setup 6)
+;   iscc /DAppVersion=X.Y.Z /DSourceDir=..\dist\GimboStart-X.Y.Z installer\GimboStart.iss
+; For the user's own account, without administrator rights, into %LOCALAPPDATA%\Programs: the app
+; updates itself there. AppId never changes (updates, uninstall).
+
+#ifndef AppVersion
+  #define AppVersion "0.0.0"
+#endif
+#ifndef SourceDir
+  #define SourceDir "..\dist\GimboStart-" + AppVersion
+#endif
+#define AppName "Gimbo Start"
+#define AppExe "GimboStart.exe"
+#define RepoUrl "https://github.com/Hiarni/Gimbo-Start"
+#if Pos("-", AppVersion) > 0
+  #define NumVersion Copy(AppVersion, 1, Pos("-", AppVersion) - 1)
+#else
+  #define NumVersion AppVersion
+#endif
+
+[Setup]
+AppId={{B7C41E52-90D3-4F6A-8E1B-3A5D72C9F014}
+AppName={#AppName}
+AppVersion={#AppVersion}
+AppVerName={#AppName} {#AppVersion}
+AppPublisher=Hiarni
+AppPublisherURL=https://github.com/Hiarni
+AppSupportURL={#RepoUrl}/issues
+AppUpdatesURL={#RepoUrl}/releases
+AppCopyright=Copyright (c) 2026 Hiarni
+VersionInfoVersion={#NumVersion}
+VersionInfoProductVersion={#NumVersion}
+VersionInfoProductTextVersion={#AppVersion}
+VersionInfoProductName={#AppName}
+VersionInfoDescription={#AppName} Setup
+VersionInfoCompany=Hiarni
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=
+DefaultDirName={autopf}\{#AppName}
+DisableProgramGroupPage=yes
+DisableDirPage=auto
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.22000
+WizardStyle=modern
+WizardImageFile=installerWizard.bmp
+WizardSmallImageFile=installerWizardSmall.bmp
+SetupIconFile=..\assets\GimboStart.ico
+UninstallDisplayIcon={app}\{#AppExe}
+UninstallDisplayName={#AppName}
+LicenseFile=..\LICENSE
+OutputDir=..\dist
+OutputBaseFilename=Gimbo-Start-Setup-v{#AppVersion}
+Compression=lzma2/ultra64
+SolidCompression=yes
+LZMANumBlockThreads=4
+CloseApplications=no
+RestartApplications=no
+ShowLanguageDialog=auto
+LanguageDetectionMethod=uilanguage
+
+[Languages]
+Name: "de"; MessagesFile: "compiler:Languages\German.isl"
+Name: "en"; MessagesFile: "compiler:Default.isl"
+
+[CustomMessages]
+de.Autostart=Mit Windows starten
+en.Autostart=Start with Windows
+de.Settings=Einstellungen und Anheftungen ebenfalls löschen?
+en.Settings=Delete settings and pins as well?
+
+[Tasks]
+; preselected: a start menu that is missing after signing in helps nobody
+Name: "autostart"; Description: "{cm:Autostart}"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+Source: "{#SourceDir}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; a silent update starts it again only if it was running
+Filename: "{app}\{#AppExe}"; Parameters: "--autostart"; Flags: nowait; Check: StartAgain
+
+[Registry]
+; the same entry as the switch in the app
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "GimboStart"; ValueData: """{app}\{#AppExe}"" --autostart"; Tasks: autostart; Check: AutostartAsked
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "GimboStart"; Flags: deletevalue; Tasks: not autostart; Check: AutostartAsked
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "GimboStart"; Flags: uninsdeletevalue
+
+[UninstallDelete]
+; made by the app itself when it updates
+Type: files; Name: "{app}\{#AppExe}.old"
+Type: files; Name: "{app}\{#AppExe}.*.old"
+Type: files; Name: "{app}\{#AppExe}.new"
+
+[Code]
+var
+  Known, Shown, WasRunning: Boolean;
+
+function InitializeSetup(): Boolean;
+begin
+  Known := RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B7C41E52-90D3-4F6A-8E1B-3A5D72C9F014}_is1');
+  Result := True;
+end;
+
+{ When updating, the switch in the app counts, not the tick of the first installation }
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID <> wpSelectTasks) or WizardSilent or Shown then
+    Exit;
+  Shown := True;
+  if not Known then
+    Exit;
+  if RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'GimboStart') then
+    WizardSelectTasks('autostart')
+  else
+    WizardSelectTasks('!autostart');
+end;
+
+{ A silent update asked nobody: autostart stays as it is }
+function AutostartAsked(): Boolean;
+begin
+  Result := not (Known and WizardSilent);
+end;
+
+function StartAgain(): Boolean;
+begin
+  Result := WizardSilent and WasRunning;
+end;
+
+{ Asks the running copy to end, so the taskbar gets Windows' own button back, and waits until its
+  file is free }
+function EndApp(): Boolean;
+var
+  Code, I: Integer;
+  Exe: String;
+begin
+  Exe := ExpandConstant('{app}\{#AppExe}');
+  Result := True;
+  if not FileExists(Exe) then
+    Exit;
+  WasRunning := CheckForMutexes('Local\GimboStart');
+  if not WasRunning then
+    Exit;
+  Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  for I := 1 to 50 do
+  begin
+    if not CheckForMutexes('Local\GimboStart') then
+      Break;
+    Sleep(100);
+  end;
+  Sleep(300);
+  Result := not CheckForMutexes('Local\GimboStart');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  EndApp();
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Dir: String;
+begin
+  if CurUninstallStep = usUninstall then
+    EndApp();
+  if CurUninstallStep <> usPostUninstall then
+    Exit;
+  Dir := ExpandConstant('{userappdata}\GimboStart');
+  if DirExists(Dir) and not UninstallSilent then
+    if MsgBox(CustomMessage('Settings'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+      DelTree(Dir, True, True, True);
+end;
