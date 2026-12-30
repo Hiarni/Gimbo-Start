@@ -873,17 +873,22 @@ impl App {
         self.repaint_menu();
     }
 
-    /// Files came in: the list grows, the choice stays where it was.
+    /// Files came in: the list grows, the choice stays where it was. Only the web search, chosen for
+    /// want of anything else, gives way to a real hit.
     pub fn more_files(&mut self) {
         if !self.menu.shown || !self.searching() {
             return;
         }
+        let first = |a: &App| a.menu.cells.iter().position(|c| c.pane == 0 && selectable(c)).map(Spot::Cell);
         let old = self.active_cell().map(|c| c.what.clone());
+        let stopgap = old == Some(What::Hit(Hit::Web)) && self.menu.active == first(self);
         self.build();
-        if let Some(w) = old {
+        if stopgap {
+            self.menu.active = first(self);
+        } else if let Some(w) = old {
             self.menu.active = self.menu.cells.iter().position(|c| c.what == w).or_else(|| self.menu.cells.iter().position(selectable)).map(Spot::Cell);
         } else if self.menu.active.is_none() {
-            self.menu.active = self.menu.cells.iter().position(|c| c.pane == 0 && selectable(c)).map(Spot::Cell);
+            self.menu.active = first(self);
         }
         self.repaint_menu();
     }

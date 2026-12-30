@@ -1706,6 +1706,24 @@ mod tests {
         assert!(a.menu.cells.iter().any(|c| c.pane == 0 && c.kind == crate::menu::Kind::Hint));
     }
     #[test]
+    fn a_file_found_later_takes_the_place_of_the_web_search() {
+        use crate::menu::Hit;
+        let mut a = demo(3);
+        (a.menu.shown, a.cfg.find_settings) = (true, false);
+        a.menu.q.insert("zebra");
+        a.typed();
+        assert_eq!(a.active_cell().unwrap().what, What::Hit(Hit::Web));
+        let file = |n: &str| search::File { path: format!("C:\\{n}").into(), key: n.into(), dir: false, size: 1, changed: 1 };
+        a.finder.files.lock().unwrap().list.push(file("zebra-b.txt"));
+        a.more_files();
+        let is = |a: &App, n: &str| matches!(&a.active_cell().unwrap().what, What::Hit(Hit::File(p, _)) if p.ends_with(n));
+        assert!(is(&a, "zebra-b.txt"));
+        // from then on the choice stays
+        a.finder.files.lock().unwrap().list.push(file("zebra"));
+        a.more_files();
+        assert!(is(&a, "zebra-b.txt"));
+    }
+    #[test]
     fn long_tabs_leave_room_for_short_ones() {
         let mut a = demo(5);
         a.cfg.add_page("A");
