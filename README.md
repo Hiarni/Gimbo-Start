@@ -13,7 +13,7 @@ Fünf Layouts · eigener Startknopf · schnelle Suche · Anheften und Gruppen ·
 ![Version](https://img.shields.io/github/v/release/Hiarni/Gimbo-Start?label=Version&color=c8963c)
 ![Windows](https://img.shields.io/badge/Windows-11-0078d4?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCcgZmlsbD0nd2hpdGUnPjxwYXRoIGQ9J00zIDNoMThhMSAxIDAgMCAxIDEgMXYxMmExIDEgMCAwIDEtMSAxaC03djJoM3YySDd2LTJoM3YtMkgzYTEgMSAwIDAgMS0xLTFWNGExIDEgMCAwIDEgMS0xem0xIDJ2MTBoMTZWNXonLz48L3N2Zz4%3D&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-Direct2D-b7410e?logo=rust&logoColor=white)
-![Lizenz](https://img.shields.io/badge/Lizenz-MIT-f5a623)
+![Lizenz](https://img.shields.io/badge/Lizenz-GPL--3.0-f5a623)
 
 [**Herunterladen**](../../releases/latest) · [**Alle Versionen**](../../releases) · [**Änderungen**](CHANGELOG.md)
 
@@ -54,11 +54,12 @@ Eigene Bilder gehen auch, als einzelnes Bild oder mit drei Zuständen übereinan
 | Bereich | Was es tut |
 |---|---|
 | **Layouts** | Schlank, Zwei Spalten, Raster, Liste und Kacheln, Suchleiste; alle nutzen dieselben Anheftungen |
-| **Anheften** | Per Rechtsklick oder Ziehen, auch Dateien und Ordner; Gruppen mit eigenem Namen, freie Reihenfolge |
+| **Anheften** | Per Rechtsklick oder Ziehen, auch Dateien, Ordner und Webseiten; Gruppen mit eigenem Namen, auf Wunsch alle auf einmal starten; Strg+Z nimmt Änderungen zurück |
 | **Suche** | Programme, Dateien, Windows-Einstellungen und Systemsteuerung, verzeiht Tippfehler; rechnet auch und startet Befehle |
+| **Gezielt suchen** | `!yt katzen` sucht direkt auf YouTube, `!` allein zeigt alle Kürzel; bei Dateien `ext:pdf`, `art:bild`, `größe:>10mb`, `geändert:woche` |
 | **Symbolleiste** | Ordner, Werkzeuge und Programme am Rand; Ordner klappen auf Wunsch als Menü auf |
 | **Aussehen** | Hell, Warm, Dunkel oder wie Windows, eigene Farben, Milchglas, durchsichtig oder deckend, Hintergrundbild, Größe 80 bis 200 % |
-| **Tasten** | Windows-Taste und Strg+Esc, beide abschaltbar; Kürzel wie Win+E bleiben |
+| **Tasten** | Windows-Taste und Strg+Esc, beide abschaltbar; Kürzel wie Win+E bleiben; Alt+1 bis Alt+0 starten im Menü die ersten zehn Anheftungen |
 | **Windows-Taskleiste** | Ausrichtung, Suche, Gruppieren, Sekunden in der Uhr und mehr an einem Ort |
 | **Ein/Aus** | Herunterfahren, neu starten, Energie sparen, sperren, abmelden |
 | **Sicherung** | Alle Einstellungen in einer Datei sichern und zurückholen |
@@ -89,7 +90,7 @@ Eigene Bilder gehen auch, als einzelnes Bild oder mit drei Zuständen übereinan
 
 ## Lizenz und Rechtliches
 
-- **Lizenz:** [MIT](LICENSE), ohne Gewähr.
+- **Lizenz:** [GPL-3.0](LICENSE), ohne Gewähr: Wer Gimbo Start verändert weitergibt, muss den Quellcode unter derselben Lizenz offenlegen.
 - **Fremdkomponenten:** Die EXE enthält Rust-Bibliotheken unter MIT (siehe [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)), das Setup ist mit [Inno Setup](https://jrsoftware.org/isinfo.php) gebaut.
 - **Marken:** Microsoft und Windows sind Marken von Microsoft. Gimbo Start steht in keiner Verbindung zu Microsoft.
 
@@ -103,4 +104,4 @@ Benötigt Rust (MSVC) und die Visual Studio Build Tools. Mit Inno Setup 6 entste
 
 ---
 
-<div align="center"><sub>Entwickelt von <a href="https://github.com/Hiarni">Hiarni</a> · <a href="LICENSE">MIT-Lizenz</a></sub></div>
+<div align="center"><sub>Entwickelt von <a href="https://github.com/Hiarni">Hiarni</a> · <a href="LICENSE">GPL-3.0</a></sub></div>

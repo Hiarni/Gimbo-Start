@@ -485,7 +485,7 @@ impl App {
                     row('\u{E774}', tr("Verbindungen ins Internet", "Internet connections"), tr("GitHub für Updates (oben abschaltbar). Die Suchmaschine nur, wenn du eine Websuche auswählst.", "GitHub for updates (switch off above). The search engine only when you choose a web search."), Ctl::None),
                 ],
             ),
-            ("Info".into(), vec![row('\u{E943}', tr("Quelltext und Hilfe", "Source code and help"), "github.com/Hiarni/Gimbo-Start · MIT", Ctl::Buttons(vec![(tr("Öffnen", "Open").into(), link(""), false)]))]),
+            ("Info".into(), vec![row('\u{E943}', tr("Quelltext und Hilfe", "Source code and help"), "github.com/Hiarni/Gimbo-Start · GPL-3.0", Ctl::Buttons(vec![(tr("Öffnen", "Open").into(), link(""), false)]))]),
         ]
     }
 

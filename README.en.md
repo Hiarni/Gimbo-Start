@@ -13,7 +13,7 @@ Five layouts · your own Start button · fast search · pins and groups · about
 ![Version](https://img.shields.io/github/v/release/Hiarni/Gimbo-Start?label=Version&color=c8963c)
 ![Windows](https://img.shields.io/badge/Windows-11-0078d4?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCcgZmlsbD0nd2hpdGUnPjxwYXRoIGQ9J00zIDNoMThhMSAxIDAgMCAxIDEgMXYxMmExIDEgMCAwIDEtMSAxaC03djJoM3YySDd2LTJoM3YtMkgzYTEgMSAwIDAgMS0xLTFWNGExIDEgMCAwIDEgMS0xem0xIDJ2MTBoMTZWNXonLz48L3N2Zz4%3D&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-Direct2D-b7410e?logo=rust&logoColor=white)
-![License](https://img.shields.io/badge/License-MIT-f5a623)
+![License](https://img.shields.io/badge/License-GPL--3.0-f5a623)
 
 [**Download**](../../releases/latest) · [**All versions**](../../releases) · [**Changelog**](CHANGELOG.en.md)
 
@@ -54,11 +54,12 @@ Your own pictures work too, as a single picture or with three states on top of e
 | Area | What it does |
 |---|---|
 | **Layouts** | Slim, two columns, grid, list and tiles, search bar; all share the same pins |
-| **Pins** | By right-click or drag, files and folders too; groups with their own names, any order |
+| **Pins** | By right-click or drag, files, folders and web sites too; groups with their own names, all started at once if you like; Ctrl+Z takes changes back |
 | **Search** | Programs, files, Windows settings and control panel, forgives typos; also calculates and runs commands |
+| **Search precisely** | `!yt cats` searches YouTube directly, `!` alone shows all shortcuts; for files `ext:pdf`, `kind:image`, `size:>10mb`, `modified:week` |
 | **Side bar** | Folders, tools and programs at the edge; folders open as a menu if you like |
 | **Appearance** | Light, warm, dark or like Windows, your own colours, frosted glass, clear or solid, background picture, size 80 to 200% |
-| **Keys** | Windows key and Ctrl+Esc, both can be switched off; shortcuts such as Win+E stay |
+| **Keys** | Windows key and Ctrl+Esc, both can be switched off; shortcuts such as Win+E stay; Alt+1 to Alt+0 in the menu start the first ten pins |
 | **Windows taskbar** | Alignment, search, grouping, seconds in the clock and more in one place |
 | **Power** | Shut down, restart, sleep, lock, sign out |
 | **Backup** | Save all settings to one file and bring them back |
@@ -89,7 +90,7 @@ Your own pictures work too, as a single picture or with three states on top of e
 
 ## License and legal
 
-- **License:** [MIT](LICENSE), without warranty.
+- **License:** [GPL-3.0](LICENSE), without warranty: whoever passes on a changed Gimbo Start has to publish the source code under the same licence.
 - **Third-party components:** The EXE contains Rust libraries under MIT (see [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)), the setup is built with [Inno Setup](https://jrsoftware.org/isinfo.php).
 - **Trademarks:** Microsoft and Windows are trademarks of Microsoft. Gimbo Start is not affiliated with Microsoft.
 
@@ -103,4 +104,4 @@ Needs Rust (MSVC) and the Visual Studio Build Tools. With Inno Setup 6 it also b
 
 ---
 
-<div align="center"><sub>Developed by <a href="https://github.com/Hiarni">Hiarni</a> · <a href="LICENSE">MIT License</a></sub></div>
+<div align="center"><sub>Developed by <a href="https://github.com/Hiarni">Hiarni</a> · <a href="LICENSE">GPL-3.0</a></sub></div>
