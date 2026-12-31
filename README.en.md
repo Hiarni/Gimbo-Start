@@ -59,11 +59,29 @@ Your own pictures work too, as a single picture or with three states on top of e
 
 Out of the box the menu is plain. Each addition has its own switch in the settings:
 
-- **Widgets in the menu:** clock, load of CPU, RAM and graphics card, drives, calendar, note and countdown.
+- **Widgets in the menu:** clock, load of CPU, RAM and graphics card, battery, music being played with its keys, drives, calendar, note and countdown.
 - **Windows wallpaper** behind the menu, as frosted glass, darkened, in greyscale or tinted. Eleven ready designs with one click, and your previous look can be brought back.
+- **Install programs:** if the search finds no program of that name, it asks Windows’ winget. Nothing is installed without your yes.
+- **Your own shortcuts:** a program or pin starts from anywhere with, for example, Ctrl+Alt+B.
 - **Pages and folders:** spread your pins over tabs, by time of day if you like. Drag one program onto another to make a folder.
 
 ![Pages and folders](docs/screenshots/en/seiten.png)
+
+## Search and find
+
+![Open windows, unit conversion and installing in the search](docs/screenshots/en/finden.png)
+
+- **Open windows** are among the results, Enter brings them to the front.
+- **Convert units** while typing: `5 km in mi`, `72 f in c`, `5 kw in ps`. Enter copies the result.
+- **Install** through winget, if switched on.
+
+## Usable for everyone
+
+![Menu and settings with a contrast theme](docs/screenshots/en/kontrast.png)
+
+- **Screen readers** such as Windows Narrator read and operate the menu, its choices and the settings.
+- **Contrast themes** of Windows are taken over with their colours, nothing see-through.
+- **By touch:** swiping scrolls, a long press opens the right-click menu.
 
 ## Features
 
@@ -75,12 +93,12 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 | **Groups and folders** | With their own names, can be folded up, everything inside started at once if you like |
 | **All programs** | From A to Z with their folders; the most used ones first if you like, new ones carry a dot for three days |
 | **Right-click** | Run as administrator, show in folder, recent files of the program, properties, uninstall |
-| **Search** | Programs, files, Windows settings and control panel, forgives typos; also calculates and runs commands; file preview beside it if switched on |
+| **Search** | Programs, files, Windows settings, control panel and open windows, forgives typos; calculates, converts units and runs commands; file preview beside it if switched on |
 | **Search precisely** | `!yt cats` searches YouTube directly, `!` alone shows all shortcuts, add your own in the settings; for files `ext:pdf`, `kind:image`, `size:>10mb`, `modified:week` |
-| **Side bar** | Folders, tools and programs at the edge; folders open as a menu if you like |
+| **Side bar** | Folders, tools and programs at the edge; folders open as a menu if you like; whatever has no room is behind “…” |
 | **Appearance** | Light, warm, dark or like Windows, your own colours, frosted glass, clear or solid, background picture, size 80 to 200% |
 | **Place** | At the Start button, left, centred or in the middle of the screen, with a gap of your choice; the Start button on all screens if you like |
-| **Keys** | Windows key and Ctrl+Esc, both can be switched off; shortcuts such as Win+E stay; Alt+1 to Alt+0 in the menu start the first ten pins |
+| **Keys** | Windows key and Ctrl+Esc, both can be switched off; shortcuts such as Win+E stay; Alt+1 to Alt+0 in the menu start the first ten pins; your own shortcuts for programs work everywhere |
 | **Mouse** | Middle button on the Start button does what you choose, the right one shows the quick menu of Windows (Win+X); in full-screen games the menu stays closed if you like |
 | **Windows taskbar** | Alignment, search, grouping, seconds in the clock and more in one place |
 | **Power** | Shut down, restart, sleep, lock, sign out |
@@ -98,6 +116,10 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 <td><img src="docs/screenshots/en/allgemein.png" alt="Settings: start with Windows, pinning in the Explorer, backup"></td>
 <td><img src="docs/screenshots/en/updates.png" alt="Settings: updates and about"></td>
 </tr>
+<tr>
+<td><img src="docs/screenshots/en/tasten.png" alt="Settings: your own shortcuts"></td>
+<td><img src="docs/screenshots/en/leiste.png" alt="Full side bar, the rest behind three dots"></td>
+</tr>
 </table>
 
 ![Hint at a new version in the menu and in the right-click menu](docs/screenshots/en/hinweis.png)
@@ -107,7 +129,7 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 - **Windows is not patched:** Gimbo Start lays its symbol over the Start button and changes neither Explorer nor system files. Quit it and everything is as before.
 - **Light:** No processor time when idle and less than 10 MB of its own memory, usually 12 to 45 MB once the menu has been opened. No service, no search index.
 - **Recovers by itself:** If Explorer restarts, the symbol comes back. If Gimbo Start crashes, Windows starts it again.
-- **Private:** No account, no telemetry. It connects only to GitHub for updates and to the search engine when you choose a web search.
+- **Private:** No account, no telemetry. It connects only to GitHub for updates and to the search engine when you choose a web search. If the search for programs to install is switched on, winget asks Microsoft for the name you typed.
 
 ## What it cannot do
 

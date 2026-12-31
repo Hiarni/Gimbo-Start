@@ -2273,6 +2273,11 @@ mod tests {
         a.popup_key(VK_DOWN);
         a.popup_key(VK_RETURN);
         assert!(a.fx.iter().any(|x| matches!(x, Fx::Go(Go::Run(_, p)) if p.contains("--id A.B --exact"))));
+        // a guess at a typing mistake is no program of that name
+        a.store.put("edim", pack("Edim"));
+        a.menu.q = Field::with("edim");
+        a.build();
+        assert!(at(&a).is_some());
         // there is a program of that name: nothing to install; and never for another text
         a.store.put("edi", pack("Edi"));
         a.menu.q = Field::with("edi");

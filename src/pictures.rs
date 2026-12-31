@@ -7,6 +7,7 @@ use windows::Win32::Foundation::HWND;
 
 use crate::app::{Act, App, User};
 use crate::cfg::*;
+use crate::keys::Hotkey;
 use crate::gfx::{Al, Rect, Surface, f, hex, load_picture, rc, save_png};
 use crate::menu::{Spot, View, What};
 use crate::popup::Item;
@@ -242,6 +243,8 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
         let _ = windows::Win32::System::Ole::OleInitialize(None);
     }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // the pictures look the same whatever theme this PC has
+    ui::CONTRAST.store(1, std::sync::atomic::Ordering::Relaxed);
     let want = |n: &str| only.is_empty() || only.split(',').any(|o| n.starts_with(o));
     {
         let name = |n: &str| dir.join(format!("{n}{}.png", if german { "" } else { ".en" }));
@@ -456,6 +459,83 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
         s.save(&name("suche"))?;
         }
 
+        // what else the search finds: open windows, units, programs to install
+        if want("finden") {
+            let mut a = fresh()?;
+            let (w, h) = (1240.0, 460.0);
+            let mut s = wall(&mut a, w, h, 1)?;
+            for (i, q) in ["gallery", "5 km in mi", "krita"].into_iter().enumerate() {
+                let mut a = fresh()?;
+                a.cfg.accent = Some([0xF3A552, 0x5FCE9A, 0x6AA9F0][i]);
+                a.cfg.rows = 9;
+                a.cfg.side.clear();
+                a.cfg.find_files = false;
+                a.cfg.find_install = true;
+                if i == 0 {
+                    let icon = |n: &str| format!("demo!{n}");
+                    a.windows = [(tr("Gimbo Gallery – Sommer am See", "Gimbo Gallery – Summer at the lake"), "Gimbo Gallery"), (tr("Gimbo Gallery – Reise 2026", "Gimbo Gallery – Trip 2026"), "Gimbo Gallery")]
+                        .into_iter()
+                        .map(|(t, n)| crate::opened::Window { h: 1, pid: 1, title: t.into(), icon: icon(n), key: util::fold(t), name: n.into() })
+                        .collect();
+                }
+                if i == 2 {
+                    a.store.put(q, vec![crate::winget::Pack { name: "Krita".into(), id: "KDE.Krita".into() }]);
+                }
+                a.menu.q.insert(q);
+                let mut m = a.demo_menu(h - 60.0)?;
+                a.menu.active = a.find_cell(|c| matches!(c.what, What::Hit(_)));
+                a.draw_menu(&m, false);
+                let gap = (w - 3.0 * a.menu.w) / 4.0;
+                s.put(&mut m, gap + i as f32 * (a.menu.w + gap), (h - a.menu.hgt) / 2.0, 8.0, a.border(), a.cfg.glass);
+            }
+            s.save(&name("finden"))?;
+        }
+
+        // the side bar with more in it than there is room for
+        if want("leiste") {
+            let mut a = fresh()?;
+            a.cfg.pins[0].items.truncate(18);
+            a.cfg.rows = 7;
+            a.cfg.icon = 36;
+            a.cfg.layout = Layout::Grid;
+            a.cfg.side = ["downloads", "pictures", "documents", "music", "videos", "desktop", "explorer", "terminal", "network", "computer", "control", "settings"].map(|n| side(&format!("known:{n}"))).to_vec();
+            let mut m = a.demo_menu(700.0)?;
+            let more = a.find_cell(|c| matches!(c.what, What::Rest(_))).ok_or("rest")?;
+            a.menu.active = Some(more);
+            a.draw_menu(&m, false);
+            let (w, h) = (960.0, a.menu.hgt + 100.0);
+            let mut s = wall(&mut a, w, h, 2)?;
+            s.bar(&mut a, Style::Hex, 2.0, w, h);
+            let (x, y) = (w / 2.0 - 100.0 - a.menu.w / 2.0, h - 54.0 - a.menu.hgt);
+            s.put(&mut m, x, y, 8.0, a.border(), a.cfg.glass);
+            let Spot::Cell(i) = more else { return Err("rest".into()) };
+            a.act_cell(i, false);
+            a.popup.scale = Z;
+            a.popup.hgt = a.popup.full;
+            let mut p = Surface::new((a.popup.w * Z).round() as i32, (a.popup.hgt * Z).round() as i32).ok_or("surface")?;
+            a.draw_popup(&p);
+            let r = a.spot_rect(more);
+            s.put(&mut p, x + a.menu.w - 4.0, (y + r.y).min(h - 60.0 - a.popup.hgt), 8.0, a.border(), Glass::Solid);
+            s.save(&name("leiste"))?;
+        }
+
+        // with one of the contrast themes of Windows
+        if want("kontrast") {
+            ui::CONTRAST.store(2, std::sync::atomic::Ordering::Relaxed);
+            let mut a = fresh()?;
+            a.cfg.pins[0].items.truncate(12);
+            let mut m = a.demo_menu(700.0)?;
+            a.menu.active = a.find_cell(|c| matches!(&c.what, What::App(..))).map(|s| if let Spot::Cell(i) = s { Spot::Cell(i + 2) } else { s });
+            a.draw_menu(&m, false);
+            let mut p = a.picture_of_page(0, 740.0, 560.0, Z).ok_or("page")?;
+            let (w, h) = (1240.0, 620.0);
+            let mut s = wall(&mut a, w, h, 0)?;
+            s.put(&mut p, w - 780.0, 30.0, 8.0, a.border(), Glass::Solid);
+            s.put(&mut m, 40.0 + (380.0 - a.menu.w) / 2.0, (h - a.menu.hgt) / 2.0, 8.0, a.border(), Glass::Solid);
+            s.save(&name("kontrast"))?;
+            ui::CONTRAST.store(1, std::sync::atomic::Ordering::Relaxed);
+        }
+
         // settings: every page, for checking; the README uses some
         for i in (0..crate::settings::pages().len()).filter(|i| want(&format!("einstellungen-{}", i + 1))) {
             let mut a = fresh()?;
@@ -463,6 +543,7 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
             a.mtheme = ui::Theme::menu(&a.cfg);
             a.theme = ui::Theme::from(&a.cfg);
             a.menu.view = View::Home;
+            a.cfg.hotkeys = vec![Hotkey { target: a.cfg.pins[0].items[4].target.clone(), keys: "Ctrl+Alt+G".into() }, Hotkey { target: a.cfg.pins[0].items[1].target.clone(), keys: "Ctrl+Shift+M".into() }];
             let mut s = a.picture_of_page(i, 1064.0, 721.0, Z).ok_or("page")?;
             let (w, h) = (s.w as u32, s.h as u32);
             save_png(&name(&format!("einstellungen-{}", i + 1)), w, h, s.px()).map_err(|e| e.to_string())?;

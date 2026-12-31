@@ -59,11 +59,29 @@ Eigene Bilder gehen auch, als einzelnes Bild oder mit drei Zuständen übereinan
 
 Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen einzeln ein:
 
-- **Anzeigen im Menü:** Uhr, Auslastung von CPU, RAM und Grafikkarte, Laufwerke, Kalender, Notiz und Countdown.
+- **Anzeigen im Menü:** Uhr, Auslastung von CPU, RAM und Grafikkarte, Akku, laufende Musik mit Tasten, Laufwerke, Kalender, Notiz und Countdown.
 - **Hintergrundbild von Windows** hinter dem Menü, als Milchglas, abgedunkelt, in Graustufen oder eingefärbt. Elf fertige Designs mit einem Klick, das bisherige Aussehen lässt sich zurückholen.
+- **Programme installieren:** Findet die Suche kein Programm mit diesem Namen, fragt sie winget von Windows. Installiert wird erst nach deinem Ja.
+- **Eigene Tastenkürzel:** Ein Programm oder eine Anheftung startet überall mit zum Beispiel Strg+Alt+B.
 - **Seiten und Ordner:** Anheftungen auf Reiter verteilen, auf Wunsch je nach Tageszeit. Ein Programm auf ein anderes ziehen ergibt einen Ordner.
 
 ![Seiten und Ordner](docs/screenshots/de/seiten.png)
+
+## Suchen und finden
+
+![Offene Fenster, Umrechnen und Installieren in der Suche](docs/screenshots/de/finden.png)
+
+- **Offene Fenster** stehen bei den Treffern, Eingabe holt sie nach vorn.
+- **Umrechnen** beim Tippen: `5 km in mi`, `72 f in c`, `5 kw in ps`. Eingabe kopiert das Ergebnis.
+- **Installieren** über winget, wenn eingeschaltet.
+
+## Für alle bedienbar
+
+![Menü und Einstellungen mit einem Kontrastdesign](docs/screenshots/de/kontrast.png)
+
+- **Vorleseprogramme** wie die Sprachausgabe von Windows lesen Menü, Auswahl und Einstellungen vor und bedienen sie.
+- **Kontrastdesigns** von Windows übernimmt Gimbo Start mit deren Farben, ohne Durchsicht.
+- **Mit dem Finger:** Wischen blättert, langes Drücken öffnet das Rechtsklick-Menü.
 
 ## Funktionen
 
@@ -75,12 +93,12 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 | **Gruppen und Ordner** | Mit eigenem Namen, zuklappbar, auf Wunsch alles darin auf einmal starten |
 | **Alle Programme** | Von A bis Z mit ihren Ordnern; auf Wunsch die häufig verwendeten zuerst, neue tragen drei Tage lang einen Punkt |
 | **Rechtsklick** | Als Administrator starten, im Ordner zeigen, zuletzt verwendete Dateien des Programms, Eigenschaften, deinstallieren |
-| **Suche** | Programme, Dateien, Windows-Einstellungen und Systemsteuerung, verzeiht Tippfehler; rechnet auch und startet Befehle; Dateivorschau daneben, wenn eingeschaltet |
+| **Suche** | Programme, Dateien, Windows-Einstellungen und Systemsteuerung und offene Fenster, verzeiht Tippfehler; rechnet, wandelt Einheiten um und startet Befehle; Dateivorschau daneben, wenn eingeschaltet |
 | **Gezielt suchen** | `!yt katzen` sucht direkt auf YouTube, `!` allein zeigt alle Kürzel, eigene kommen in den Einstellungen dazu; bei Dateien `ext:pdf`, `art:bild`, `größe:>10mb`, `geändert:woche` |
-| **Symbolleiste** | Ordner, Werkzeuge und Programme am Rand; Ordner klappen auf Wunsch als Menü auf |
+| **Symbolleiste** | Ordner, Werkzeuge und Programme am Rand; Ordner klappen auf Wunsch als Menü auf; was keinen Platz hat, liegt hinter „…“ |
 | **Aussehen** | Hell, Warm, Dunkel oder wie Windows, eigene Farben, Milchglas, durchsichtig oder deckend, Hintergrundbild, Größe 80 bis 200 % |
 | **Platz** | Am Startknopf, links, in der Mitte oder in der Bildschirmmitte, mit wählbarem Abstand; auf Wunsch der Startknopf auf allen Bildschirmen |
-| **Tasten** | Windows-Taste und Strg+Esc, beide abschaltbar; Kürzel wie Win+E bleiben; Alt+1 bis Alt+0 starten im Menü die ersten zehn Anheftungen |
+| **Tasten** | Windows-Taste und Strg+Esc, beide abschaltbar; Kürzel wie Win+E bleiben; Alt+1 bis Alt+0 starten im Menü die ersten zehn Anheftungen; eigene Kürzel für Programme gelten überall |
 | **Maus** | Mittlere Taste auf dem Startknopf frei belegbar, rechte Taste zeigt das Schnellmenü von Windows (Win+X); in Vollbildspielen bleibt das Menü auf Wunsch zu |
 | **Windows-Taskleiste** | Ausrichtung, Suche, Gruppieren, Sekunden in der Uhr und mehr an einem Ort |
 | **Ein/Aus** | Herunterfahren, neu starten, Energie sparen, sperren, abmelden |
@@ -98,6 +116,10 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 <td><img src="docs/screenshots/de/allgemein.png" alt="Einstellungen: Autostart, Anheften im Explorer, Sicherung"></td>
 <td><img src="docs/screenshots/de/updates.png" alt="Einstellungen: Updates und Info"></td>
 </tr>
+<tr>
+<td><img src="docs/screenshots/de/tasten.png" alt="Einstellungen: eigene Tastenkürzel"></td>
+<td><img src="docs/screenshots/de/leiste.png" alt="Volle Symbolleiste, der Rest hinter drei Punkten"></td>
+</tr>
 </table>
 
 ![Hinweis auf eine neue Version im Menü und im Rechtsklick-Menü](docs/screenshots/de/hinweis.png)
@@ -107,7 +129,7 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 - **Kein Eingriff in Windows:** Gimbo Start legt sein Symbol über den Startknopf und verändert weder Explorer noch Systemdateien. Beendest du es, ist sofort alles wie vorher.
 - **Sparsam:** Im Leerlauf keine Prozessorzeit und unter 10 MB eigener Speicher, nach dem Öffnen des Menüs meist 12 bis 45 MB. Kein Dienst, kein Suchindex.
 - **Fängt sich selbst:** Startet der Explorer neu, kommt das Symbol zurück. Stürzt Gimbo Start ab, startet Windows es neu.
-- **Privat:** Kein Konto, keine Telemetrie. Verbindungen gibt es nur zu GitHub für Updates und zur Suchmaschine, wenn du eine Websuche auswählst.
+- **Privat:** Kein Konto, keine Telemetrie. Verbindungen gibt es nur zu GitHub für Updates und zur Suchmaschine, wenn du eine Websuche auswählst. Ist die Suche nach Programmen zum Installieren eingeschaltet, fragt winget bei Microsoft nach dem eingetippten Namen.
 
 ## Was nicht geht
 

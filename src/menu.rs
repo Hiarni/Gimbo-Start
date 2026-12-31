@@ -832,7 +832,10 @@ impl App {
     }
     /// Nothing found that could be started or worked out.
     fn no_program(&self) -> bool {
-        !self.menu.cells.iter().any(|c| matches!(c.what, What::Hit(Hit::App(_) | Hit::Sum(_) | Hit::Command(..) | Hit::Site(_) | Hit::Fill(_))))
+        let q = util::fold(self.menu.q.text().trim());
+        // one found only by a guess at a typing mistake may well be another one
+        let sure = |c: &Cell| search::score(&q, &util::fold(&c.label)).is_none_or(|s| s >= 200);
+        !self.menu.cells.iter().any(|c| matches!(c.what, What::Hit(Hit::App(_))) && sure(c) || matches!(c.what, What::Hit(Hit::Sum(_) | Hit::Command(..) | Hit::Site(_) | Hit::Fill(_))))
     }
     fn push_windows(&mut self, v: Vec<crate::opened::Window>, row: f32) {
         if !v.is_empty() {
@@ -1134,7 +1137,7 @@ impl App {
         self.start(target, if admin { Go::Admin(target.into()) } else { Go::Open(target.into()) });
     }
 
-    fn act_cell(&mut self, i: usize, admin: bool) {
+    pub fn act_cell(&mut self, i: usize, admin: bool) {
         let Some(c) = self.menu.cells.get(i) else { return };
         let r = self.spot_rect(Spot::Cell(i));
         match c.what.clone() {
