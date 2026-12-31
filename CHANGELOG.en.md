@@ -12,6 +12,25 @@
 
 </div>
 
+## 1.3.1
+
+- **The Windows key reliably opens Gimbo Start:** Even with a program with administrator rights in front, Windows’ own Start menu no longer gets in between
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Start@main/docs/badges/fix-en-5.svg" alt="5 bug fixes – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Windows_key-3B82F6?style=flat-square" alt="Windows key"></picture> | Over programs with administrator rights, Windows’ own Start menu no longer flashes up before Gimbo Start appears |
+| <picture><img src="https://img.shields.io/badge/Windows_key-3B82F6?style=flat-square" alt="Windows key"></picture> | Shift+Windows key opens Windows’ own Start menu there too |
+| <picture><img src="https://img.shields.io/badge/Windows_key-3B82F6?style=flat-square" alt="Windows key"></picture> | If Ctrl+Esc is off in the settings, it opens Windows’ own Start menu again instead of Gimbo Start |
+| <picture><img src="https://img.shields.io/badge/Windows_key-3B82F6?style=flat-square" alt="Windows key"></picture> | “Do not open in full-screen games” also holds for games with administrator rights |
+| <picture><img src="https://img.shields.io/badge/Windows_key-3B82F6?style=flat-square" alt="Windows key"></picture> | Over programs with administrator rights the menu appears on the screen you are working on |
+
+</details>
+
 ## 1.3.0
 
 - **Delete from the Start menu:** Shortcuts go to the recycle bin by right-click after a question, the program stays. If the recycle bin is switched off, the question says so

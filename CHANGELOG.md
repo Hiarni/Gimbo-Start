@@ -12,6 +12,25 @@
 
 </div>
 
+## 1.3.1
+
+- **Windows-Taste öffnet zuverlässig Gimbo Start:** Auch wenn gerade ein Programm mit Administratorrechten vorn ist, kommt dir das Startmenü von Windows nicht mehr dazwischen
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Start@main/docs/badges/fix-de-5.svg" alt="5 Fehlerbehebungen – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Windows--Taste-3B82F6?style=flat-square" alt="Windows-Taste"></picture> | Über Programmen mit Administratorrechten blitzt das Startmenü von Windows nicht mehr auf, bevor Gimbo Start erscheint |
+| <picture><img src="https://img.shields.io/badge/Windows--Taste-3B82F6?style=flat-square" alt="Windows-Taste"></picture> | Umschalt+Windows-Taste öffnet auch dort das Startmenü von Windows |
+| <picture><img src="https://img.shields.io/badge/Windows--Taste-3B82F6?style=flat-square" alt="Windows-Taste"></picture> | Ist Strg+Esc in den Einstellungen aus, öffnet es wieder das Startmenü von Windows statt Gimbo Start |
+| <picture><img src="https://img.shields.io/badge/Windows--Taste-3B82F6?style=flat-square" alt="Windows-Taste"></picture> | „In Vollbildspielen nicht öffnen“ gilt auch bei Spielen mit Administratorrechten |
+| <picture><img src="https://img.shields.io/badge/Windows--Taste-3B82F6?style=flat-square" alt="Windows-Taste"></picture> | Über Programmen mit Administratorrechten erscheint das Menü auf dem Bildschirm, auf dem du arbeitest |
+
+</details>
+
 ## 1.3.0
 
 - **Aus dem Startmenü löschen:** Verknüpfungen verschwinden per Rechtsklick nach einer Nachfrage im Papierkorb, das Programm bleibt. Ist der Papierkorb abgeschaltet, sagt es die Nachfrage

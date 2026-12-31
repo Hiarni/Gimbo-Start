@@ -127,7 +127,7 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 | **Side bar** | Folders, tools, programs and web sites at the edge, designed freely; folders open as a menu if you like; whatever has no room is behind “…” |
 | **Appearance** | Light, warm, dark or like Windows, your own colours, frosted glass, clear or solid, background picture, size 80 to 200% |
 | **Place** | At the Start button, left, centred or in the middle of the screen, with a gap of your choice; the Start button on all screens if you like |
-| **Keys** | Windows key and Ctrl+Esc, both can be switched off; shortcuts such as Win+E stay; Alt+1 to Alt+0 in the menu start the first ten pins; your own shortcuts for programs work everywhere |
+| **Keys** | Windows key and Ctrl+Esc, both can be switched off; the Windows key opens Gimbo Start over programs with administrator rights too; shortcuts such as Win+E stay; Alt+1 to Alt+0 in the menu start the first ten pins; your own shortcuts for programs work everywhere |
 | **On opening** | Starts with the page chosen last, and with “All programs” if it was open last, if you like |
 | **Mouse** | Middle button on the Start button does what you choose; if you like, the wheel there sets the volume and the menu opens just by pointing; the right button shows the quick menu of Windows (Win+X); in full-screen games the menu stays closed if you like |
 | **Windows taskbar** | Alignment, search, grouping, seconds in the clock and more in one place |

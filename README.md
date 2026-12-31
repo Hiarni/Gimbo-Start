@@ -127,7 +127,7 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 | **Symbolleiste** | Ordner, Werkzeuge, Programme und Webseiten am Rand, frei gestaltbar; Ordner klappen auf Wunsch als Menü auf; was keinen Platz hat, liegt hinter „…“ |
 | **Aussehen** | Hell, Warm, Dunkel oder wie Windows, eigene Farben, Milchglas, durchsichtig oder deckend, Hintergrundbild, Größe 80 bis 200 % |
 | **Platz** | Am Startknopf, links, in der Mitte oder in der Bildschirmmitte, mit wählbarem Abstand; auf Wunsch der Startknopf auf allen Bildschirmen |
-| **Tasten** | Windows-Taste und Strg+Esc, beide abschaltbar; Kürzel wie Win+E bleiben; Alt+1 bis Alt+0 starten im Menü die ersten zehn Anheftungen; eigene Kürzel für Programme gelten überall |
+| **Tasten** | Windows-Taste und Strg+Esc, beide abschaltbar; die Windows-Taste öffnet Gimbo Start auch über Programmen mit Administratorrechten; Kürzel wie Win+E bleiben; Alt+1 bis Alt+0 starten im Menü die ersten zehn Anheftungen; eigene Kürzel für Programme gelten überall |
 | **Beim Öffnen** | Beginnt mit der zuletzt gewählten Seite und auf Wunsch mit „Alle Programme“, wenn es zuletzt offen war |
 | **Maus** | Mittlere Taste auf dem Startknopf frei belegbar; auf Wunsch regelt das Mausrad dort die Lautstärke, und das Menü öffnet schon beim Zeigen; rechte Taste zeigt das Schnellmenü von Windows (Win+X); in Vollbildspielen bleibt das Menü auf Wunsch zu |
 | **Windows-Taskleiste** | Ausrichtung, Suche, Gruppieren, Sekunden in der Uhr und mehr an einem Ort |
