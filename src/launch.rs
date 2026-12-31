@@ -28,6 +28,8 @@ pub enum Go {
     /// the Explorer with the file marked
     Show(String),
     Properties(String),
+    /// a shortcut of the Start menu into the recycle bin; the window that hears when it is gone
+    Recycle(String, isize),
     Copy(String),
     /// an open window and the process it belongs to
     Front(isize, u32),
@@ -53,7 +55,8 @@ pub fn go(g: Go) {
 }
 
 fn cancelled(e: &windows::core::Error) -> bool {
-    e.code() == ERROR_CANCELLED.to_hresult()
+    // (the second: "Cancel" while a file is being deleted)
+    e.code() == ERROR_CANCELLED.to_hresult() || e.code().0 as u32 == 0x8027_0000
 }
 /// The second way if the first one failed, but never after a "no" to Windows' question.
 fn or_else(r: windows::core::Result<()>, second: impl FnOnce() -> windows::core::Result<()>) -> windows::core::Result<()> {
@@ -102,6 +105,43 @@ fn id_to_show(p: &str) -> Option<*mut windows::Win32::UI::Shell::Common::ITEMIDL
     apps::resolve(p).map(|t| id(&t)).filter(|i| !i.is_null()).or_else(|| Some(id(p)).filter(|i| !i.is_null()))
 }
 
+/// Shortcuts that were deleted, until the window takes note.
+pub static GONE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether what is deleted there is gone at once: many have switched the recycle bin off.
+pub fn no_bin(p: &str) -> bool {
+    use windows::Win32::Storage::FileSystem::{GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\";
+    if util::is_remote(p) || [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].iter().any(|h| util::reg_u32(*h, &format!(r"{KEY}Policies\Explorer"), "NoRecycleFiles") == Some(1)) {
+        return true;
+    }
+    let (mut root, mut name) = ([0u16; 300], [0u16; 60]);
+    unsafe {
+        if GetVolumePathNameW(PCWSTR(util::wide(p).as_ptr()), &mut root).is_err() || GetVolumeNameForVolumeMountPointW(PCWSTR(root.as_ptr()), &mut name).is_err() {
+            return false;
+        }
+    }
+    let n = util::from_wide(&name);
+    let Some(id) = n.find('{').and_then(|i| n[i..].split('}').next()) else { return false };
+    util::reg_u32(HKEY_CURRENT_USER, &format!(r"{KEY}Explorer\BitBucket\Volume\{id}}}"), "NukeOnDelete") == Some(1)
+}
+/// Really not there any more; one that cannot be read just now still is.
+fn gone(p: &str) -> bool {
+    matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+/// Windows asks for administrator rights itself if they are needed, and says so if it does not work.
+fn recycle(p: &str) -> windows::core::Result<()> {
+    unsafe {
+        let op: IFileOperation = windows::Win32::System::Com::CoCreateInstance(&FileOperation, None, windows::Win32::System::Com::CLSCTX_ALL)?;
+        // we have asked already; Windows asks once more only if it could not be brought back
+        op.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD | FOFX_SHOWELEVATIONPROMPT)?;
+        let i: IShellItem = SHCreateItemFromParsingName(PCWSTR(util::wide(p).as_ptr()), None)?;
+        op.DeleteItem(&i, None)?;
+        op.PerformOperations()
+    }
+}
+
 fn admin_or_not(mut way: impl FnMut(&str, bool) -> windows::core::Result<()>) -> windows::core::Result<()> {
     or_else(way("runas", true), || {
         util::log("not as administrator, the usual way then");
@@ -126,6 +166,18 @@ fn run(g: &Go) -> windows::core::Result<()> {
             ILFree(Some(id));
             r
         },
+        Go::Recycle(p, h) => {
+            // the question may have stood there for a while
+            if !apps::is_link(p) {
+                return Err(ERROR_ACCESS_DENIED.into());
+            }
+            recycle(p)?;
+            if gone(p) {
+                GONE.lock().unwrap().push(p.clone());
+                crate::app::post(*h, crate::app::WM_GONE, 0);
+            }
+            Ok(())
+        }
         Go::Properties(p) => {
             exec("properties", &apps::shell_name(p), "", false)?;
             // the property window lives in this process: keep the thread's messages going while it is open

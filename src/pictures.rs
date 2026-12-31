@@ -308,6 +308,46 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
         s.save(&name(n))?;
         }
 
+        // deleting an entry of the list: the menu, and the question that follows
+        if want("loeschen") {
+            let mut a = fresh()?;
+            a.menu.view = menu::View::All;
+            a.demo_menu(540.0)?;
+            let nth = |a: &App, n: usize| a.menu.cells.iter().enumerate().filter(|c| matches!(c.1.what, What::App(..))).nth(n).map(|c| c.0);
+            let i = nth(&a, 4).ok_or("cell")?;
+            a.menu.active = Some(Spot::Cell(i));
+            let mut m = Surface::new((a.menu.w * Z).round() as i32, (a.menu.hgt * Z).round() as i32).ok_or("surface")?;
+            a.draw_menu(&m, false);
+            let (w, h) = (1040.0, 600.0);
+            let mut s = wall(&mut a, w, h, 0)?;
+            s.bar(&mut a, Style::Arrows, 2.0, w, h);
+            let (mut x, y) = (40.0, h - 54.0 - a.menu.hgt);
+            s.put(&mut m, x, y, radius(&a), a.border(), a.cfg.glass);
+            let r = a.spot_rect(Spot::Cell(i));
+            let label = a.menu.cells[i].label.clone();
+            let items = vec![
+                Item::new('\u{E8E5}', tr("Öffnen", "Open"), Act::Back),
+                Item::new('\u{E7EF}', tr("Als Administrator", "As administrator"), Act::Back),
+                Item::new('\u{E838}', tr("Im Ordner zeigen", "Show in folder"), Act::Back),
+                Item::new('\u{E718}', tr("Anheften", "Pin"), Act::Back).line(),
+                Item::new('\u{ED1A}', tr("Aus Liste und Suche ausblenden", "Hide from list and search"), Act::Back),
+                Item::new('\u{ECC9}', tr("Aus dem Startmenü löschen …", "Delete from Start menu …"), Act::Back),
+                Item::new('\u{E74D}', tr("Deinstallieren …", "Uninstall …"), Act::Back).line(),
+            ];
+            let (title, sure) = a.delete_choice("demo", false);
+            x += a.menu.w - 4.0;
+            for (items, title, on) in [(items, label.as_str(), 5), (sure, title, 0)] {
+                a.open_popup(items, r, title);
+                (a.popup.scale, a.popup.hgt, a.popup.theme, a.popup.active) = (Z, a.popup.full, Some(a.mtheme), Some(on));
+                let mut p = Surface::new((a.popup.w * Z).round() as i32, (a.popup.hgt * Z).round() as i32).ok_or("surface")?;
+                a.draw_popup(&p);
+                s.put(&mut p, x, y + r.y, 8.0, a.border(), Glass::Solid);
+                x += a.popup.w + 14.0;
+            }
+            a.popup.shown = false;
+            s.save(&name("loeschen"))?;
+        }
+
         // the other layouts, each in its own colours
         type Setup = fn(&mut Config);
         let list: [(&str, usize, f32, Setup); 4] = [

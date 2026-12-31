@@ -47,6 +47,8 @@ pub const WM_STATS: u32 = WM_APP + 12;
 pub const WM_PEEK: u32 = WM_APP + 13;
 /// from a screen reader
 pub const WM_SAY: u32 = WM_APP + 14;
+/// a shortcut was deleted
+pub const WM_GONE: u32 = WM_APP + 15;
 
 const T_SAVE: usize = 1;
 const T_SCAN: usize = 2;
@@ -76,6 +78,8 @@ pub enum Act {
     AllApps,
     /// out of the list of all programs, or back into it
     HideApp(String, bool),
+    /// asks whether its shortcut is to be deleted
+    DeleteLink(String),
     Drill(PathBuf),
     Back,
     Pin(String),
@@ -452,6 +456,7 @@ impl App {
                 self.cfg.hide(&t, on);
                 self.changed();
             }
+            Act::DeleteLink(t) => self.delete_sure(t),
             Act::Power(p, u) | Act::PowerNow(p, u) => {
                 self.fx.push(Fx::Hide);
                 self.fx.push(Fx::Power(p, u));
@@ -667,6 +672,17 @@ impl App {
     /// Anything that closes the programs waits for a second word, if wanted.
     pub fn asks_first(&self, p: PowerDo) -> bool {
         self.cfg.power_ask && matches!(p, PowerDo::Shutdown | PowerDo::Restart | PowerDo::SignOut)
+    }
+    /// The shortcut of a program was deleted: nothing here leads there any more.
+    fn link_gone(&mut self, t: &str) {
+        let is = |x: &String| x.eq_ignore_ascii_case(t);
+        self.apps.retain(|a| !is(&a.target));
+        self.menu.stack = None;
+        self.cfg.unpin(t);
+        self.cfg.side.retain(|s| !is(&s.target));
+        self.cfg.hidden.retain(|h| !is(h));
+        self.cfg.hotkeys.retain(|h| !is(&h.target));
+        self.changed();
     }
     /// Takes the settings over into everything that runs.
     pub fn apply(&mut self) {
@@ -1682,6 +1698,10 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                     a.repaint_set();
                 });
             }
+            WM_GONE => {
+                let v = std::mem::take(&mut *crate::launch::GONE.lock().unwrap());
+                with(|a| v.iter().for_each(|t| a.link_gone(t)));
+            }
             WM_STATS => {
                 if w.0 == 1 {
                     song_changed();
@@ -2563,6 +2583,38 @@ mod tests {
         a.menu.panes[0].at = 0.0;
         let th = a.bar_rect(0).unwrap().1;
         assert_eq!((a.over_bar(th.x + 2.0, th.y + 5.0), a.over_bar(th.x - 40.0, th.y + 5.0)), (Some(0), None));
+    }
+    #[test]
+    fn deleting_a_shortcut_asks_and_takes_it_out_everywhere() {
+        let mut a = demo(0);
+        let d = apps::menu_folders().remove(0);
+        let t = d.join("Gibt es nicht.lnk").to_string_lossy().into_owned();
+        let app = |t: &str| apps::App { target: t.into(), name: "Weg".into(), key: "weg".into(), folder: String::new(), aumid: String::new() };
+        a.apps = vec![app(&t), app("C:\\weg.exe")];
+        a.build();
+        let offered = |a: &mut App, t: &str| {
+            let i = a.menu.cells.iter().position(|c| matches!(&c.what, What::App(x, _) if x == t)).unwrap();
+            a.context(Some(crate::menu::Spot::Cell(i)), Default::default());
+            a.popup.items.iter().position(|i| matches!(i.act, Act::DeleteLink(_)))
+        };
+        a.menu.view = View::All;
+        a.build();
+        assert!(offered(&mut a, "C:\\weg.exe").is_none(), "never the program itself");
+        let i = offered(&mut a, &t).unwrap();
+        a.fx.clear();
+        a.popup_act(i);
+        // only a question so far, in the same window
+        assert!(!a.fx.iter().any(|x| matches!(x, Fx::Go(_) | Fx::PopupHide)) && a.popup.items.len() == 2 && matches!(a.popup.items[1].act, Act::Cancel));
+        a.popup_act(0);
+        assert!(a.fx.iter().any(|x| matches!(x, Fx::Go(Go::Recycle(p, _)) if *p == t)) && a.apps.len() == 2);
+        // gone for good: nothing leads there any more
+        a.cfg.pin(&t);
+        a.cfg.side.push(crate::cfg::side(&t.to_uppercase()));
+        a.cfg.hidden = vec![t.clone(), "C:\\b.lnk".into()];
+        a.cfg.hotkeys.push(crate::keys::Hotkey { target: t.clone(), keys: "Alt+F9".into() });
+        let n = a.cfg.side.len();
+        a.link_gone(&t);
+        assert!(!a.cfg.is_pinned(&t) && a.cfg.side.len() == n - 1 && a.cfg.hidden == ["C:\\b.lnk"] && a.cfg.hotkeys.is_empty() && a.apps.len() == 1);
     }
     #[test]
     fn ending_programs_asks_if_wanted() {

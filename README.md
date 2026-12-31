@@ -88,9 +88,12 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 - **Knöpfe ausblenden:** „Alle Programme“, Ein/Aus, Konto, Symbolleiste, das Plus neben den Reitern und der Pfeil am Ende der Zeile haben je einen Schalter. Was fehlt, erreichst du weiter per Rechtsklick.
 - **Suchfeld erst beim Tippen:** Es erscheint mit dem ersten Buchstaben.
 - **Programme ausblenden:** Was stört, verschwindet per Rechtsklick aus „Alle Programme“ und der Suche und lässt sich in den Einstellungen zurückholen. Auf Wunsch findet die Suche es weiterhin.
+- **Einträge löschen:** Verknüpfungen, die Installationen im Startmenü hinterlassen, löschst du per Rechtsklick. Nur die Verknüpfung kommt nach einer Nachfrage in den Papierkorb, das Programm bleibt. Ist der Papierkorb bei dir abgeschaltet, steht das in der Nachfrage.
 - **Platz:** Breite des Menüs und Abstand der Zeilen sind einstellbar.
 
 ![Einstellungen: ausgeblendete Programme zurückholen, Seite beim Öffnen](docs/screenshots/de/ausgeblendet.png)
+
+![Rechtsklick auf ein Programm: aus dem Startmenü löschen, daneben die Nachfrage](docs/screenshots/de/loeschen.png)
 
 ## Suchen und finden
 
@@ -118,7 +121,7 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 | **Im Explorer** | Rechtsklick → „An Gimbo Start anheften“ für Programme, Dateien, Ordner und Laufwerke; in den Einstellungen einzuschalten, in Windows 11 unter „Weitere Optionen anzeigen“ |
 | **Gruppen und Ordner** | Mit eigenem Namen, zuklappbar, auf Wunsch alles darin auf einmal starten |
 | **Alle Programme** | Von A bis Z mit ihren Ordnern; auf Wunsch die häufig verwendeten zuerst, neue tragen drei Tage lang einen Punkt; einzelne lassen sich ausblenden |
-| **Rechtsklick** | Einmal oder immer als Administrator starten, im Ordner zeigen, zuletzt verwendete Dateien des Programms, Eigenschaften, deinstallieren |
+| **Rechtsklick** | Einmal oder immer als Administrator starten, im Ordner zeigen, zuletzt verwendete Dateien des Programms, Eigenschaften, aus dem Startmenü löschen, deinstallieren |
 | **Suche** | Programme, Dateien, Windows-Einstellungen, Systemsteuerung und offene Fenster, verzeiht Tippfehler; rechnet, wandelt Einheiten um und startet Befehle; Dateivorschau daneben, wenn eingeschaltet |
 | **Gezielt suchen** | `!yt katzen` sucht direkt auf YouTube, `!` allein zeigt alle Kürzel, eigene kommen in den Einstellungen dazu; bei Dateien `ext:pdf`, `art:bild`, `größe:>10mb`, `geändert:woche` |
 | **Symbolleiste** | Ordner, Werkzeuge, Programme und Webseiten am Rand, frei gestaltbar; Ordner klappen auf Wunsch als Menü auf; was keinen Platz hat, liegt hinter „…“ |

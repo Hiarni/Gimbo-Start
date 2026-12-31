@@ -69,6 +69,19 @@ pub fn menu_folders() -> Vec<PathBuf> {
     [FOLDERID_Programs, FOLDERID_CommonPrograms].iter().filter_map(util::known_folder).collect()
 }
 
+/// An entry of the Start menu that is only a shortcut: nothing but this may be deleted.
+pub fn is_link(path: &str) -> bool {
+    link_in(path, &menu_folders())
+}
+fn link_in(path: &str, folders: &[PathBuf]) -> bool {
+    let p = Path::new(path);
+    let inside = |d: &PathBuf| {
+        let d = format!("{}\\", d.to_string_lossy().trim_end_matches('\\')).to_lowercase();
+        d.len() > 3 && path.to_lowercase().starts_with(&d)
+    };
+    p.extension().is_some_and(|x| ["lnk", "url", "appref-ms"].iter().any(|k| x.eq_ignore_ascii_case(k))) && !p.components().any(|c| c == std::path::Component::ParentDir) && folders.iter().any(inside)
+}
+
 /// Uninstallers, help pages and web links clutter the list; the search does not want them either.
 pub fn clutter(name: &str, path: &str) -> bool {
     let n = util::fold(name);
@@ -242,6 +255,23 @@ mod tests {
     use super::*;
     fn a(n: &str, f: &str, t: &str) -> App {
         App { target: t.into(), name: n.into(), key: util::fold(n), folder: f.into(), aumid: String::new() }
+    }
+    #[test]
+    fn only_shortcuts_of_the_start_menu_can_be_deleted() {
+        let d = [PathBuf::from(r"C:\Menu\Programs"), PathBuf::new()];
+        for (p, yes) in [
+            (r"c:\menu\PROGRAMS\Spiel\A.LNK", true),
+            (r"C:\Menu\Programs\a.url", true),
+            (r"C:\Menu\Programs\a.exe", false),
+            (r"C:\Menu\Programs\Spiel", false),
+            (r"C:\Menu\Programs2\a.lnk", false),
+            (r"C:\Menu\Programs\..\..\a.lnk", false),
+            (r"D:\a.lnk", false),
+            ("demo!app", false),
+            ("", false),
+        ] {
+            assert_eq!(link_in(p, &d), yes, "{p}");
+        }
     }
     #[test]
     fn duplicates_and_lonely_folders() {

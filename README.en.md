@@ -88,9 +88,12 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 - **Hide buttons:** “All programs”, power, account, side bar, the plus beside the tabs and the arrow at the end of a row each have a switch. Whatever is missing is still there by right-click.
 - **Search box only when typing:** it appears with the first letter.
 - **Hide programs:** What is in the way disappears from “All programs” and the search with a right-click and comes back in the settings. If you like, the search still finds it.
+- **Delete entries:** Shortcuts that installers leave in the Start menu can be deleted by right-click. Only the shortcut goes to the recycle bin after a question, the program stays. If your recycle bin is switched off, the question says so.
 - **Room:** width of the menu and spacing of the rows can be set.
 
 ![Settings: bringing hidden programs back, page on opening](docs/screenshots/en/ausgeblendet.png)
+
+![Right-click on a program: delete from the Start menu, with the question beside it](docs/screenshots/en/loeschen.png)
 
 ## Search and find
 
@@ -118,7 +121,7 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 | **In the Explorer** | Right-click → “Pin to Gimbo Start” for programs, files, folders and drives; switch it on in the settings, in Windows 11 it is below “Show more options” |
 | **Groups and folders** | With their own names, can be folded up, everything inside started at once if you like |
 | **All programs** | From A to Z with their folders; the most used ones first if you like, new ones carry a dot for three days; single ones can be hidden |
-| **Right-click** | Run as administrator once or always, show in folder, recent files of the program, properties, uninstall |
+| **Right-click** | Run as administrator once or always, show in folder, recent files of the program, properties, delete from the Start menu, uninstall |
 | **Search** | Programs, files, Windows settings, control panel and open windows, forgives typos; calculates, converts units and runs commands; file preview beside it if switched on |
 | **Search precisely** | `!yt cats` searches YouTube directly, `!` alone shows all shortcuts, add your own in the settings; for files `ext:pdf`, `kind:image`, `size:>10mb`, `modified:week` |
 | **Side bar** | Folders, tools, programs and web sites at the edge, designed freely; folders open as a menu if you like; whatever has no room is behind “…” |

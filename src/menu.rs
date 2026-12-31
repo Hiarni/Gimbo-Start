@@ -1543,6 +1543,18 @@ impl App {
             self.open_popup(v, r, title);
         }
     }
+    /// Asks before a shortcut goes into the recycle bin.
+    pub fn delete_sure(&mut self, t: String) {
+        let (title, v) = self.delete_choice(&t, crate::launch::no_bin(&t));
+        self.next_choice(v, title);
+    }
+    pub fn delete_choice(&self, t: &str, no_bin: bool) -> (&'static str, Vec<Item>) {
+        let kept = self.cfg.is_pinned(t) || self.cfg.side.iter().any(|s| s.target.eq_ignore_ascii_case(t));
+        let title = if kept { tr("Verknüpfung löschen, auch die angeheftete? Das Programm bleibt.", "Delete the shortcut, the pinned one too? The program stays.") } else { tr("Verknüpfung löschen? Das Programm bleibt.", "Delete the shortcut? The program stays.") };
+        let yes = if no_bin { tr("Ja, endgültig löschen (Papierkorb ist aus)", "Yes, delete for good (recycle bin is off)") } else { tr("Ja, in den Papierkorb", "Yes, to the recycle bin") };
+        let v = vec![Item::new('\u{E74D}', yes, Act::Go(Go::Recycle(t.into(), self.main.0 as isize))), Item::new('\u{E711}', tr("Abbrechen", "Cancel"), Act::Cancel)];
+        (title, v)
+    }
     /// The choices of the power button, from the menu of the right mouse button.
     pub fn power_choices(&mut self) {
         let v = power_items(&self.cfg);
@@ -1736,6 +1748,9 @@ impl App {
             v.push(Item::new('\u{E7B3}', if self.cfg.find_hidden { tr("In „Alle Programme“ wieder zeigen", "Show in “All programs” again") } else { tr("In Liste und Suche wieder zeigen", "Show in list and search again") }, Act::HideApp(t.into(), false)));
         } else if self.find_app(t).is_some() {
             v.push(Item::new('\u{ED1A}', if self.cfg.find_hidden { tr("In „Alle Programme“ ausblenden", "Hide in “All programs”") } else { tr("Aus Liste und Suche ausblenden", "Hide from list and search") }, Act::HideApp(t.into(), true)));
+        }
+        if self.find_app(t).is_some() && crate::apps::is_link(t) {
+            v.push(Item::new('\u{ECC9}', tr("Aus dem Startmenü löschen …", "Delete from Start menu …"), Act::DeleteLink(t.into())));
         }
         if !is_dir {
             v.push(Item::new('\u{E74D}', tr("Deinstallieren …", "Uninstall …"), Act::Go(Go::Run("ms-settings:appsfeatures".into(), String::new()))).line());
