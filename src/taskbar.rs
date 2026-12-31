@@ -1,4 +1,6 @@
-//! The own symbol on the start button. A small window inside the taskbar covers Windows' button;
+//! The own symbol on the start button. A small window inside the taskbar lies over Windows' button.
+//! It paints over nothing but the symbol there, with the colours right beside it; all around the
+//! taskbar itself is seen.
 //! nothing is injected into the Explorer. When the program ends, Windows' button is back at once.
 //!
 //! Two threads: one owns the windows and never waits for anything (it shares the taskbar's
@@ -54,6 +56,10 @@ impl Look {
             motion: ui::motion(c.motion),
         }
     }
+    /// Side of the symbol on a taskbar of this height.
+    fn symbol(&self, h: i32) -> u32 {
+        symbol_px(h, share(self.size), self.picture.as_deref())
+    }
 }
 
 /// A start button: its taskbar and where it is on the screen.
@@ -92,6 +98,7 @@ const T_MOVE: usize = 1;
 const T_SLOW: usize = 2;
 const T_BACK: usize = 3;
 const T_GLIDE: usize = 4;
+const T_LOOK: usize = 5;
 
 fn hw(v: isize) -> HWND {
     HWND(v as *mut _)
@@ -283,10 +290,13 @@ pub fn monitor(f: &Found) -> windows::Win32::Graphics::Gdi::HMONITOR {
 struct Button {
     h: HWND,
     f: Found,
-    /// colours of the taskbar, one column from top to bottom
-    back: Vec<u32>,
+    /// the taskbar behind the symbol
+    ground: Option<Ground>,
     /// what was seen last, taken over or not
     odd: Vec<u32>,
+    /// what the window shows, and since when
+    mine: Vec<u32>,
+    since: Instant,
     hover: bool,
     down: bool,
     t: f32,
@@ -295,31 +305,127 @@ struct Button {
     glide: Option<(Instant, i32)>,
 }
 impl Button {
-    /// New colours of the taskbar. Uneven ones count when they are still the same the next time:
-    /// a picture seen through it, nothing that slides past.
-    fn see(&mut self, px: &[u32]) {
-        if even(px) || self.odd == px {
-            self.back = px.iter().map(|c| c | 0xFF00_0000).collect();
-        }
-        self.odd = px.to_vec();
+    fn new(h: HWND, f: Found) -> Button {
+        Button { h, f, ground: None, odd: Vec::new(), mine: Vec::new(), since: Instant::now(), hover: false, down: false, t: if OPEN.load(Relaxed) { 2.0 } else { 0.0 }, drawn: None, glide: None }
     }
     /// How far the button of Windows still is from where it is going.
     fn off(&self) -> i32 {
         self.glide.map_or(0, |(t, from)| ((from - self.f.r.left) as f32 * (1.0 - way(t.elapsed().as_millis() as f32, from < self.f.r.left))).round() as i32)
     }
-    /// The part of the screen the window covers. A strip at the left stays free: there the colours
-    /// of the taskbar can be read. On the way it covers a little more, as far as the gaps go.
+    /// The part of the screen the window covers. On the way a little more, as far as the gaps go.
     fn client(&self) -> RECT {
         let r = self.f.r;
         if self.glide.is_none() {
-            return RECT { left: r.left + STRIP, ..r };
+            return r;
         }
         let o = self.off();
         RECT { left: r.left + o - PAD, right: r.right + o + PAD, ..r }
     }
+    /// The taskbar as it was just seen (`cap`, the whole button). True when it looks different.
+    fn see(&mut self, cap: &[u32], symbol: u32) -> bool {
+        let r = self.f.r;
+        let Some((new, raw)) = Ground::read(cap, &self.mine, (r.right - r.left, r.bottom - r.top), symbol, (r.left, r.top)) else { return false };
+        // uneven colours count when they are still the same the next time: a picture seen through
+        // it, nothing that slides past
+        let sure = even(&raw[0]) && even(&raw[1]);
+        let raw = raw.concat();
+        if !sure && self.odd != raw {
+            self.odd = raw;
+            return false;
+        }
+        self.odd = raw;
+        if self.ground.as_ref().is_some_and(|g| g.like(&new)) {
+            return false;
+        }
+        self.ground = Some(new);
+        true
+    }
 }
-const STRIP: i32 = 2;
 const PAD: i32 = 6;
+
+/// The taskbar behind the symbol, made from what is seen left and right of it.
+#[derive(Clone, PartialEq, Debug)]
+struct Ground {
+    /// the colours of these two columns, from top to bottom
+    v: [Vec<[f32; 3]>; 2],
+    /// where on the screen they are
+    x: [f32; 2],
+    top: i32,
+    /// how grainy it is
+    grain: f32,
+}
+/// Half the side of what is painted over, as a share of the height: Windows' symbol takes 0.22 to 0.25.
+const HIDE: f32 = 0.26;
+/// and as many pixels more to its soft edge
+const SOFT: f32 = 2.0;
+
+impl Ground {
+    /// `mine`: what the own window adds to the picture. Also returns the colours as they were seen.
+    fn read(cap: &[u32], mine: &[u32], (w, h): (i32, i32), symbol: u32, at: (i32, i32)) -> Option<(Ground, [Vec<u32>; 2])> {
+        let half = (h as f32 * HIDE + SOFT).max(symbol as f32 / 2.0);
+        let mid = w as f32 / 2.0;
+        let x = [((mid - half).floor() as i32 - 2).max(0), ((mid + half).ceil() as i32).min(w - 2)];
+        if w < 8 || h < 8 || x[1] <= x[0] + 2 || cap.len() < (w * h) as usize || !(mine.is_empty() || mine.len() == cap.len()) {
+            return None;
+        }
+        let mut raw = [Vec::new(), Vec::new()];
+        let mut v = [Vec::new(), Vec::new()];
+        let mut grain = 0.0;
+        for k in 0..2 {
+            let mut seen: Vec<Option<[f32; 3]>> = (0..h)
+                .map(|y| {
+                    let c: Vec<[f32; 3]> = (0..2).map(|i| (y * w + x[k] + i) as usize).filter_map(|i| under(cap[i], mine.get(i).copied().unwrap_or(0))).collect();
+                    (!c.is_empty()).then(|| [0, 1, 2].map(|j| c.iter().map(|c| c[j]).sum::<f32>() / c.len() as f32))
+                })
+                .collect();
+            if seen.iter().flatten().count() * 2 < h as usize {
+                return None;
+            }
+            // hidden by the own symbol: like the next one
+            for y in 1..seen.len() {
+                seen[y] = seen[y].or(seen[y - 1]);
+            }
+            for y in (1..seen.len()).rev() {
+                seen[y - 1] = seen[y - 1].or(seen[y]);
+            }
+            let c: Vec<[f32; 3]> = seen.into_iter().flatten().collect();
+            // the edge line at the top and bottom stays out of it
+            let (lo, hi) = (2, c.len() - 2);
+            v[k] = (0..c.len())
+                .map(|y| {
+                    let (a, b) = (y.saturating_sub(3).max(lo).min(hi - 1), (y + 4).clamp(lo + 1, hi));
+                    [0, 1, 2].map(|j| c[a..b].iter().map(|c| c[j]).sum::<f32>() / (b - a) as f32)
+                })
+                .collect::<Vec<_>>();
+            grain += (lo..hi).map(|y| (c[y][1] - v[k][y][1]).abs()).sum::<f32>() / (hi - lo) as f32 / 2.0;
+            raw[k] = c.iter().map(|c| rgb(*c)).collect();
+        }
+        // the mean of two neighbours is calmer than each of them
+        Some((Ground { v, x: x.map(|x| (at.0 + x + 1) as f32), top: at.1, grain: (grain * 1.4).min(3.0) }, raw))
+    }
+    /// Its colour at this place of the screen; a little way beyond as well, for a button on its way.
+    fn at(&self, x: i32, y: i32) -> u32 {
+        let i = ((y - self.top).max(0) as usize).min(self.v[0].len() - 1);
+        let t = ((x as f32 + 0.5 - self.x[0]) / (self.x[1] - self.x[0])).clamp(-1.0, 2.0);
+        // the same grain at the same place, whenever it is drawn
+        let n = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
+        let n = (n ^ n >> 15).wrapping_mul(0x2C1B_3C6D);
+        let n = ((n ^ n >> 12) & 1023) as f32 / 511.5 - 1.0;
+        rgb([0, 1, 2].map(|j| self.v[0][i][j] * (1.0 - t) + self.v[1][i][j] * t + n * self.grain * 2.0))
+    }
+    /// The difference is not worth a new picture.
+    fn like(&self, o: &Ground) -> bool {
+        self.x == o.x && self.top == o.top && self.v[0].len() == o.v[0].len() && (self.grain - o.grain).abs() < 0.5 && self.v.iter().flatten().zip(o.v.iter().flatten()).all(|(a, b)| (0..3).all(|j| (a[j] - b[j]).abs() < 1.0))
+    }
+}
+/// What is seen behind the own window, unless that hides it.
+fn under(seen: u32, mine: u32) -> Option<[f32; 3]> {
+    let a = mine >> 24;
+    (a < 170).then(|| [16, 8, 0].map(|s| (((seen >> s & 255) as f32 - (mine >> s & 255) as f32) * 255.0 / (255 - a) as f32).clamp(0.0, 255.0)))
+}
+fn rgb(c: [f32; 3]) -> u32 {
+    c.iter().fold(0, |o, v| o << 8 | (v + 0.5).clamp(0.0, 255.0) as u32)
+}
 
 /// How the button of Windows slides, as measured: milliseconds after its invisible window jumped,
 /// and the share of the way. To the right a program was closed, which fades out first.
@@ -340,15 +446,16 @@ const REST: u32 = 650;
 
 #[derive(PartialEq, Clone)]
 struct Drawn {
-    /// where the middle of the symbol is
-    mid: i32,
     size: (i32, i32),
     t: i32,
     hover: bool,
     down: bool,
     color: u32,
     look: u64,
-    back: Vec<u32>,
+    light: bool,
+    /// its left edge, and what is behind it
+    x: i32,
+    ground: Option<Ground>,
 }
 
 struct State {
@@ -366,6 +473,9 @@ struct State {
     bars: (usize, u32),
     /// something slid along the taskbar last
     moved: Option<Instant>,
+    /// the taskbar is watched closely until then, and its colours have kept changing since
+    until: Instant,
+    busy: Option<Instant>,
 }
 
 thread_local!(static ST: std::cell::RefCell<Option<State>> = const { std::cell::RefCell::new(None) });
@@ -380,7 +490,7 @@ fn windows_thread(look: Arc<Mutex<Look>>, found: Arc<Mutex<Vec<Found>>>, ask: Se
         ui::register(w!("GimboStartButton"), Some(button), false);
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
         let now = look.lock().unwrap().clone();
-        ST.with(|s| *s.borrow_mut() = Some(State { look, now, look_no: 0, found, ask, v: Vec::new(), created, light: util::light_taskbar(), hooks: Vec::new(), explorer: 0, bars: (0, 0), moved: None }));
+        ST.with(|s| *s.borrow_mut() = Some(State { look, now, look_no: 0, found, ask, v: Vec::new(), created, light: util::light_taskbar(), hooks: Vec::new(), explorer: 0, bars: (0, 0), moved: None, until: Instant::now(), busy: None }));
         let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("GimboStartControl"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None) else {
             util::log("taskbar: no control window");
             return;
@@ -389,6 +499,7 @@ fn windows_thread(look: Arc<Mutex<Look>>, found: Arc<Mutex<Vec<Found>>>, ask: Se
         let _ = ChangeWindowMessageFilterEx(h, created, MSGFLT_ALLOW, None);
         CONTROL.store(h.0 as isize, Relaxed);
         SetTimer(Some(h), T_SLOW, 5000, None);
+        SetTimer(Some(h), T_LOOK, CALM, None);
         with(|s| s.listen());
         with(|s| s.ask.send(()));
         let mut m = MSG::default();
@@ -404,6 +515,16 @@ unsafe extern "system" fn event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, _:
         let c = hw(CONTROL.load(Relaxed));
         if ev == EVENT_SYSTEM_FOREGROUND {
             SetTimer(Some(c), T_BACK, 250, None);
+            watch(c, 800);
+        } else if matches!(ev, EVENT_SYSTEM_MOVESIZESTART | EVENT_SYSTEM_MOVESIZEEND | EVENT_SYSTEM_MINIMIZESTART | EVENT_SYSTEM_MINIMIZEEND) {
+            // a window is seen through the taskbar
+            watch(c, if ev == EVENT_SYSTEM_MOVESIZESTART { 20_000 } else { 800 });
+        } else if matches!(ev, EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE) {
+            // the same without a word: only windows that stand for themselves and are not tiny
+            let mut r = RECT::default();
+            if obj == OBJID_WINDOW.0 && GetAncestor(h, GA_ROOT) == h && !is_button(h) && GetWindowRect(h, &mut r).is_ok() && (r.right - r.left).min(r.bottom - r.top) >= 40 {
+                watch(c, 600);
+            }
         } else if ev == EVENT_OBJECT_LOCATIONCHANGE && obj == OBJID_WINDOW.0 && matches!(class(h).as_str(), "Start" | "ReBarWindow32" | "MSTaskSwWClass" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
             // at once by the cheap way, exactly a moment later
             slide_along(c);
@@ -411,6 +532,19 @@ unsafe extern "system" fn event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, _:
         } else if ev == EVENT_OBJECT_REORDER && matches!(class(h).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
             with(|s| s.raise());
         }
+    }
+}
+
+/// How often the colours of the taskbar are looked at, in milliseconds: usually, when they are
+/// about to change, and when they never stop doing so (a film behind it).
+const CALM: u32 = 1000;
+const CLOSE: u32 = 40;
+const LONG: u32 = 150;
+
+/// The colours of the taskbar are likely to change now.
+fn watch(c: HWND, ms: u64) {
+    if with(|s| s.until = Instant::now() + std::time::Duration::from_millis(ms)).is_some() {
+        unsafe { SetTimer(Some(c), T_LOOK, CLOSE, None) };
     }
 }
 
@@ -444,6 +578,9 @@ impl State {
                 self.hooks.push(SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, None, Some(event), pid, 0, WINEVENT_OUTOFCONTEXT));
             }
             self.hooks.push(SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS));
+            self.hooks.push(SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, None, Some(event), 0, 0, WINEVENT_OUTOFCONTEXT));
+            self.hooks.push(SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, None, Some(event), 0, 0, WINEVENT_OUTOFCONTEXT));
+            self.hooks.push(SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, None, Some(event), 0, 0, WINEVENT_OUTOFCONTEXT));
         }
     }
 
@@ -556,7 +693,9 @@ impl State {
                         unsafe { SetTimer(Some(hw(CONTROL.load(Relaxed))), T_MOVE, REST + 50, None) };
                     }
                     if let Some(h) = make(&f) {
-                        let mut b = Button { h, f, back: Vec::new(), odd: Vec::new(), hover: false, down: false, t: if OPEN.load(Relaxed) { 2.0 } else { 0.0 }, drawn: None, glide: None };
+                        let mut b = Button::new(h, f);
+                        // before it is seen: nothing of its own is in the picture yet
+                        sample(&mut b, self.now.symbol(f.r.bottom - f.r.top));
                         place(&mut b);
                         self.v.push(b);
                     }
@@ -571,14 +710,42 @@ impl State {
         self.moved.is_none_or(|t| t.elapsed().as_millis() >= REST as u128)
     }
     fn draw_all(&mut self) {
-        // what slides past would be taken for the colour of the taskbar
-        let rests = self.rests();
+        self.look();
         for i in 0..self.v.len() {
-            if rests {
-                sample(&mut self.v[i]);
-            }
             self.draw(i);
         }
+    }
+    /// Looks at the colours of the taskbar; true when they changed.
+    fn look(&mut self) -> bool {
+        // what slides past would be taken for the colour of the taskbar, and an open menu throws its
+        // shadow on it, which would then count twice
+        if !self.rests() || OPEN.load(Relaxed) {
+            return false;
+        }
+        let mut any = false;
+        for b in &mut self.v {
+            // what was just drawn may not be on the screen yet
+            if b.glide.is_none() && b.t.fract() == 0.0 && (b.mine.is_empty() || b.since.elapsed().as_millis() >= 60) {
+                any |= sample(b, self.now.symbol(b.f.r.bottom - b.f.r.top));
+            }
+        }
+        any
+    }
+    /// One look, and how long to wait for the next one.
+    fn watch(&mut self) -> u32 {
+        let now = Instant::now();
+        if self.look() {
+            for i in 0..self.v.len() {
+                self.draw(i);
+            }
+            self.busy.get_or_insert(now);
+            self.until = self.until.max(now + std::time::Duration::from_millis(600));
+        }
+        if now >= self.until {
+            self.busy = None;
+            return CALM;
+        }
+        if self.busy.is_some_and(|b| now - b > std::time::Duration::from_secs(5)) { LONG } else { CLOSE }
     }
 
     fn goal(&self, b: &Button) -> f32 {
@@ -614,26 +781,26 @@ impl State {
         let b = &mut self.v[i];
         let r = b.client();
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        // the symbol is centred on Windows' button, not on the window
-        let mid = (b.f.r.right - b.f.r.left) / 2 + if b.glide.is_some() { PAD } else { -STRIP };
         if w < 4 || h < 4 {
             return;
         }
         let color = self.now.color.unwrap_or(if self.light { 0x1B1B1B } else { 0xFFFFFF });
         // a picture has three states and nothing in between
         let t = if self.now.style == Style::Image { b.t.round() } else { b.t };
-        let d = Drawn { mid, size: (w, h), t: (t * 100.0) as i32, hover: b.hover, down: b.down, color, look: self.look_no, back: b.back.clone() };
+        let d = Drawn { size: (w, h), t: (t * 100.0) as i32, hover: b.hover, down: b.down, color, look: self.look_no, light: self.light, x: r.left, ground: b.ground.clone() };
         if b.drawn.as_ref() == Some(&d) {
             return;
         }
         let Some(mut s) = Surface::new(w, h) else { return };
-        paint(s.px(), (w, h), mid, b, &self.now, color, self.light);
+        paint(s.px(), r, b, &self.now, color, self.light);
         unsafe {
             let size = SIZE { cx: w, cy: h };
             let zero = POINT::default();
             let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
             if UpdateLayeredWindow(b.h, None, None, Some(&size), Some(s.dc), Some(&zero), COLORREF(0), Some(&bf), ULW_ALPHA).is_ok() {
                 b.drawn = Some(d);
+                b.mine = s.px().to_vec();
+                b.since = Instant::now();
             }
         }
     }
@@ -641,7 +808,7 @@ impl State {
 
 fn make(f: &Found) -> Option<HWND> {
     unsafe {
-        let r = RECT { left: f.r.left + STRIP, ..f.r };
+        let r = f.r;
         let h = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("GimboStartButton"), w!("Gimbo Start"), WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top, None, None, None, None).ok()?;
         // as a child it moves, hides and stays on top together with the taskbar
         SetWindowLongPtrW(h, GWL_STYLE, (WS_CHILD | WS_CLIPSIBLINGS).0 as isize);
@@ -665,24 +832,26 @@ fn place(b: &mut Button) {
     }
 }
 
-/// Reads the taskbar's colours beside the button, unless something lies over it there.
-fn sample(b: &mut Button) {
+/// Reads the taskbar's colours beside the symbol, unless something lies over it there.
+fn sample(b: &mut Button, symbol: u32) -> bool {
     unsafe {
         let r = b.f.r;
-        let (x, h) = (r.left, r.bottom - r.top);
-        for y in [r.top + 1, r.top + h / 2, r.bottom - 2] {
-            let o = WindowFromPoint(POINT { x, y });
-            if GetAncestor(o, GA_ROOT) != hw(b.f.tray) {
-                return;
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        for (x, y) in [(r.left + 1, r.top + 1), (r.left + 1, r.bottom - 2), (r.left + w / 2, r.top + h / 2), (r.right - 2, r.top + 1), (r.right - 2, r.bottom - 2)] {
+            if GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) != hw(b.f.tray) {
+                return false;
             }
         }
-        let Some(mut s) = Surface::new(1, h) else { return };
-        let dc = GetDC(None);
-        let ok = BitBlt(s.dc, 0, 0, 1, h, Some(dc), x, r.top, SRCCOPY).is_ok();
-        ReleaseDC(None, dc);
-        if ok {
-            b.see(s.px());
+        // the same shadow from a menu of Windows
+        let above = GetAncestor(WindowFromPoint(POINT { x: r.left + w / 2, y: r.top - 16 }), GA_ROOT);
+        if !b.mine.is_empty() && above != hw(b.f.tray) && !above.is_invalid() && GetWindowLongPtrW(above, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 {
+            return false;
         }
+        let Some(mut s) = Surface::new(w, h) else { return false };
+        let dc = GetDC(None);
+        let ok = BitBlt(s.dc, 0, 0, w, h, Some(dc), r.left, r.top, SRCCOPY).is_ok();
+        ReleaseDC(None, dc);
+        ok && b.see(s.px(), symbol)
     }
 }
 
@@ -693,34 +862,54 @@ fn even(px: &[u32]) -> bool {
     px.len() < 8 || px[2..px.len() - 2].windows(2).all(|p| !far(p[0], p[1]))
 }
 
-fn paint(px: &mut [u32], (w, h): (i32, i32), mid: i32, b: &Button, look: &Look, color: u32, light: bool) {
-    let plain = if light { 0xFFEEEEEEu32 } else { 0xFF202020 };
-    for y in 0..h {
-        let c = b.back.get(y as usize).copied().unwrap_or(plain);
-        px[(y * w) as usize..((y + 1) * w) as usize].fill(c);
+/// Windows' own highlight under the pointer: how much of white, and of white or black at its edge.
+fn highlight(light: bool, down: bool) -> (f32, (u32, f32)) {
+    match (light, down) {
+        (false, false) => (0.055, (0xFFFFFF, 0.03)),
+        (false, true) => (0.035, (0xFFFFFF, 0.03)),
+        (true, false) => (0.55, (0, 0.06)),
+        (true, true) => (0.3, (0, 0.05)),
     }
-    let cx = mid as f32;
-    let cy = h as f32 / 2.0;
-    let open = b.t > 1.4;
-    if b.hover || open {
-        let a = if b.down { 0.05 } else if open && !b.hover { 0.06 } else { 0.09 };
-        let k = symbol::premul(if light { 0 } else { 0xFFFFFF }, a);
-        let half = ((((b.f.r.right - b.f.r.left - STRIP).min(h) as f32) - 4.0) / 2.0).max(4.0);
-        let rad = 4.0f32.min(half);
+}
+
+/// `at`: where on the screen the window is. Every pixel gets a trace of something, or clicks there
+/// would go to the button of Windows.
+fn paint(px: &mut [u32], at: RECT, b: &Button, look: &Look, color: u32, light: bool) {
+    let (w, h) = (at.right - at.left, at.bottom - at.top);
+    let plain = if light { 0xEEEEEEu32 } else { 0x202020 };
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    // on its way it is not known to the pixel where the symbol of Windows is
+    let hide = (h as f32 * HIDE + if b.glide.is_some() { w as f32 / 2.0 - h as f32 * HIDE - SOFT } else { 0.0 }, h as f32 * HIDE);
+    let soft = |d: f32, half: f32| (1.0 - (d - half) / SOFT).clamp(0.0, 1.0);
+    for y in 0..h {
+        for x in 0..w {
+            let a = soft((x as f32 + 0.5 - cx).abs(), hide.0) * soft((y as f32 + 0.5 - cy).abs(), hide.1);
+            let c = b.ground.as_ref().map_or(plain, |g| g.at(at.left + x, at.top + y));
+            px[(y * w + x) as usize] = symbol::over(1 << 24, symbol::premul(c, a));
+        }
+    }
+    if b.hover || b.t > 1.4 {
+        // as large as those of the programs beside it
+        let k = h as f32 / 32.0;
+        let inset = if h >= 40 { 4.0 * (k / 1.5).max(1.0).round() } else { 2.0 };
+        let half = (((b.f.r.right - b.f.r.left) as f32 / 2.0 - 1.5).max(4.0).floor() + cx.fract(), cy - inset);
+        let rad = 4.0f32.min(half.0).min(half.1);
+        let (fill, edge) = highlight(light, b.down);
         for y in 0..h {
             for x in 0..w {
-                let q = ((x as f32 + 0.5 - cx).abs() - half + rad, (y as f32 + 0.5 - cy).abs() - half + rad);
+                let q = ((x as f32 + 0.5 - cx).abs() - half.0 + rad, (y as f32 + 0.5 - cy).abs() - half.1 + rad);
                 let d = q.0.max(0.0).hypot(q.1.max(0.0)) + q.0.max(q.1).min(0.0) - rad;
                 let cov = (0.5 - d).clamp(0.0, 1.0);
                 if cov > 0.0 {
                     let i = (y * w + x) as usize;
-                    let s = if cov >= 1.0 { k } else { symbol::premul(if light { 0 } else { 0xFFFFFF }, a * cov) };
-                    px[i] = symbol::over(px[i], s);
+                    px[i] = symbol::over(px[i], symbol::premul(0xFFFFFF, fill * cov));
+                    let line = cov * (1.5 + d).clamp(0.0, 1.0);
+                    px[i] = symbol::over(px[i], symbol::premul(edge.0, edge.1 * line));
                 }
             }
         }
     }
-    let n = symbol_px(h, share(look.size), look.picture.as_deref());
+    let n = look.symbol(h);
     let img = match &look.picture {
         Some(p) if look.style == Style::Image => symbol::from_picture(p, b.t.round() as u32, n),
         _ => symbol::render(look.style, b.t, n, color),
@@ -789,6 +978,11 @@ unsafe extern "system" fn control(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         let _ = KillTimer(Some(h), T_GLIDE);
                     }
                 }
+                T_LOOK => {
+                    if let Some(n) = with(|s| s.watch()) {
+                        SetTimer(Some(h), T_LOOK, n, None);
+                    }
+                }
                 T_BACK => {
                     let _ = KillTimer(Some(h), T_BACK);
                     let left = with(|s| {
@@ -823,6 +1017,7 @@ unsafe extern "system" fn control(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_THEMECHANGED => {
                 SetTimer(Some(h), T_BACK, 400, None);
                 SetTimer(Some(h), T_MOVE, 500, None);
+                watch(h, 3000);
             }
             WM_CLOSE => {
                 with(|s| {
@@ -952,14 +1147,75 @@ mod tests {
             assert!(!plausible(&bad, &tray), "{bad:?}");
         }
     }
+    fn button_at(rect: RECT) -> Button {
+        let mut b = Button::new(HWND::default(), Found { tray: 0, r: rect, at: None });
+        b.t = 0.0;
+        b
+    }
+    /// A grainy taskbar with a wide change of colour, `n` pixels of Windows' symbol in the middle.
+    fn bar(w: i32, h: i32, light: bool, shift: i32, logo: i32) -> Vec<u32> {
+        (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                if (x * 2 + 1 - w).abs() < logo && (y * 2 + 1 - h).abs() < logo {
+                    return 0xFF4C_C2FF;
+                }
+                let g = (x * 7 + y * 13) % 3 - 1;
+                let k = x * 44 / w;
+                let v = if light { [225 - k + shift, 232, 205 + k] } else { [30 + k + shift, 34, 60 - k] };
+                v.iter().fold(0xFF, |o, v| o << 8 | (v + g).clamp(0, 255) as u32)
+            })
+            .collect()
+    }
+    fn seen(back: &[u32], mine: &[u32]) -> Vec<u32> {
+        back.iter().zip(mine).map(|(b, m)| symbol::over(*b, *m)).collect()
+    }
+    /// Every symbol, size and state on every height, light and dark: nothing of Windows' symbol is
+    /// left, no box around the own one, and a click anywhere is ours.
     #[test]
-    fn draws_over_the_taskbar_colour() {
-        let look = Look { on: true, all: true, style: Style::Arrows, picture: None, size: Size::Medium, color: None, motion: false };
-        let b = Button { h: HWND::default(), f: Found { tray: 0, r: r(0, 0, 44, 48), at: None }, back: vec![0xFF303030; 48], odd: Vec::new(), hover: false, down: false, t: 0.0, drawn: None, glide: None };
-        let mut px = vec![0; 42 * 48];
-        paint(&mut px, (42, 48), 20, &b, &look, 0xFFFFFF, false);
-        assert_eq!(px[0], 0xFF303030);
-        assert!(px.iter().all(|c| c >> 24 == 255) && px.iter().any(|c| *c == 0xFFFFFFFF));
+    fn only_the_own_symbol_is_seen() {
+        use Style::*;
+        for style in [Arrows, Diamond, Tiles, Dots, Ring, Bars, Split, Chevrons, Triangle, Circle, Menu, Plus, Hex, Spark, Orbit, Layers, Levels, Blocks] {
+            for size in [Size::Small, Size::Medium, Size::Large] {
+                for (w, h) in [(31, 32), (44, 48), (55, 60), (66, 72), (88, 96)] {
+                    for (light, hover, t) in [(false, false, 0.0), (true, false, 0.0), (false, true, 1.0), (true, true, 1.0), (false, false, 2.0), (true, false, 2.0)] {
+                        let look = Look { on: true, all: true, style, picture: None, size, color: None, motion: false };
+                        let (ink, n) = (if light { 0x1B1B1B } else { 0xFFFFFF }, look.symbol(h));
+                        let mut b = button_at(r(0, 0, w, h));
+                        (b.hover, b.t) = (hover, t);
+                        let logo = h * 46 / 100;
+                        assert!(b.see(&bar(w, h, light, 0, logo), n));
+                        // twice: the second time its own picture is in what it sees, and the taskbar changed
+                        let mut px = vec![0; (w * h) as usize];
+                        paint(&mut px, b.f.r, &b, &look, ink, light);
+                        b.mine = px.clone();
+                        assert!(!b.see(&seen(&bar(w, h, light, 0, logo), &px), n) || light, "{style:?} {h} sees itself");
+                        assert!(b.see(&seen(&bar(w, h, light, 12, logo), &px), n));
+                        paint(&mut px, b.f.r, &b, &look, ink, light);
+                        assert!(px.iter().all(|p| p >> 24 > 0));
+                        // the same on a taskbar that never had the symbol of Windows
+                        let (real, bare) = (seen(&bar(w, h, light, 12, logo), &px), bar(w, h, light, 12, 0));
+                        let own = symbol::render(style, t, n, ink);
+                        let (ox, oy) = ((w as f32 / 2.0 - n as f32 / 2.0).round() as i32, (h as f32 / 2.0 - n as f32 / 2.0).round() as i32);
+                        let glow = highlight(light, false).0;
+                        for (i, (a, c)) in real.iter().zip(&bare).enumerate() {
+                            let (x, y) = (i as i32 % w - ox, i as i32 / w - oy);
+                            if x >= 0 && y >= 0 && x < n as i32 && y < n as i32 && own.px[(y * n as i32 + x) as usize] >> 24 > 0 {
+                                continue;
+                            }
+                            let lit = symbol::over(*c, symbol::premul(0xFFFFFF, glow));
+                            // with the highlight anything between the two, at its edge a little darker
+                            let on = hover || t > 1.4;
+                            let near = [0, 8, 16].iter().all(|s| {
+                                let (a, c, l) = ((a >> s & 255) as i32, (c >> s & 255) as i32, (lit >> s & 255) as i32);
+                                if on { a >= c.min(l) - 15 && a <= c.max(l) + 12 } else { (a - c).abs() <= 7 }
+                            });
+                            assert!(near, "{style:?} {size:?} {w}x{h} light {light} hover {hover} at {x},{y}: {a:x} {c:x}");
+                        }
+                    }
+                }
+            }
+        }
     }
     #[test]
     fn slides_along_with_the_button_of_windows() {
@@ -969,8 +1225,8 @@ mod tests {
             assert!(v[0] == 0.0 && v[60] == 1.0 && v.windows(2).all(|p| p[1] >= p[0]), "{v:?}");
         }
         assert!(way(100.0, false) > 0.4 && way(100.0, true) == 0.0);
-        let mut b = Button { h: HWND::default(), f: Found { tray: 0, r: r(1204, 0, 1235, 32), at: None }, back: Vec::new(), odd: Vec::new(), hover: false, down: false, t: 0.0, drawn: None, glide: None };
-        assert_eq!((b.client().left, b.client().right), (1206, 1235));
+        let mut b = button_at(r(1204, 0, 1235, 32));
+        assert_eq!((b.client().left, b.client().right), (1204, 1235));
         // just begun: still where it came from, and a little wider
         b.glide = Some((Instant::now(), 1219));
         assert_eq!((b.client().left, b.client().right), (1213, 1256));
@@ -995,15 +1251,12 @@ mod tests {
     }
     #[test]
     fn uneven_colours_count_the_second_time() {
-        let mut b = Button { h: HWND::default(), f: Found { tray: 0, r: RECT::default(), at: None }, back: Vec::new(), odd: Vec::new(), hover: false, down: false, t: 0.0, drawn: None, glide: None };
-        let plain = vec![0x202020u32; 40];
+        let mut b = button_at(r(0, 0, 31, 32));
+        let plain = bar(31, 32, false, 0, 0);
         let mut edge = plain.clone();
-        edge[20..].fill(0xF0F0F0);
-        b.see(&plain);
-        b.see(&edge);
-        assert_eq!(b.back[30], 0xFF202020, "may be something sliding past");
-        b.see(&edge);
-        assert_eq!(b.back[30], 0xFFF0F0F0);
+        edge[31 * 16..].fill(0xFFF0_F0F0);
+        assert!(b.see(&plain, 17) && !b.see(&edge, 17), "may be something sliding past");
+        assert!(b.see(&edge, 17) && b.ground.as_ref().unwrap().at(15, 24) & 255 > 0xE0);
     }
     #[test]
     fn an_old_place_does_not_count() {
