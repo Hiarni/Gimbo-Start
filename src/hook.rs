@@ -28,6 +28,8 @@ pub static CTRL_ESC: AtomicBool = AtomicBool::new(false);
 pub static SHIFT_NATIVE: AtomicBool = AtomicBool::new(true);
 /// until then (ticks) Windows' own Start menu may open
 static NATIVE_OK: AtomicU64 = AtomicU64::new(0);
+/// when a hot key told of the Windows key (ticks), as long as nothing came of it
+static HEARD: AtomicU64 = AtomicU64::new(0);
 
 /// What the hook remembers between two keys.
 #[derive(Default)]
@@ -172,16 +174,29 @@ struct Press {
 impl Blind {
     /// Longer ago it may have been anything.
     const LONG: u64 = 1500;
-    /// Something came to the front. True: Windows' Start menu, by the Windows key alone.
+    /// Something came to the front.
     /// `host`: it is the program of Windows' Start menu, which shows its search too. `held`: a key is
     /// still down. The search comes at once (Win+S: 4 ms), the Start menu when the key is let go.
-    fn front(&mut self, now: u64, host: bool, held: bool) -> Option<Press> {
-        self.0.take().filter(|p| now.saturating_sub(p.at) <= Self::LONG && host && !held)
+    /// `sure`: a Windows key would have been told. `ctrl_esc`: Ctrl+Esc is ours as well.
+    fn front(&mut self, now: u64, host: bool, held: bool, sure: bool, ctrl_esc: bool) -> Came {
+        match self.0.take() {
+            Some(p) if host && !held && now.saturating_sub(p.at) <= Self::LONG => Came::Key(p),
+            None if host && sure && !ctrl_esc => Came::Left,
+            _ => Came::Other,
+        }
     }
+}
+#[derive(PartialEq, Debug)]
+enum Came {
+    /// Windows' Start menu, by the Windows key alone
+    Key(Press),
+    /// it as well, but by Ctrl+Esc, which is left to Windows (or its search)
+    Left,
+    Other,
 }
 thread_local! {
     static BLIND: std::cell::RefCell<Blind> = Default::default();
-    /// are the hot keys on, and did Windows take all of them?
+    /// are the hot keys on, and did Windows take those for the Windows key alone?
     static HOT: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
     /// timer and round of closing Windows' menu
     static CLOSING: std::cell::Cell<(usize, u32)> = const { std::cell::Cell::new((0, 0)) };
@@ -230,7 +245,8 @@ fn hot(front: HWND) {
         unsafe {
             // taken by another program: the last net is left
             // (held, it tells again and again: then it is not long ago when let go)
-            all &= if on { RegisterHotKey(None, i as i32 + 1, m, k.0 as u32) } else { UnregisterHotKey(None, i as i32 + 1) }.is_ok();
+            let ok = if on { RegisterHotKey(None, i as i32 + 1, m, k.0 as u32) } else { UnregisterHotKey(None, i as i32 + 1) }.is_ok();
+            all &= ok || i > 1;
         }
     }
     HOT.set((on, all));
@@ -243,7 +259,9 @@ fn pressed(id: usize) {
     unsafe {
         // asked while the program is still in front
         let screen = windows::Win32::Graphics::Gdi::MonitorFromWindow(GetForegroundWindow(), windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY).0 as isize;
-        BLIND.with(|b| b.borrow_mut().0 = Some(Press { at: GetTickCount64(), screen, game: full_screen_game() }));
+        let at = GetTickCount64();
+        BLIND.with(|b| b.borrow_mut().0 = Some(Press { at, screen, game: full_screen_game() }));
+        HEARD.store(at, Relaxed);
     }
 }
 /// A game has the whole screen for itself.
@@ -257,14 +275,19 @@ unsafe extern "system" fn came(_: windows::Win32::UI::Accessibility::HWINEVENTHO
         GetWindowThreadProcessId(w, Some(&mut pid));
         let host = is_start(&program(pid));
         let held = [VK_LWIN, VK_RWIN, VK_S, VK_Q, VK_LBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0);
-        let heard = BLIND.with(|b| b.borrow().0.is_some());
-        if let Some(p) = BLIND.with(|b| b.borrow_mut().front(now, host, held)).filter(|_| ours()) {
-            close();
-            let _ = PostMessageW(Some(HWND(MAIN.load(Relaxed) as *mut _)), MSG_NATIVE.load(Relaxed) as u32, WPARAM(if p.game { 2 } else { 1 }), LPARAM(p.screen));
-        } else if host && !heard && HOT.get().1 && !CTRL_ESC.load(Relaxed) {
-            // the Windows key would have been told: it was Ctrl+Esc, which is left to Windows
-            allow_native();
+        match BLIND.with(|b| b.borrow_mut().front(now, host, held, HOT.get().1, CTRL_ESC.load(Relaxed))) {
+            Came::Key(p) if ours() => {
+                close();
+                let _ = PostMessageW(Some(HWND(MAIN.load(Relaxed) as *mut _)), MSG_NATIVE.load(Relaxed) as u32, WPARAM(if p.game { 2 } else { 1 }), LPARAM(p.screen));
+            }
+            // it says that it is open in a moment; a press of the Windows key after that counts again
+            Came::Left => {
+                NATIVE_OK.fetch_max(now + 300, Relaxed);
+            }
+            _ => {}
         }
+        // (after the message, so whoever waits for it finds it)
+        HEARD.store(0, Relaxed);
         hot(w);
     }
 }
@@ -338,6 +361,7 @@ pub fn start(main: HWND, toggle: u32, native: u32) {
                 if m.message == WM_APP {
                     KEYS.with(|k| *k.borrow_mut() = Keys::default());
                     BLIND.with(|b| *b.borrow_mut() = Blind::default());
+                    HEARD.store(0, Relaxed);
                     hot(GetForegroundWindow());
                 }
             }
@@ -372,6 +396,11 @@ fn allow_native() {
 /// Is Windows' own Start menu to give way to ours now?
 pub fn ours() -> bool {
     WIN_KEY.load(Relaxed) && unsafe { GetTickCount64() } > NATIVE_OK.load(Relaxed)
+}
+/// A hot key told of the Windows key, and Windows' menu has not taken the focus yet: that message
+/// knows more, it is worth waiting for.
+pub fn more_to_come() -> bool {
+    unsafe { GetTickCount64() }.saturating_sub(HEARD.load(Relaxed)) <= Blind::LONG
 }
 /// One press of the key can be told twice: when Windows' menu took the focus (`early`) and when it
 /// was open, in any order. `last`: how long ago ours was opened or closed for such a message, and for
@@ -496,16 +525,23 @@ mod tests {
     fn unheard_key_opens_ours_only_alone() {
         let p = Press { at: 1000, screen: 7, game: false };
         let press = || Blind(Some(p));
-        assert_eq!(press().front(1080, true, false), Some(p));
+        let front = |b: &mut Blind, now, host, held| b.front(now, host, held, true, true);
+        assert_eq!(front(&mut press(), 1080, true, false), Came::Key(p));
         // another program came first (Win+E), the search was meant (Win+S), too long ago, not pressed
         let mut b = press();
-        assert!(b.front(1080, false, false).is_none() && b.front(1200, true, false).is_none());
-        assert!(press().front(1080, true, true).is_none());
-        assert!(press().front(1000 + Blind::LONG + 1, true, false).is_none());
-        assert!(Blind::default().front(1080, true, false).is_none());
+        assert!(front(&mut b, 1080, false, false) == Came::Other && front(&mut b, 1200, true, false) == Came::Other);
+        assert_eq!(front(&mut press(), 1080, true, true), Came::Other);
+        assert_eq!(front(&mut press(), 1000 + Blind::LONG + 1, true, false), Came::Other);
+        assert_eq!(front(&mut Blind::default(), 1080, true, false), Came::Other);
         // once per press
         let mut b = press();
-        assert!(b.front(1080, true, false).is_some() && b.front(1090, true, false).is_none());
+        assert!(front(&mut b, 1080, true, false) == Came::Key(p) && front(&mut b, 1090, true, false) == Came::Other);
+        // Ctrl+Esc is left to Windows: only its menu, only when a Windows key would have been told
+        assert_eq!(Blind::default().front(1080, true, false, true, false), Came::Left);
+        assert_eq!(Blind::default().front(1080, false, false, true, false), Came::Other);
+        assert_eq!(Blind::default().front(1080, true, false, false, false), Came::Other);
+        assert_eq!(press().front(1080, true, false, true, false), Came::Key(p));
+        assert_eq!(press().front(1080, true, true, true, false), Came::Other);
     }
     #[test]
     fn one_press_told_twice_counts_once() {

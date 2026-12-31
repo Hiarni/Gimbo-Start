@@ -1727,10 +1727,10 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                     // the key was pressed over a program with administrator rights; Windows' menu is
                     // closed already
                     let _ = KillTimer(Some(h), T_NATIVE);
-                    if peek(|a| a.just_opened()) != Some(true) && peek(|a| hook::new_press(a.told(), true)) == Some(true) {
+                    if peek(|a| hook::new_press(a.told(), true)) == Some(true) {
                         peek(|a| a.screen = Some(l.0));
                         // 2: over a game, asked before Windows' menu took its screen
-                        if w.0 == 1 || peek(|a| a.menu.shown || !a.cfg.quiet_fullscreen) == Some(true) {
+                        if peek(|a| !a.just_opened() && (w.0 == 1 || a.menu.shown || !a.cfg.quiet_fullscreen)) == Some(true) {
                             toggle(None);
                             hurry();
                         }
@@ -1745,7 +1745,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 // (or somebody clicked Windows' button on a screen where it was left alone)
                 let meant = peek(|a| a.cfg.button && a.cfg.win_key && (a.cfg.button_all || !crate::taskbar::on_other_bar()));
                 if meant == Some(true) && hook::ours() {
-                    if hook::is_start(&hook::front_program()) {
+                    if hook::is_start(&hook::front_program()) && !(hook::more_to_come() && l.0 < 10) {
                         hook::close_native();
                         // Windows may have dropped the hook
                         hook::renew();
@@ -2093,6 +2093,24 @@ mod tests {
         a.do_act(Act::Undo);
         a.do_act(Act::Undo);
         assert!(!a.cfg.is_pinned("demo!one") && a.undo.is_empty());
+    }
+    /// The Windows key over a game with administrator rights: nothing opens, and what is remembered
+    /// for that one press does not stay.
+    #[test]
+    fn key_over_a_game_with_more_rights() {
+        let mut a = App::new(HWND::default(), crate::cfg::Loaded { cfg: Config::default(), locked: true, fresh: false }).unwrap();
+        a.demo = true;
+        a.cfg.quiet_fullscreen = true;
+        put(a);
+        let send = |w: usize, l: isize| unsafe { main_proc(HWND::default(), WM_NATIVE, WPARAM(w), LPARAM(l)) };
+        let state = || peek(|a| (a.menu.shown, a.screen, a.told.map(|t| t.0))).unwrap();
+        send(2, 77);
+        assert_eq!(state(), (false, None, Some(true)));
+        // the other message is about the same press
+        peek(|a| a.told = Some((false, Instant::now())));
+        send(2, 77);
+        assert_eq!(state(), (false, None, Some(false)));
+        take();
     }
     #[test]
     fn the_choice_stays_with_its_entry() {
