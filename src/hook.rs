@@ -107,7 +107,8 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
             if k.dwExtraInfo != MAGIC {
                 let down = w.0 as u32 == WM_KEYDOWN || w.0 as u32 == WM_SYSKEYDOWN;
-                let is = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
+                // (a test is not to depend on what somebody types meanwhile)
+                let is = |v: VIRTUAL_KEY| !cfg!(test) && GetAsyncKeyState(v.0 as i32) < 0;
                 let n = Now {
                     held: is(VIRTUAL_KEY(k.vkCode as u16)),
                     shift: is(VK_SHIFT),
