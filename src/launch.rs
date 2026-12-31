@@ -45,11 +45,19 @@ pub fn go(g: Go) {
     util::spawn_com("launch", move || {
         if let Err(e) = run(&g) {
             // cancelled at the administrator question: not an error
-            if e.code() != ERROR_CANCELLED.to_hresult() {
+            if !cancelled(&e) {
                 util::log(&format!("{g:?}: {e}"));
             }
         }
     });
+}
+
+fn cancelled(e: &windows::core::Error) -> bool {
+    e.code() == ERROR_CANCELLED.to_hresult()
+}
+/// The second way if the first one failed, but never after a "no" to Windows' question.
+fn or_else(r: windows::core::Result<()>, second: impl FnOnce() -> windows::core::Result<()>) -> windows::core::Result<()> {
+    r.or_else(|e| if cancelled(&e) { Err(e) } else { second() })
 }
 
 fn exec(verb: &str, file: &str, args: &str) -> windows::core::Result<()> {
@@ -74,23 +82,28 @@ fn SEE_MASK_INVOKEIDLIST_IF(verb: &str) -> u32 {
     if verb == "properties" { SEE_MASK_INVOKEIDLIST } else { 0 }
 }
 
+fn open(t: &str, verb: &str) -> windows::core::Result<()> {
+    let Some(k) = known::find(t) else { return exec(verb, &apps::shell_name(t), "") };
+    match &k.open {
+        known::Open::Folder(_) => exec("", &k.folder().unwrap_or_default().to_string_lossy(), ""),
+        known::Open::Run("run", _) => unsafe {
+            // the "Run" dialog of the shell
+            let s: IShellDispatch = windows::Win32::System::Com::CoCreateInstance(&Shell, None, windows::Win32::System::Com::CLSCTX_INPROC_SERVER)?;
+            s.FileRun()
+        },
+        known::Open::Run("wt.exe", a) => or_else(exec(verb, "wt.exe", a), || exec(verb, "powershell.exe", "")),
+        known::Open::Run(f, a) => exec(verb, f, a),
+    }
+}
+
 fn run(g: &Go) -> windows::core::Result<()> {
     match g {
-        Go::Open(t) | Go::Admin(t) => {
-            let verb = if matches!(g, Go::Admin(_)) { "runas" } else { "" };
-            if let Some(k) = known::find(t) {
-                return match &k.open {
-                    known::Open::Folder(_) => exec("", &k.folder().unwrap_or_default().to_string_lossy(), ""),
-                    known::Open::Run("run", _) => unsafe {
-                        // the "Run" dialog of the shell
-                        let s: IShellDispatch = windows::Win32::System::Com::CoCreateInstance(&Shell, None, windows::Win32::System::Com::CLSCTX_INPROC_SERVER)?;
-                        s.FileRun()
-                    },
-                    known::Open::Run(f, a) => exec(verb, f, a).or_else(|e| if *f == "wt.exe" { exec(verb, "powershell.exe", "") } else { Err(e) }),
-                };
-            }
-            exec(verb, &apps::shell_name(t), "")
-        }
+        Go::Open(t) => open(t, ""),
+        // some apps of the Store cannot run as administrator: better the usual way than not at all
+        Go::Admin(t) => or_else(open(t, "runas"), || {
+            util::log(&format!("not as administrator: {t}"));
+            open(t, "")
+        }),
         Go::Run(f, a) => exec("", &util::expand(f), &util::expand(a)),
         Go::RunAdmin(f, a) => exec("runas", &util::expand(f), &util::expand(a)),
         Go::Task(id) => {
@@ -303,6 +316,21 @@ fn changes(new: &[String], old: &[(String, String)]) -> Vec<(String, Option<Stri
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_no_to_the_question_is_final() {
+        use super::*;
+        let mut n = 0;
+        let r = or_else(Err(ERROR_CANCELLED.into()), || {
+            n += 1;
+            Ok(())
+        });
+        assert!(cancelled(&r.unwrap_err()) && n == 0);
+        let r = or_else(Err(ERROR_NO_ASSOCIATION.into()), || {
+            n += 1;
+            Ok(())
+        });
+        assert!(r.is_ok() && n == 1);
+    }
     #[test]
     fn environment_changes() {
         let new = ["=C:=C:\\".to_string(), "PATH=a;b".into(), "NEW=1".into(), "Same=x".into()];

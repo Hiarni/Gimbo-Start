@@ -605,6 +605,20 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
             save_png(&name("sammlung"), w, h, s.px()).map_err(|e| e.to_string())?;
         }
 
+        // an entry that always starts as administrator
+        if want("adminstart") {
+            let mut a = fresh()?;
+            a.cfg.pins[0].items.truncate(12);
+            let i = a.cfg.side.iter().position(|s| s.target == "known:terminal").ok_or("terminal")?;
+            a.cfg.side[i].admin = true;
+            a.theme = ui::Theme::from(&a.cfg);
+            a.open_entry(i);
+            a.picture_of_page(3, 1064.0, 721.0, Z).ok_or("page")?;
+            let mut s = a.picture_again().ok_or("page")?;
+            let (w, h) = (s.w as u32, s.h as u32);
+            save_png(&name("adminstart"), w, h, s.px()).map_err(|e| e.to_string())?;
+        }
+
         // further down in the settings
         for (n, page, label) in [("knoepfe", 0, ("Knopf „Alle Programme“", "Button “All programs”")), ("ausgeblendet", 0, ("Häufig verwendete zeigen", "Show most used")), ("treffer", 4, ("Höchstens so viele Programme", "At most this many programs")), ("einaus", 5, ("Mausrad ändert die Lautstärke", "The wheel changes the volume"))] {
             if want(n) {

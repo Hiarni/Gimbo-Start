@@ -1308,7 +1308,7 @@ impl App {
                 let Some(s) = self.cfg.side.get(n).cloned() else { return };
                 match known::folder_of(&s.target).filter(|_| s.menu) {
                     Some(d) => self.folder_popup(d, r),
-                    None => self.start(&s.target, if admin { Go::Admin(s.target.clone()) } else { Go::Open(s.target.clone()) }),
+                    None => self.launch(&s.target, admin || as_admin(&s)),
                 }
             }
             What::Hit(h) => {
@@ -1744,18 +1744,22 @@ impl App {
                 continue;
             }
             let label = if s.name.is_empty() { self.app_name(&s.target) } else { s.name.clone() };
-            let act = known::folder_of(&s.target).filter(|_| s.menu).map_or_else(|| Act::Launch(s.target.clone(), false), Act::Drill);
+            let act = known::folder_of(&s.target).filter(|_| s.menu).map_or_else(|| Act::Launch(s.target.clone(), as_admin(s)), Act::Drill);
             v.push(Item { side: Some(s.clone()), sep: std::mem::take(&mut line), ..Item::new(' ', &label, act) });
         }
         v
     }
     fn side_items(&mut self, v: &mut Vec<Item>, n: usize) {
         let Some(s) = self.cfg.side.get(n).cloned() else { return };
-        v.push(Item::new('\u{E8E5}', tr("Öffnen", "Open"), Act::Launch(s.target.clone(), false)));
-        let runs = matches!(known::find(&s.target), Some(k) if matches!(k.open, known::Open::Run(f, _) if f.ends_with(".exe") && f != "explorer.exe"));
+        let always = as_admin(&s);
+        v.push(Item::new('\u{E8E5}', if always { tr("Normal öffnen", "Open normally") } else { tr("Öffnen", "Open") }, Act::Launch(s.target.clone(), false)));
+        let runs = known::find(&s.target).is_some() && can_admin(&s.target);
         let folder = known::folder_of(&s.target).filter(|_| !runs && !crate::apps::is_packaged(&s.target)).filter(|d| util::is_dir(d));
         if runs || (folder.is_none() && known::find(&s.target).is_none() && web_address(&s.target).is_none()) {
             v.push(Item::new('\u{E7EF}', tr("Als Administrator", "As administrator"), Act::Launch(s.target.clone(), true)));
+        }
+        if can_admin(&s.target) {
+            v.push(Item::new('\u{EA18}', tr("Immer als Administrator", "Always as administrator"), Act::side(n, &s, |s| s.admin = !s.admin)).check(s.admin));
         }
         if let Some(d) = folder {
             v.push(Item::new('\u{E8B7}', tr("Inhalt als Menü", "Contents as a menu"), Act::Drill(d)));
@@ -2889,7 +2893,10 @@ impl App {
         let Some(s) = self.menu.active else { return };
         let label = match s {
             Spot::Cell(i) => match self.menu.cells.get(i) {
-                Some(c) if c.kind == Kind::Icon => c.label.clone(),
+                Some(c) if c.kind == Kind::Icon => match c.what {
+                    What::Side(n) if self.cfg.side.get(n).is_some_and(as_admin) => format!("{} · {}", c.label, tr("Administrator", "administrator")),
+                    _ => c.label.clone(),
+                },
                 _ => return,
             },
             Spot::Power if self.menu.power.w < 60.0 => (if self.cfg.power == PowerDo::Menu { tr("Ein/Aus", "Power") } else { power_name(self.cfg.power) }).into(),
@@ -2926,6 +2933,16 @@ pub fn selectable(c: &Cell) -> bool {
 fn runs(p: &str) -> bool {
     let p = p.to_ascii_lowercase();
     [".exe", ".lnk", ".msi", ".bat", ".cmd"].iter().any(|e| p.ends_with(e))
+}
+/// Entries of the side bar that can always start as administrator: programs, no places, web sites or documents.
+pub fn can_admin(t: &str) -> bool {
+    match known::find(t) {
+        Some(k) => matches!(k.open, known::Open::Run(f, _) if f != "explorer.exe" && (f.ends_with(".exe") || f.ends_with(".msc"))),
+        None => web_address(t).is_none() && (crate::apps::is_packaged(t) || runs(t)),
+    }
+}
+pub fn as_admin(s: &Side) -> bool {
+    s.admin && can_admin(&s.target)
 }
 fn quoted(a: &str, b: &str) -> String {
     format!("{a} {}{b}{}", tr("„", "“"), tr("“", "”"))

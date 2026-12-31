@@ -585,7 +585,7 @@ impl App {
                     g.push(('\u{E70E}', mv(i.saturating_sub(1)), i > 0));
                     g.push(('\u{E70D}', mv(i + 2), i + 1 < n));
                     g.push(('\u{E711}', Act::SideDrop(i, s.target.clone()), true));
-                    let mut r = row(if line { '\u{E738}' } else { ' ' }, &label, if s.menu { tr("Öffnet als Menü", "Opens as a menu") } else { "" }, Ctl::Glyphs(g));
+                    let mut r = row(if line { '\u{E738}' } else { ' ' }, &label, if s.menu { tr("Öffnet als Menü", "Opens as a menu") } else if crate::menu::as_admin(s) { tr("Startet als Administrator", "Starts as administrator") } else { "" }, Ctl::Glyphs(g));
                     r.side = Some(i);
                     v.push(r);
                     if line || self.set.open != s.target {
@@ -593,6 +593,10 @@ impl App {
                     }
                     let t = s.target.clone();
                     v.push(row(' ', tr("Name", "Name"), "", Ctl::Texts(vec![(Txt::Side(i), s.name.clone(), "", 220.0)], vec![])).of(true));
+                    if crate::menu::can_admin(&t) {
+                        let way = [(false, tr("Normal", "Normally")), (true, tr("Als Administrator", "As administrator"))].map(|(on, n)| (n.to_string(), s.admin == on, Act::side(i, s, move |s| s.admin = on)));
+                        v.push(row(' ', tr("Starten", "Start"), tr("Als Administrator fragt Windows jedes Mal nach. Apps, die das nicht können, starten normal.", "As administrator, Windows asks every time. Apps that cannot do it start normally."), Ctl::Seg(way.into())).of(true));
+                    }
                     let mut b = vec![button(tr("Eigenes Bild …", "Own picture …"), Do::SideIcon(i, t.clone(), false)), button(tr("Von einem Programm …", "From a program …"), Do::SideIcon(i, t.clone(), true))];
                     if known::find(&t).is_some_and(|k| !crate::menu::known_icon(k).is_empty()) {
                         b.push((tr("Original", "Original").into(), Act::side(i, s, |s| { s.glyph.clear(); s.icon = ORIGINAL.into() }), s.icon == ORIGINAL));
@@ -3094,6 +3098,18 @@ mod tests {
         a.set.edit.as_mut().unwrap().1.insert(&long);
         a.typed_in();
         assert_eq!(a.set.site, long);
+        // only programs have the choice how they start, and it counts
+        a.cfg.side[0] = crate::cfg::side("C:\\a.exe");
+        let way = |a: &App| a.rows_of(3).into_iter().flat_map(|g| g.1).find_map(|r| match r.ctl { Ctl::Seg(v) if r.label == tr("Starten", "Start") => Some(v), _ => None });
+        a.open_entry(0);
+        let v = way(&a).unwrap();
+        assert!(v[0].1 && !v[1].1);
+        a.do_act(v[1].2.clone());
+        assert!(a.cfg.side[0].admin && way(&a).unwrap()[1].1);
+        a.cfg.side[0] = crate::cfg::side("known:downloads");
+        assert!(way(&a).is_none());
+        a.open_entry(0);
+        assert!(way(&a).is_none());
         // Windows has no coloured picture of its settings
         let i = a.cfg.side.iter().position(|s| s.target == "known:settings").unwrap();
         for (i, there) in [(i, false), (0, true)] {

@@ -2459,6 +2459,35 @@ mod tests {
         assert!(a.cfg.side[1].name == "Neu" && a.cfg.side[1].glyph.is_empty() && a.cfg.side[1].color == Some(0x12_3456) && a.cfg.side[2].name.is_empty(), "{:?}", a.cfg.side);
     }
     #[test]
+    fn an_entry_always_as_administrator() {
+        use crate::cfg::Side;
+        let mut a = demo(0);
+        let e = |t: &str| Side { target: t.into(), admin: true, ..Default::default() };
+        // only programs can: places, web sites, folders and documents open as usual
+        a.cfg.side = vec![e("C:\\a.exe"), e("known:services"), e("demo!app"), e("known:downloads"), e("https://example.org/"), e("C:\\ordner"), e("C:\\b.pdf"), e("known:explorer"), Side { admin: false, ..e("C:\\c.exe") }];
+        a.build();
+        let started = |a: &mut App, i: usize, admin: bool| {
+            a.fx.clear();
+            let c = a.menu.cells.iter().position(|c| c.what == What::Side(i)).unwrap();
+            a.act_cell(c, admin);
+            a.fx.iter().find_map(|x| match x { Fx::Go(g) => Some(g.clone()), _ => None }).unwrap()
+        };
+        for i in 0..a.cfg.side.len() {
+            let t = a.cfg.side[i].target.clone();
+            let want = if i < 3 { Go::Admin(t) } else { Go::Open(t) };
+            assert_eq!(started(&mut a, i, false), want);
+        }
+        assert_eq!(started(&mut a, 8, true), Go::Admin("C:\\c.exe".into()));
+        // switched on and off by its menu; both ways stay there for once
+        a.do_act(Act::side(0, &a.cfg.side[0].clone(), |s| s.admin = false));
+        a.build();
+        assert_eq!(started(&mut a, 0, false), Go::Open("C:\\a.exe".into()));
+        // kept in the file, and an old file knows nothing of it
+        let t = serde_json::to_string(&a.cfg.side[1]).unwrap();
+        assert!(t.contains("admin") && serde_json::from_str::<Side>(&t).unwrap().admin);
+        assert!(!serde_json::from_str::<Side>("{\"target\":\"C:\\\\a.exe\"}").unwrap().admin);
+    }
+    #[test]
     fn ending_programs_asks_if_wanted() {
         let mut a = demo(0);
         let goes = |a: &App| a.fx.iter().any(|x| matches!(x, Fx::Power(..)));

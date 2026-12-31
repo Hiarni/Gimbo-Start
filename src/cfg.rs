@@ -117,6 +117,9 @@ pub struct Side {
     /// a folder that opens as a menu instead of in the Explorer
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub menu: bool,
+    /// always started as administrator
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub admin: bool,
     /// a sign of Windows' icon font in place of its own icon
     #[serde(skip_serializing_if = "String::is_empty")]
     pub glyph: String,
