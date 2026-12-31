@@ -1324,7 +1324,17 @@ impl App {
             self.set.note.clear();
         }
         match h {
-            Hot::Act(a) => self.do_act(a),
+            Hot::Act(a) => {
+                let had = (self.cfg.bangs.len(), self.cfg.pages.len());
+                self.do_act(a);
+                // added from the search: its fields are on their page, among all the others
+                let page = if self.cfg.bangs.len() > had.0 { 4 } else { 0 };
+                if !self.set.find.is_empty() && (page == 4 || self.cfg.pages.len() > had.1) {
+                    self.set.find.clear();
+                    (self.set.page, self.set.at, self.set.edit) = (page, 0.0, None);
+                    self.repaint_set();
+                }
+            }
             Hot::Choice(v) => self.open_choice(v, r),
             Hot::Text(id, now) => {
                 self.set.focus = Some(i);
@@ -2214,6 +2224,19 @@ mod tests {
         a.demo = true;
         (a.set.w, a.set.hgt, a.set.scale) = (w, h, 1.0);
         (a, Surface::new(w as i32, h as i32).unwrap())
+    }
+    #[test]
+    fn a_shortcut_added_from_the_search_can_be_filled_in() {
+        let (mut a, s) = window(720.0, 720.0);
+        a.set.find = tr("Neues Kürzel", "New shortcut").into();
+        a.draw_set(&s);
+        let old = a.cfg.bangs.len();
+        for i in a.set.nav..a.set.hot.len() {
+            if a.cfg.bangs.len() == old && matches!(a.set.hot[i].1, Hot::Act(_)) {
+                a.set_run(i);
+            }
+        }
+        assert!(a.cfg.bangs.len() == old + 1 && a.set.find.is_empty() && a.set.page == 4);
     }
     #[test]
     fn a_low_window_keeps_its_places_apart() {
