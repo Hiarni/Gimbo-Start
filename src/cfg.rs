@@ -186,6 +186,8 @@ pub struct Config {
 
     pub lang: Lang,
     pub updates: Updates,
+    /// a new version shows itself in the menu
+    pub update_hint: bool,
     pub first_done: bool,
 }
 
@@ -251,6 +253,7 @@ impl Default for Config {
             power: PowerDo::Menu,
             lang: Lang::Auto,
             updates: Updates::Notify,
+            update_hint: true,
             first_done: false,
         }
     }

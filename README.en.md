@@ -87,6 +87,7 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 | **Settings** | With a search box and a preview that shows every change at once |
 | **Backup** | Save all settings to one file and bring them back; before every reset and restore Gimbo Start keeps the state before |
 | **Updates** | Automatic, notify only or off; signed packages only |
+| **Hint in the menu** | While a new version is waiting, the menu shows a symbol of its own, and a click on it leads to the update; can be switched off |
 
 <table>
 <tr>
@@ -98,6 +99,8 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 <td><img src="docs/screenshots/en/updates.png" alt="Settings: updates and about"></td>
 </tr>
 </table>
+
+![Hint at a new version in the menu and in the right-click menu](docs/screenshots/en/hinweis.png)
 
 ## What you can rely on
 

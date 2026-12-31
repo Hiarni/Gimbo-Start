@@ -87,6 +87,7 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 | **Einstellungen** | Mit Suchfeld und Vorschau, die jede Änderung sofort zeigt |
 | **Sicherung** | Alle Einstellungen in einer Datei sichern und zurückholen; vor jedem Zurücksetzen und Wiederherstellen hebt Gimbo Start den Stand davor auf |
 | **Updates** | Automatisch, nur Hinweis oder aus; nur signierte Pakete |
+| **Hinweis im Menü** | Wartet eine neue Version, erscheint im Menü ein eigenes Symbol, und ein Klick darauf führt zum Update; abschaltbar |
 
 <table>
 <tr>
@@ -98,6 +99,8 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 <td><img src="docs/screenshots/de/updates.png" alt="Einstellungen: Updates und Info"></td>
 </tr>
 </table>
+
+![Hinweis auf eine neue Version im Menü und im Rechtsklick-Menü](docs/screenshots/de/hinweis.png)
 
 ## Darauf ist Verlass
 

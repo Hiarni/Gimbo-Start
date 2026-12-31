@@ -2068,7 +2068,7 @@ mod tests {
         use crate::menu::{Kind, TABS, WIDGETS};
         for l in Layout::ALL.iter().copied() {
             for limit in [440.0, 700.0, 1300.0] {
-                for (cols, icon) in [(3, 48), (6, 24), (10, 36)] {
+                for (cols, icon, new) in [(3, 48, true), (6, 24, false), (6, 24, true), (10, 36, true)] {
                     for top in [SearchPos::Top, SearchPos::Bottom] {
                         let mut a = demo(20);
                         (a.menu.limit, a.cfg.layout, a.cfg.columns, a.cfg.icon, a.cfg.search_pos) = (limit, l, cols, icon, top);
@@ -2080,9 +2080,19 @@ mod tests {
                         a.cfg.into_folder(at(0, 5), at(0, 2), "Ordner");
                         a.cfg.into_folder(at(0, 6), at(0, 2), "Ordner");
                         a.menu.stack = Some(at(0, 2));
+                        if new {
+                            a.new_version_there();
+                        }
                         a.build();
                         let m = &a.menu;
-                        let what = format!("{l:?} {limit} {cols} {icon} {top:?}");
+                        let what = format!("{l:?} {limit} {cols} {icon} {top:?} {new}");
+                        // the hint has a place of its own
+                        let u = m.update;
+                        assert_eq!(u.w > 0.0, new, "{what}");
+                        for r in m.panes.iter().map(|p| p.r).chain([m.search, m.power, m.more, m.all, m.user]).filter(|r| new && r.w > 0.0) {
+                            assert!(u.right() <= r.x + 0.1 || r.right() <= u.x + 0.1 || u.bottom() <= r.y + 0.1 || r.bottom() <= u.y + 0.1, "{what} {u:?} {r:?}");
+                        }
+                        assert!(u.x >= 0.0 && u.y >= 0.0 && u.right() <= m.w && u.bottom() <= m.hgt, "{what} {u:?}");
                         assert!(m.hgt <= limit + 0.1, "{what}");
                         for p in &m.panes {
                             assert!(p.r.w == 0.0 || (p.r.x >= -0.1 && p.r.y >= -0.1 && p.r.right() <= m.w + 0.1 && p.r.bottom() <= m.hgt + 0.1), "{what} {:?}", p.r);
@@ -2107,6 +2117,35 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn a_new_version_shows_itself_in_the_menu() {
+        use crate::menu::Spot;
+        for l in Layout::ALL.iter().copied() {
+            let mut a = demo(5);
+            a.cfg.layout = l;
+            a.new_version_there();
+            a.build();
+            // every icon of the side bar is still there
+            assert_eq!(a.menu.cells.iter().filter(|c| c.pane == 2).count(), a.cfg.side.len(), "{l:?}");
+            let r = a.menu.update;
+            a.menu_mouse(WM_LBUTTONDOWN, r.x + r.w / 2.0, r.y + r.h / 2.0);
+            a.menu_mouse(WM_LBUTTONUP, r.x + r.w / 2.0, r.y + r.h / 2.0);
+            assert!(a.fx.iter().any(|x| matches!(x, Fx::Settings(crate::settings::UPDATES))), "{l:?}");
+            // with the keyboard too, and once it is gone nothing stays chosen
+            a.menu.active = Some(Spot::Update);
+            a.build();
+            assert_eq!(a.menu.active, Some(Spot::Update));
+            a.cfg.update_hint = false;
+            a.build();
+            assert!(a.menu.active.is_none() && a.menu.update.w == 0.0, "{l:?}");
+        }
+        // the menu does not wait while the updater works on its files
+        let mut a = demo(5);
+        let u = a.update.clone();
+        let _held = u.lock().unwrap();
+        a.build();
+        assert_eq!(a.menu.update.w, 0.0);
     }
     #[test]
     fn pages_folders_and_groups_by_hand() {

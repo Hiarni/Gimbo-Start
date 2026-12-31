@@ -25,10 +25,12 @@ pub struct Item {
     /// a line above
     pub sep: bool,
     pub on: Option<bool>,
+    /// a dot at the end: something new behind it
+    pub dot: bool,
 }
 impl Item {
     pub fn new(glyph: char, label: &str, act: Act) -> Item {
-        Item { glyph, icon: String::new(), label: label.into(), act, sep: false, on: None }
+        Item { glyph, icon: String::new(), label: label.into(), act, sep: false, on: None, dot: false }
     }
     pub fn line(mut self) -> Item {
         self.sep = true;
@@ -366,7 +368,10 @@ impl App {
                 self.draw_icon(&it.icon, ir, 16.0, &t);
             }
             let drill = matches!(it.act, Act::Drill(_));
-            self.gfx.text(&it.label, rc(r.x + 38.0, r.y, r.w - 38.0 - if drill { 26.0 } else { 8.0 }, r.h), f(13.0), if matches!(it.act, Act::Nothing) { t.text2 } else { t.text }, Al::L);
+            self.gfx.text(&it.label, rc(r.x + 38.0, r.y, r.w - 38.0 - if drill { 26.0 } else if it.dot { 20.0 } else { 8.0 }, r.h), f(13.0), if matches!(it.act, Act::Nothing) { t.text2 } else { t.text }, Al::L);
+            if it.dot {
+                self.gfx.dot(r.right() - 11.0, r.y + r.h / 2.0, 3.5, t.link);
+            }
             if drill {
                 self.gfx.glyph('\u{E76C}', rc(r.right() - 26.0, r.y, 22.0, r.h), 9.0, t.text2);
             }

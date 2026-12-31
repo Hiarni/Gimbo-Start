@@ -208,6 +208,8 @@ pub fn style_name(s: Style) -> &'static str {
     }
 }
 
+/// the page "Updates and about"
+pub const UPDATES: usize = 8;
 pub fn pages() -> [(char, &'static str); 9] {
     [
         ('\u{E8FC}', tr("Menü", "Menu")),
@@ -576,6 +578,9 @@ impl App {
             }
         }
         up.push(row('\u{E787}', "Updates", tr("Automatisch lädt nur signierte Pakete und setzt sie ein, wenn niemand am PC ist", "Automatic loads signed packages only and installs them while nobody is at the PC"), seg(c.updates, &[(Updates::Auto, tr("Automatisch", "Automatic")), (Updates::Notify, tr("Nur Hinweis", "Notify only")), (Updates::Off, tr("Aus", "Off"))], |c, v| c.updates = v)));
+        let mut hint = row('\u{EA8F}', tr("Hinweis im Menü", "Hint in the menu"), tr("Ein eigenes Symbol im Menü, solange eine neue Version wartet", "A symbol of its own in the menu while a new version is waiting"), toggle(c.update_hint, |c, v| c.update_hint = v));
+        hint.dim = c.updates == Updates::Off;
+        up.push(hint);
         let log = update::changelog();
         let fold = |e: &update::Entry| row(' ', "", "", Ctl::Fold(e.version.clone(), e.points.clone(), e.fixes.clone()));
         let mut news: Vec<Row> = log.iter().take(1).map(fold).collect();
@@ -661,6 +666,7 @@ impl App {
         let logo = symbol::logo((24.0 * self.set.scale).round() as u32);
         self.gfx.image(&logo, rc(19.0, 15.0, 24.0, 24.0), 1.0);
         self.gfx.text("Gimbo Start", rc(52.0, 12.0, 140.0, 30.0), f(15.0).semi(), t.text, Al::L);
+        let hint = self.new_version().is_some();
         // in a low window they move together: the button below stays free
         let step = ((h - 48.0 - 8.0 - 96.0 - 9.0) / pages().len() as f32).clamp(20.0, 38.0);
         for (i, (g, n)) in pages().iter().enumerate() {
@@ -677,6 +683,9 @@ impl App {
                 self.gfx.round(rc(r.x, r.y + (r.h - 16.0) / 2.0, 3.0, 16.0), 1.5, t.link);
             }
             self.gfx.glyph(*g, rc(r.x + 8.0, r.y, 26.0, r.h), 15.0, if on { t.text } else { t.text2 });
+            if i == UPDATES && hint {
+                self.gfx.dot(r.right() - 12.0, r.y + r.h / 2.0, 3.5, t.link);
+            }
             let k = if on { f(13.0).semi() } else { f(13.0) };
             self.gfx.text(n, rc(r.x + 42.0, r.y, r.w - 44.0, r.h), k, t.text, Al::L);
             self.focus_ring(r, 6.0, &t);
@@ -2140,6 +2149,7 @@ fn idle_secs() -> u32 {
 /// The updater reports news.
 pub fn update_changed() {
     let placed = app::with(|a| {
+        a.set.stale = true;
         a.repaint_set();
         let (placed, at, found) = {
             let s = a.update.lock().unwrap();
@@ -2157,6 +2167,11 @@ pub fn update_changed() {
         if at > a.usage.update_answered {
             a.usage.update_answered = at;
             a.fx.push(Fx::SaveUsage);
+        }
+        // the hint in the open menu comes and goes with it
+        if a.menu.shown && (a.menu.update.w > 0.0) != a.new_version().is_some() {
+            a.build();
+            a.repaint_menu();
         }
         placed
     });
@@ -2228,7 +2243,8 @@ mod tests {
     #[test]
     fn a_shortcut_added_from_the_search_can_be_filled_in() {
         let (mut a, s) = window(720.0, 720.0);
-        a.set.find = tr("Neues Kürzel", "New shortcut").into();
+        // (stands in both languages: other tests switch them meanwhile)
+        a.set.find = "!yt".into();
         a.draw_set(&s);
         let old = a.cfg.bangs.len();
         for i in a.set.nav..a.set.hot.len() {

@@ -12,6 +12,7 @@ use serde_json::Value;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Security::Cryptography::*;
 
+use crate::cfg::Updates;
 use crate::util::{self, tr};
 
 pub const REPO: &str = "Hiarni/Gimbo-Start";
@@ -79,6 +80,17 @@ pub fn current() -> Ver {
 
 pub fn ver_text(v: Ver) -> String {
     format!("{}.{}.{}", v.0, v.1, v.2)
+}
+
+/// The version worth a hint in the menu. `found` is what was found before this start.
+pub fn hint(s: &Status, found: &str, mode: Updates) -> Option<Ver> {
+    match (mode, s) {
+        // "automatic" does it alone, except where the signature is missing
+        (Updates::Auto, Status::Available(r)) => (!r.signed).then_some(r.version),
+        (Updates::Notify, Status::Available(r)) => Some(r.version),
+        (Updates::Notify, Status::Idle | Status::Checking | Status::Failed(_)) => parse_version(found).filter(|v| *v > current()),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------- checking
@@ -579,6 +591,20 @@ mod tests {
         std::fs::read_to_string(p).unwrap_or_default()
     }
 
+    #[test]
+    fn when_the_menu_points_to_a_new_version() {
+        let r = |signed| Release { version: (99, 0, 0), zip_name: String::new(), zip_url: String::new(), size: 0, sha256: None, signed, news: Vec::new() };
+        let new = Some((99, 0, 0));
+        assert_eq!(hint(&Status::Available(r(true)), "", Updates::Notify), new);
+        assert_eq!(hint(&Status::Available(r(true)), "", Updates::Off), None);
+        // automatic installs what is signed by itself
+        assert_eq!((hint(&Status::Available(r(true)), "", Updates::Auto), hint(&Status::Available(r(false)), "", Updates::Auto)), (None, new));
+        // found before the start, or offline now
+        assert_eq!((hint(&Status::Idle, "99.0.0", Updates::Notify), hint(&Status::Failed("x".into()), "99.0.0", Updates::Notify)), (new, new));
+        // installed meanwhile, never found, or on its way
+        assert_eq!((hint(&Status::Idle, &ver_text(current()), Updates::Notify), hint(&Status::Idle, "", Updates::Notify)), (None, None));
+        assert_eq!((hint(&Status::Current, "99.0.0", Updates::Notify), hint(&Status::Installing, "99.0.0", Updates::Notify)), (None, None));
+    }
     #[test]
     fn swap_and_undo() {
         use std::os::windows::fs::OpenOptionsExt;

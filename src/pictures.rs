@@ -209,6 +209,11 @@ impl App {
         self.theme = ui::Theme::from(&self.cfg);
         self.picture_of_menu(Z, limit).ok_or("menu".into())
     }
+    /// As if GitHub had one.
+    pub fn new_version_there(&mut self) {
+        let r = crate::update::Release { version: (0, 9, 0), zip_name: String::new(), zip_url: String::new(), size: 0, sha256: None, signed: true, news: Vec::new() };
+        self.update.lock().unwrap().status = crate::update::Status::Available(r);
+    }
     fn find_cell(&self, f: impl Fn(&menu::Cell) -> bool) -> Option<Spot> {
         self.menu.cells.iter().position(f).map(Spot::Cell)
     }
@@ -244,18 +249,31 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
             let mut a = demo(icons)?;
             util::set_german(german);
             a.cfg.lang = if german { Lang::De } else { Lang::En };
+            // any picture as it looks with a new version waiting
+            if only.contains("+update") {
+                a.new_version_there();
+            }
             Ok(a)
         };
         let radius = |a: &App| if a.cfg.corner == Corner::Square { 0.0 } else { 8.0 };
 
-        // the default, with a menu of the right mouse button
-        if want("menue") {
+        // the default, with a menu of the right mouse button; once more with a new version
+        for (n, new) in [("menue", false), ("hinweis", true)].into_iter().filter(|n| want(n.0)) {
         let mut a = fresh()?;
+        if new {
+            a.new_version_there();
+        }
         a.cfg.pins[0].items.truncate(12);
         a.demo_menu(700.0)?;
         a.menu.active = a.find_cell(|c| matches!(&c.what, What::App(..))).map(|s| if let Spot::Cell(i) = s { Spot::Cell(i + 7) } else { s });
+        let first = a.menu.active;
+        if new {
+            // its name shows under the pointer
+            a.menu.active = Some(Spot::Update);
+        }
         let mut m = Surface::new((a.menu.w * Z).round() as i32, (a.menu.hgt * Z).round() as i32).ok_or("surface")?;
         a.draw_menu(&m, false);
+        a.menu.active = first;
         let (w, h) = (960.0, 600.0);
         let mut s = wall(&mut a, w, h, 0)?;
         s.bar(&mut a, Style::Arrows, 2.0, w, h);
@@ -263,7 +281,7 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
         let y = h - 44.0 - 10.0 - a.menu.hgt;
         s.put(&mut m, x, y, radius(&a), a.border(), a.cfg.glass);
         let r = a.spot_rect(a.menu.active.unwrap());
-        let items = vec![
+        let mut items = vec![
             Item::new('\u{E8E5}', tr("Öffnen", "Open"), Act::Back),
             Item::new('\u{E7EF}', tr("Als Administrator", "As administrator"), Act::Back),
             Item::new('\u{E838}', tr("Im Ordner zeigen", "Show in folder"), Act::Back),
@@ -273,17 +291,18 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
             Item::new('\u{E8A9}', tr("In die Symbolleiste", "Add to side bar"), Act::Back),
             Item::new('\u{E713}', tr("Gimbo Start einstellen", "Gimbo Start settings"), Act::Back).line(),
         ];
+        items.last_mut().unwrap().dot = new;
         let label = a.menu.cells.iter().filter(|c| matches!(c.what, What::App(..))).nth(7).map(|c| c.label.clone()).unwrap_or_default();
         a.open_popup(items, r, &label);
         a.popup.scale = Z;
         a.popup.hgt = a.popup.full;
         a.popup.theme = Some(a.mtheme);
-        a.popup.active = Some(4);
+        a.popup.active = Some(if new { 7 } else { 4 });
         let mut p = Surface::new((a.popup.w * Z).round() as i32, (a.popup.hgt * Z).round() as i32).ok_or("surface")?;
         a.draw_popup(&p);
         s.put(&mut p, x + a.menu.w - 4.0, (y + r.y).min(h - 60.0 - a.popup.hgt), 8.0, a.border(), Glass::Solid);
         a.popup.shown = false;
-        s.save(&name("menue"))?;
+        s.save(&name(n))?;
         }
 
         // the other layouts, each in its own colours

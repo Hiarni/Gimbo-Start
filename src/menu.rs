@@ -13,6 +13,7 @@ use crate::launch::Go;
 use crate::popup::Item;
 use crate::ui::{self, Field, Theme};
 use crate::util::{self, tr};
+use crate::update::{self, Status};
 use crate::{known, launch, search};
 
 #[derive(Clone, PartialEq, Debug)]
@@ -95,6 +96,8 @@ pub enum Spot {
     More,
     All,
     User,
+    /// a new version of this program
+    Update,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -159,6 +162,7 @@ pub struct Menu {
     pub more: Rect,
     pub all: Rect,
     pub user: Rect,
+    pub update: Rect,
     pub active: Option<Spot>,
     /// the active entry was chosen by keyboard
     pub by_key: bool,
@@ -279,13 +283,26 @@ impl App {
         // in the grid the tabs stand in the line of the headline
         let th = if tabs && !matches!(layout, Layout::Grid | Layout::Hub) { 40.0 } else { 0.0 };
         let mut spot: Option<(f32, f32)> = None;
+        let new = self.update_label();
+        let new_w = if new.is_empty() { 0.0 } else { self.gfx.width(&new, f(12.5)) + 54.0 };
         let c = &self.cfg;
         let pins_h: f32 = shown.iter().map(|g| 32.0 + if c.pins[*g].closed { 0.0 } else { (c.pins[*g].items.len() as f32 / cols).ceil() * cell }).sum();
         let empty = rc(0.0, 0.0, 0.0, 0.0);
         let lines = c.side.iter().filter(|s| s.target == "-").count() as f32;
         let m = &mut self.menu;
         let keep = m.panes.map(|p| p.at);
-        (m.more, m.all, m.user) = (empty, empty, empty);
+        (m.more, m.all, m.user, m.update) = (empty, empty, empty, empty);
+        // in the bar at the bottom: with its text where the icons leave room for it
+        let icons = (side_n as f32 - lines) * 40.0 + lines * 13.0;
+        let hint = |p: &mut Rect| {
+            if new_w == 0.0 {
+                return empty;
+            }
+            let r = rc(p.x, p.y, if new_w + 8.0 + icons <= p.w { new_w } else { 38.0 }, p.h);
+            (p.x, p.w) = (p.x + r.w + 8.0, p.w - r.w - 8.0);
+            r
+        };
+        let room = if new_w > 0.0 { 40.0 } else { 0.0 };
         (m.panes[1].r, m.panes[TABS].r, m.panes[WIDGETS].r) = (empty, empty, empty);
         let rail_h = (side_n as f32 - lines) * 36.0 + lines * 13.0;
         let mut side_kind = Kind::Icon;
@@ -293,7 +310,8 @@ impl App {
             Layout::Slim => {
                 let (list, rail) = (270.0, 40.0);
                 m.w = PAD + list + 6.0 + rail + PAD - 2.0;
-                let extra = if c.all_button { 40.0 } else { 0.0 };
+                let all = if c.all_button { 40.0 } else { 0.0 };
+                let extra = all + room;
                 let want = (c.rows as f32 * row + wh + th).max(rail_h + extra);
                 m.hgt = (want + 3.0 * PAD + BAR).min(limit);
                 let body = m.hgt - 3.0 * PAD - BAR;
@@ -306,6 +324,9 @@ impl App {
                 if c.all_button {
                     m.all = rc(x, y, rail, 36.0);
                 }
+                if room > 0.0 {
+                    m.update = rc(x, y + all, rail, 36.0);
+                }
                 m.panes[2].r = rc(x, y + extra, rail, body - extra);
             }
             Layout::Columns => {
@@ -313,7 +334,7 @@ impl App {
                 m.w = PAD + list + PAD + side + PAD;
                 let foot = if c.all_button { 38.0 } else { 0.0 };
                 let head = if c.show_user { 62.0 } else { 6.0 };
-                let want = (c.rows as f32 * row + wh + th + foot + PAD + BAR).max(head + rail_h + 14.0 + BAR);
+                let want = (c.rows as f32 * row + wh + th + foot + PAD + BAR).max(head + rail_h + 14.0 + BAR + room);
                 m.hgt = (want + 2.0 * PAD).min(limit);
                 let y0 = if top { PAD + BAR + PAD } else { PAD };
                 let body = m.hgt - 3.0 * PAD - BAR - foot;
@@ -328,7 +349,10 @@ impl App {
                 }
                 m.power = rc(x + 6.0, m.hgt - PAD - BAR, side - 12.0 - 32.0, BAR - 6.0);
                 m.more = rc(m.power.right(), m.power.y, 32.0, BAR - 6.0);
-                m.panes[2].r = rc(x + 6.0, PAD + head, side - 12.0, m.hgt - 2.0 * PAD - head - BAR - 6.0);
+                m.panes[2].r = rc(x + 6.0, PAD + head, side - 12.0, m.hgt - 2.0 * PAD - head - BAR - 6.0 - room);
+                if room > 0.0 {
+                    m.update = rc(x + 6.0, m.power.y - room, side - 12.0, 34.0);
+                }
                 side_kind = Kind::Row;
             }
             Layout::Grid => {
@@ -353,10 +377,14 @@ impl App {
                 m.power = rc(m.w - side - 34.0, m.hgt - foot + 11.0, 38.0, 38.0);
                 let mut left = side - 6.0;
                 if c.show_user {
-                    m.user = rc(side - 6.0, m.hgt - foot + 9.0, 190.0, 42.0);
-                    left += 200.0;
+                    // a long name gives way before an icon has to
+                    let w = if new_w > 0.0 { (m.power.x - 6.0 - left - icons - 56.0).clamp(54.0, 190.0) } else { 190.0 };
+                    m.user = rc(side - 6.0, m.hgt - foot + 9.0, w, 42.0);
+                    left += w + 10.0;
                 }
-                m.panes[2].r = rc(left, m.hgt - foot + 11.0, m.power.x - 6.0 - left, 38.0);
+                let mut p = rc(left, m.hgt - foot + 11.0, m.power.x - 6.0 - left, 38.0);
+                m.update = hint(&mut p);
+                m.panes[2].r = p;
             }
             Layout::Hub => {
                 let side = 22.0;
@@ -382,7 +410,9 @@ impl App {
                 m.title = y;
                 m.panes[0].r = rc(side - 6.0, y + 34.0, m.w - 2.0 * side + 12.0, end - wh - y - 34.0 - 8.0);
                 m.power = rc(m.w - side - 32.0, m.hgt - foot + 8.0, 38.0, 38.0);
-                m.panes[2].r = rc(side - 6.0, m.hgt - foot + 8.0, m.power.x - side, 38.0);
+                let mut p = rc(side - 6.0, m.hgt - foot + 8.0, m.power.x - side, 38.0);
+                m.update = hint(&mut p);
+                m.panes[2].r = p;
             }
             Layout::Tiles => {
                 let (rail, list) = (48.0, 262.0);
@@ -393,7 +423,10 @@ impl App {
                 m.panes[0].r = rc(x, if top { 10.0 + BAR + 8.0 } else { 10.0 }, list, m.hgt - 28.0 - BAR);
                 m.panes[1].r = rc(x + list + 14.0, 10.0, cols * 88.0, m.hgt - 20.0);
                 m.power = rc(5.0, m.hgt - 10.0 - 38.0, 38.0, 38.0);
-                m.panes[2].r = rc(5.0, 10.0, 38.0, m.hgt - 20.0 - 42.0);
+                m.panes[2].r = rc(5.0, 10.0, 38.0, m.hgt - 20.0 - 42.0 - room);
+                if room > 0.0 {
+                    m.update = rc(5.0, m.power.y - room, 38.0, 38.0);
+                }
             }
             Layout::Compact => {
                 m.w = 560.0;
@@ -406,7 +439,9 @@ impl App {
                     m.all = rc(12.0, m.hgt - foot + 6.0, 38.0, 38.0);
                 }
                 let x = if c.all_button { 56.0 } else { 12.0 };
-                m.panes[2].r = rc(x, m.hgt - foot + 6.0, m.power.x - 6.0 - x, 38.0);
+                let mut p = rc(x, m.hgt - foot + 6.0, m.power.x - 6.0 - x, 38.0);
+                m.update = hint(&mut p);
+                m.panes[2].r = p;
             }
         }
         let old = std::mem::take(&mut m.cells);
@@ -473,7 +508,11 @@ impl App {
                 m.cells.iter().position(|n| n.pane == c.pane && matches!(&n.what, What::App(u, Some(_)) if u == t))
             })
         };
-        let spot = |s: Spot| if let Spot::Cell(i) = s { now(i).map(Spot::Cell) } else { Some(s) };
+        let spot = |s: Spot| match s {
+            Spot::Cell(i) => now(i).map(Spot::Cell),
+            Spot::Update if m.update.w == 0.0 => None,
+            s => Some(s),
+        };
         let (active, down) = (m.active.and_then(spot), m.down.and_then(|d| Some((spot(d.0)?, d.1, d.2))));
         let drag = m.drag.as_ref().map(|d| now(d.cell));
         (m.active, m.down) = (active, down);
@@ -918,11 +957,12 @@ impl App {
             Spot::More => m.more,
             Spot::All => m.all,
             Spot::User => m.user,
+            Spot::Update => m.update,
         }
     }
     fn hit(&self, x: f32, y: f32) -> Option<Spot> {
         let m = &self.menu;
-        for (s, r) in [(Spot::Power, m.power), (Spot::More, m.more), (Spot::All, m.all), (Spot::User, m.user)] {
+        for (s, r) in [(Spot::Power, m.power), (Spot::More, m.more), (Spot::All, m.all), (Spot::User, m.user), (Spot::Update, m.update)] {
             if r.has(x, y) {
                 return Some(s);
             }
@@ -949,7 +989,7 @@ impl App {
     /// Arrow keys: the nearest entry in that direction, whatever the layout.
     fn go(&mut self, dx: f32, dy: f32) {
         let mut all: Vec<Spot> = (0..self.menu.cells.len()).filter(|i| selectable(&self.menu.cells[*i])).map(Spot::Cell).collect();
-        for (s, r) in [(Spot::All, self.menu.all), (Spot::User, self.menu.user), (Spot::Power, self.menu.power), (Spot::More, self.menu.more)] {
+        for (s, r) in [(Spot::All, self.menu.all), (Spot::User, self.menu.user), (Spot::Update, self.menu.update), (Spot::Power, self.menu.power), (Spot::More, self.menu.more)] {
             if r.w > 0.0 {
                 all.push(s);
             }
@@ -1133,7 +1173,32 @@ impl App {
             Spot::Power | Spot::More => self.power_popup(s),
             Spot::All => self.toggle_all(),
             Spot::User => self.user_popup(),
+            Spot::Update => {
+                self.fx.push(Fx::Hide);
+                self.fx.push(Fx::Settings(crate::settings::UPDATES));
+                // known from before the start only: asked again, so that the page can offer it
+                let ask = self.update.try_lock().is_ok_and(|s| matches!(s.status, Status::Idle | Status::Failed(_)));
+                if ask && !self.demo {
+                    update::check(&self.update, self.main, crate::app::WM_UPDATE, false);
+                }
+            }
         }
+    }
+    /// The new version the menu points to.
+    pub fn new_version(&self) -> Option<update::Ver> {
+        if !self.cfg.update_hint {
+            return None;
+        }
+        // (pictures and tests know nothing of what was found on this PC)
+        let found = if self.demo { "" } else { &self.usage.update_found };
+        // never waited for: files may be deleted under this lock, and the menu has to open
+        match self.update.try_lock() {
+            Ok(s) => update::hint(&s.status, found, self.cfg.updates),
+            Err(_) => update::hint(&Status::Idle, found, self.cfg.updates),
+        }
+    }
+    fn update_label(&self) -> String {
+        self.new_version().map(|v| format!("{} {}", tr("Update auf", "Update to"), update::ver_text(v))).unwrap_or_default()
     }
     pub fn toggle_all(&mut self) {
         self.menu.view = if self.menu.view == View::All { View::Home } else { View::All };
@@ -1245,7 +1310,9 @@ impl App {
                 v.push(Item::new('\u{E7A7}', tr("Letzte Änderung zurück", "Undo the last change"), Act::Undo).line());
             }
         }
-        v.push(Item::new('\u{E713}', tr("Gimbo Start einstellen", "Gimbo Start settings"), Act::Settings(0)).line());
+        let mut set = Item::new('\u{E713}', tr("Gimbo Start einstellen", "Gimbo Start settings"), Act::Settings(0)).line();
+        set.dot = self.new_version().is_some();
+        v.push(set);
         self.open_popup(v, at, &title);
     }
 
@@ -1452,7 +1519,7 @@ impl App {
         for p in [0, 1, 2, TABS, WIDGETS] {
             v.extend(self.menu.cells.iter().position(|c| c.pane == p && selectable(c)).map(Spot::Cell));
         }
-        for (s, r) in [(Spot::All, self.menu.all), (Spot::Power, self.menu.power)] {
+        for (s, r) in [(Spot::All, self.menu.all), (Spot::Update, self.menu.update), (Spot::Power, self.menu.power)] {
             if r.w > 0.0 {
                 v.push(s);
             }
@@ -2150,6 +2217,27 @@ impl App {
             self.plate(b, rad, on, dn, t);
             self.gfx.glyph(power_glyph(self.cfg.power), b, 17.0, t.text);
         }
+        // a new version of this program
+        let u = self.menu.update;
+        if u.w > 0.0 {
+            let (on, dn) = state(self, Spot::Update);
+            let wide = u.w > 60.0;
+            let column = self.cfg.layout == Layout::Columns;
+            let b = if wide && column { u } else { rc(u.x, u.y + (u.h - 34.0) / 2.0, u.w, 34.0) };
+            let b = if wide { b } else { rc(b.x + (b.w - 36.0) / 2.0, b.y, 36.0, b.h) };
+            if wide && !column && !on {
+                self.gfx.round(b, rad, t.hover);
+            }
+            self.plate(b, rad, on, dn || wide && !column, t);
+            let i = rc(b.x + 9.0, b.y + (b.h - 18.0) / 2.0, 18.0, 18.0);
+            let logo = crate::symbol::logo((i.w * self.gfx.scale).round() as u32);
+            self.gfx.image(&logo, i, 1.0);
+            self.gfx.dot(i.right() + 0.5, i.y, 4.0, t.link);
+            if wide {
+                let s = self.update_label();
+                self.gfx.text(&s, rc(b.x + 39.0, b.y, b.w - 42.0, b.h), f(if column { 13.0 } else { 12.5 }), t.text, Al::L);
+            }
+        }
         // all programs
         if m.2.w > 0.0 {
             let (on, dn) = state(self, Spot::All);
@@ -2274,6 +2362,7 @@ impl App {
                 _ => return,
             },
             Spot::Power if self.cfg.layout != Layout::Columns => (if self.cfg.power == PowerDo::Menu { tr("Ein/Aus", "Power") } else { power_name(self.cfg.power) }).into(),
+            Spot::Update if self.menu.update.w < 60.0 => format!("Gimbo Start · {}", self.update_label()),
             Spot::All if matches!(self.cfg.layout, Layout::Slim | Layout::Compact) => (if self.menu.view == View::All { tr("Zurück", "Back") } else { tr("Alle Programme", "All programs") }).into(),
             _ => return,
         };
