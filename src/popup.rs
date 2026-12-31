@@ -20,6 +20,8 @@ pub struct Item {
     pub glyph: char,
     /// a file whose icon is shown in place of the sign
     pub icon: String,
+    /// an entry of the side bar, drawn as it looks there
+    pub side: Option<crate::cfg::Side>,
     pub label: String,
     pub act: Act,
     /// a line above
@@ -30,7 +32,7 @@ pub struct Item {
 }
 impl Item {
     pub fn new(glyph: char, label: &str, act: Act) -> Item {
-        Item { glyph, icon: String::new(), label: label.into(), act, sep: false, on: None, dot: false }
+        Item { glyph, icon: String::new(), side: None, label: label.into(), act, sep: false, on: None, dot: false }
     }
     pub fn line(mut self) -> Item {
         self.sep = true;
@@ -115,7 +117,7 @@ impl App {
         p.theme = Some(if settings { self.theme } else { self.mtheme });
     }
 
-    fn fill_popup(&mut self, items: Vec<Item>, title: &str) {
+    pub fn fill_popup(&mut self, items: Vec<Item>, title: &str) {
         let mut w = self.gfx.width(title, f(12.0).semi()) + 34.0;
         for i in &items {
             w = w.max(self.gfx.width(&i.label, f(13.0)) + 74.0);
@@ -309,7 +311,9 @@ impl App {
 
     pub fn popup_act(&mut self, i: usize) {
         let Some(it) = self.popup.items.get(i).cloned() else { return };
-        if !matches!(it.act, Act::Drill(_) | Act::Back) {
+        // (these show the next choices in the same window)
+        let stays = matches!(it.act, Act::Drill(_) | Act::Back | Act::PowerMenu) || matches!(it.act, Act::Power(p, _) if self.asks_first(p));
+        if !stays {
             self.fx.push(Fx::PopupHide);
         }
         self.do_act(it.act);
@@ -370,7 +374,9 @@ impl App {
                 self.gfx.round(*r, 5.0, t.hover);
             }
             let ir = rc(r.x + 6.0, r.y, 24.0, r.h);
-            if it.icon.is_empty() {
+            if let Some(e) = &it.side {
+                self.draw_side(e, ir, 16.0, 1.0, &t);
+            } else if it.icon.is_empty() {
                 let g = if it.on == Some(true) { '\u{E73E}' } else { it.glyph };
                 self.gfx.glyph(g, ir, 14.0, if it.on == Some(true) { t.link } else { t.text2 });
             } else {

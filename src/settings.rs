@@ -32,6 +32,9 @@ pub enum Paint {
     Button,
     Second,
     Ink,
+    /// the side bar, and one entry of it
+    Bar,
+    Side(usize),
 }
 
 /// What is typed in the settings.
@@ -43,6 +46,11 @@ enum Txt {
     Page(u32),
     Key(usize),
     Url(usize),
+    /// the name of an entry of the side bar, and the words for a sign
+    Side(usize),
+    Sign,
+    /// the address of a web site for the side bar
+    Site,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -56,8 +64,15 @@ pub enum Do {
     Colour(Paint),
     AddFile,
     AddFolder,
+    AddSite,
     AddSearchFolder,
     PinIcon(At, String),
+    /// a picture, or the icon of a program, for an entry of the side bar
+    SideIcon(usize, String, bool),
+    /// opens or closes what can be changed about an entry
+    SideOpen(String),
+    /// the page with this entry open
+    SideEdit(Option<usize>),
     /// waits for the keys that shall start this
     Grab(String),
     Export,
@@ -136,6 +151,27 @@ pub struct Set {
     measured: (bool, bool),
     /// what is playing was asked for the preview
     pub asked_song: bool,
+    /// the entry of the side bar being changed, by its target
+    open: String,
+    /// what kind of sign is looked for
+    sign: String,
+    /// a web site about to be added
+    site: String,
+    /// where the entries of the side bar stand, and the one being carried
+    entries: Vec<(Rect, usize)>,
+    /// an entry to bring into view; -1: where new ones are added
+    seek: Option<i32>,
+    carry: Option<Carry>,
+}
+/// An entry of the side bar on its way to another place.
+#[derive(Clone, Copy)]
+struct Carry {
+    from: usize,
+    x: f32,
+    y: f32,
+    /// further than a click trembles
+    moved: bool,
+    to: Option<usize>,
 }
 
 enum Ctl {
@@ -154,12 +190,18 @@ enum Ctl {
     Designs,
     Styles,
     Bar,
+    /// ready looks of the side bar
+    Rails,
+    /// signs to choose from: for which entry, the one it has, and what is there
+    Signs(usize, String, Option<char>, Vec<(&'static str, Vec<char>)>),
     Fold(String, Vec<String>, Vec<(String, String)>),
 }
 struct Row {
     glyph: char,
     /// target whose icon stands in place of the sign
     icon: String,
+    /// an entry of the side bar: drawn as it looks there, and to be dragged
+    side: Option<usize>,
     label: String,
     sub: String,
     ctl: Ctl,
@@ -167,12 +209,17 @@ struct Row {
     dim: bool,
 }
 fn row(glyph: char, label: &str, sub: &str, ctl: Ctl) -> Row {
-    Row { glyph, icon: String::new(), label: label.into(), sub: sub.into(), ctl, indent: false, dim: false }
+    Row { glyph, icon: String::new(), side: None, label: label.into(), sub: sub.into(), ctl, indent: false, dim: false }
 }
 impl Row {
     /// Cannot be used now. (These three always can.)
     fn off(&self) -> bool {
         self.dim && !matches!(self.ctl, Ctl::Fold(..) | Ctl::Layouts | Ctl::Designs)
+    }
+    /// Counts only then.
+    fn when(mut self, on: bool) -> Row {
+        self.dim = !on;
+        self
     }
     /// Belongs to the row above, and counts only while that is on.
     fn of(mut self, on: bool) -> Row {
@@ -209,6 +256,20 @@ pub fn layouts() -> Vec<(Layout, char, &'static str)> {
         (Layout::Compact, '\u{E721}', tr("Suchleiste", "Search bar")),
         (Layout::Hub, '\u{E80F}', tr("Zentrale", "Hub")),
     ]
+}
+/// Ready looks of the side bar: how the icons stand there, and in what colour.
+const RAILS: [(Form, SideTone); 6] = [(Form::Plain, SideTone::Text), (Form::Plain, SideTone::Accent), (Form::Plain, SideTone::Colourful), (Form::Tint, SideTone::Colourful), (Form::Tile, SideTone::Colourful), (Form::Circle, SideTone::Colourful)];
+fn rail_name(i: usize) -> &'static str {
+    [tr("Fein", "Fine"), tr("Akzent", "Accent"), tr("Bunt", "Colourful"), tr("Hauch", "Tinted"), tr("Kacheln", "Tiles"), tr("Kreise", "Circles")][i]
+}
+fn part_name(p: Part) -> &'static str {
+    match p {
+        Part::Apps => tr("Programme", "Programs"),
+        Part::Settings => tr("Einstellungen von Windows", "Windows settings"),
+        Part::Install => tr("Programme zum Installieren", "Programs to install"),
+        Part::Files => tr("Dateien", "Files"),
+        Part::Web => tr("Suche im Web", "Web search"),
+    }
 }
 pub fn style_name(s: Style) -> &'static str {
     match s {
@@ -313,6 +374,8 @@ impl App {
                     look.push(row('\u{E80A}', tr("Spalten", "Columns"), "", slide(c.columns, 3, 10, 1, "", |c, v| c.columns = v)));
                 }
                 look.push(row('\u{E91B}', tr("Größe der Symbole", "Icon size"), "", slide(c.icon, 16, 48, 4, " px", |c, v| c.icon = v)));
+                look.push(row('\u{E8FD}', tr("Mehr Platz zwischen den Zeilen", "More room between rows"), tr("Für Listen, auch in der Suche", "For lists, in the search too"), slide(c.row_gap, 0, 20, 2, " px", |c, v| c.row_gap = v)));
+                look.push(row('\u{E8AB}', tr("Breite", "Width"), if c.layout == Layout::Tiles { tr("Der Liste neben den Kacheln", "Of the list beside the tiles") } else { tr("Für lange Namen", "For long names") }, slide(c.width, 90, 180, 5, " %", |c, v| c.width = v)));
                 let hub = c.layout == Layout::Hub;
                 let names = [
                     (Widget::Clock, '\u{E823}', tr("Uhr und Datum", "Clock and date"), ""),
@@ -356,18 +419,47 @@ impl App {
                 if n < MAX_PAGES {
                     tabs.push(row('\u{E710}', tr("Neue Seite", "New page"), tr("Reiter über den Anheftungen, etwa „Arbeit“ und „Spielen“. Programme per Rechtsklick oder Ziehen auf den Reiter dorthin.", "Tabs above the pins, such as “Work” and “Games”. Programs get there by right-clicking or by dragging them onto the tab."), Ctl::Buttons(vec![(tr("Hinzufügen", "Add").into(), Act::set(|c| { c.add_page(tr("Seite", "Page")); }), false)])));
                 }
+                let mut hidden = Vec::new();
+                for t in &c.hidden {
+                    let u = t.clone();
+                    let mut r = row(' ', &self.app_name(t), "", Ctl::Buttons(vec![(tr("Wieder zeigen", "Show again").into(), Act::HideApp(u, false), false)]));
+                    r.icon = t.clone();
+                    hidden.push(r);
+                }
+                if hidden.is_empty() {
+                    hidden.push(row('\u{ED1A}', tr("Keine", "None"), tr("Rechtsklick auf ein Programm, dann „In „Alle Programme“ ausblenden“", "Right-click a program, then “Hide in “All programs””"), Ctl::None));
+                }
+                hidden.push(row('\u{E721}', tr("In der Suche trotzdem finden", "Still find them in the search"), "", toggle(c.find_hidden, |c, v| c.find_hidden = v)));
                 vec![
                     (tr("Aufbau", "Layout").into(), look),
                     (if hub { tr("Anzeigen in der Zentrale", "Shown in the hub") } else { tr("Anzeigen über den Programmen", "Shown above the programs") }.into(), extra),
                     (tr("Seiten", "Pages").into(), tabs),
                     (
+                        tr("Knöpfe und Teile", "Buttons and parts").into(),
+                        vec![
+                            row('\u{E71D}', tr("Knopf „Alle Programme“", "Button “All programs”"), tr("Ohne ihn bleiben Suche und Anheftungen. Die Liste gibt es dann per Rechtsklick auf eine freie Stelle.", "Without it, search and pins remain. The list is then behind a right click on a free spot."), toggle(c.all_button, |c, v| c.all_button = v)),
+                            row('\u{E7E8}', tr("Knopf „Ein/Aus“", "Button “Power”"), tr("Ohne ihn per Rechtsklick auf eine freie Stelle", "Without it, by right-clicking a free spot"), toggle(c.power_button, |c, v| c.power_button = v)),
+                            row('\u{E77B}', tr("Konto zeigen", "Show account"), tr("Bei „Zwei Spalten“, „Raster“ und „Zentrale“", "With “Two columns”, “Grid” and “Hub”"), toggle(c.show_user, |c, v| c.show_user = v)),
+                            row('\u{E8A9}', tr("Symbolleiste", "Side bar"), tr("Die Einträge bleiben gemerkt", "Its entries are kept"), toggle(c.side_bar, |c, v| c.side_bar = v)),
+                            row('\u{E721}', tr("Suchfeld", "Search box"), tr("„Beim Tippen“: Es erscheint mit dem ersten Buchstaben. Bei „Suchleiste“ bleibt es immer.", "“When typing”: it appears with the first letter. With “Search bar” it always stays."), seg(c.search_box, &[(SearchBox::Always, tr("Immer", "Always")), (SearchBox::Typing, tr("Beim Tippen", "When typing"))], |c, v| c.search_box = v)),
+                            row(' ', tr("Platz des Suchfelds", "Place of the search box"), "", seg(c.search_pos, &[(SearchPos::Auto, tr("Automatisch", "Automatic")), (SearchPos::Top, tr("Oben", "Top")), (SearchPos::Bottom, tr("Unten", "Bottom"))], |c, v| c.search_pos = v)).of(true),
+                            row('\u{E710}', tr("Plus neben den Reitern", "Plus beside the tabs"), tr("Legt eine neue Seite an", "Adds a new page"), toggle(c.page_button, |c, v| c.page_button = v)),
+                            row('\u{E76C}', tr("Pfeil am Ende einer Zeile", "Arrow at the end of a row"), tr("Öffnet dasselbe wie ein Rechtsklick", "Opens the same as a right click"), toggle(c.row_arrow, |c, v| c.row_arrow = v)),
+                        ],
+                    ),
+                    (
                         tr("Inhalt", "Contents").into(),
                         vec![
-                            row('\u{E71D}', tr("Knopf „Alle Programme“", "Button “All programs”"), tr("Ohne ihn bleiben Suche und Anheftungen", "Without it, search and pins remain"), toggle(c.all_button, |c, v| c.all_button = v)),
                             row('\u{E81C}', tr("Häufig verwendete zeigen", "Show most used"), tr("Zählt nur auf diesem PC, was du hier startest", "Counts only on this PC what you start here"), toggle(c.most_used, |c, v| c.most_used = v)),
                             row('\u{E734}', tr("Neue Programme markieren", "Mark new programs"), tr("Mit einem Punkt, drei Tage lang oder bis zum ersten Start", "With a dot, for three days or until first started"), toggle(c.mark_new, |c, v| c.mark_new = v)),
-                            row('\u{E77B}', tr("Konto zeigen", "Show account"), tr("Bei „Zwei Spalten“, „Raster“ und „Zentrale“", "With “Two columns”, “Grid” and “Hub”"), toggle(c.show_user, |c, v| c.show_user = v)),
-                            row('\u{E721}', tr("Suchfeld", "Search box"), "", seg(c.search_pos, &[(SearchPos::Auto, tr("Automatisch", "Automatic")), (SearchPos::Top, tr("Oben", "Top")), (SearchPos::Bottom, tr("Unten", "Bottom"))], |c, v| c.search_pos = v)),
+                        ],
+                    ),
+                    (tr("Ausgeblendete Programme", "Hidden programs").into(), hidden),
+                    (
+                        tr("Beim Öffnen", "On opening").into(),
+                        vec![
+                            row('\u{E7C3}', tr("Zuletzt gewählte Seite", "Page chosen last"), tr("Aus: immer „Alle“. Seiten mit eigener Uhrzeit gehen vor.", "Off: always “All”. Pages with hours of their own come first."), toggle(c.last_page, |c, v| c.last_page = v)),
+                            row('\u{E71D}', tr("„Alle Programme“, wenn es zuletzt offen war", "“All programs” if it was open last"), "", toggle(c.last_view, |c, v| c.last_view = v)),
                         ],
                     ),
                     (
@@ -415,7 +507,6 @@ impl App {
                         vec![
                             row('\u{E739}', tr("Ecken", "Corners"), "", seg(c.corner, &[(Corner::Round, tr("Rund", "Round")), (Corner::Small, tr("Leicht rund", "Slightly round")), (Corner::Square, tr("Eckig", "Square"))], |c, v| c.corner = v)),
                             row('\u{E8A3}', tr("Größe des Menüs", "Menu size"), tr("Zusätzlich zur Skalierung von Windows", "On top of Windows’ scaling"), slide(c.scale, 80, 200, 5, " %", |c, v| c.scale = v)),
-                            row('\u{E8B9}', tr("Schlichte Symbole in der Leiste", "Plain icons in the side bar"), tr("Aus: die bunten Symbole von Windows", "Off: Windows’ coloured icons"), toggle(c.mono_icons, |c, v| c.mono_icons = v)),
                             row('\u{E916}', tr("Bewegung", "Motion"), "", seg(c.motion, &[(Motion::Auto, tr("Wie Windows", "Like Windows")), (Motion::On, tr("An", "On")), (Motion::Off, tr("Aus", "Off"))], |c, v| c.motion = v)),
                         ],
                     ),
@@ -443,32 +534,84 @@ impl App {
             }
             3 => {
                 let n = c.side.len();
+                let across = matches!(c.layout, Layout::Grid | Layout::Hub | Layout::Compact);
+                let forms = |all: bool| {
+                    let mut v = vec![(Some(Form::Plain), tr("Ohne", "None")), (Some(Form::Tint), tr("Hauch", "Tinted")), (Some(Form::Tile), tr("Kachel", "Tile")), (Some(Form::Circle), tr("Kreis", "Circle"))];
+                    if all {
+                        v.insert(0, (None, tr("Wie die Leiste", "As the bar")));
+                    }
+                    v
+                };
+                let mut look = Vec::new();
+                if !c.side_bar {
+                    look.push(row('\u{E8A9}', tr("Symbolleiste zeigen", "Show the side bar"), tr("Sie ist gerade ausgeblendet", "It is hidden at the moment"), toggle(false, |c, v| c.side_bar = v)));
+                }
+                look.push(row('\u{E790}', tr("Mit einem Klick", "With one click"), tr("Gilt für alle Einträge ohne eigene Farbe oder Form", "For all entries without a colour or shape of their own"), Ctl::Rails));
+                look.push(row(' ', tr("Form", "Shape"), "", seg(Some(c.side_form), &forms(false), |c, v| c.side_form = v.unwrap_or_default())).of(true));
+                look.push(row(' ', tr("Farbe", "Colour"), "", seg(c.side_tone, &[(SideTone::Text, tr("Wie die Schrift", "As the text")), (SideTone::Accent, tr("Akzent", "Accent")), (SideTone::Colourful, tr("Bunt", "Colourful")), (SideTone::Custom, tr("Eigene", "Own"))], |c, v| c.side_tone = v)).of(true));
+                if c.side_tone == SideTone::Custom {
+                    look.push(row(' ', tr("Eigene Farbe", "Own colour"), "", Ctl::Colours(Some(c.side_color), false, Rc::new(|c, v| c.side_color = v.unwrap_or(c.side_color)), Paint::Bar)).of(true));
+                }
+                look.push(row('\u{E8B9}', tr("Schlichte Symbole", "Plain icons"), tr("Aus: Einträge ohne eigenes Symbol zeigen die bunten von Windows", "Off: entries without an icon of their own show Windows’ coloured ones"), toggle(c.mono_icons, |c, v| c.mono_icons = v)));
+                look.push(row('\u{E91B}', tr("Größe der Symbole", "Icon size"), "", slide(c.side_size, 16, 28, 1, " px", |c, v| c.side_size = v)));
+                look.push(row('\u{E8AB}', tr("Abstand", "Spacing"), "", slide(c.side_gap, 0, 24, 2, " px", |c, v| c.side_gap = v)));
+                look.push(row('\u{E819}', tr("Platz in der Leiste", "Place in the bar"), "", seg(c.side_place, &[(SidePlace::Auto, tr("Automatisch", "Automatic")), (SidePlace::Start, if across { tr("Links", "Left") } else { tr("Oben", "Top") }), (SidePlace::Middle, tr("Mitte", "Middle")), (SidePlace::End, if across { tr("Rechts", "Right") } else { tr("Unten", "Bottom") })], |c, v| c.side_place = v)));
+                let mut names = row('\u{E8D2}', tr("Namen neben den Symbolen", "Names beside the icons"), tr("Bei „Schlank“ und „Liste und Kacheln“, die Leiste wird dafür breiter. „Zwei Spalten“ zeigt sie immer.", "With “Slim” and “List and tiles”, the bar gets wider for it. “Two columns” always shows them."), toggle(c.side_names, |c, v| c.side_names = v));
+                names.dim = !matches!(c.layout, Layout::Slim | Layout::Tiles);
+                look.push(names);
+
                 let mut v = Vec::new();
                 for (i, s) in c.side.iter().enumerate() {
-                    let line = s.target == "-";
-                    let label = if line { tr("Trennlinie", "Line").to_string() } else if s.name.is_empty() { self.app_name(&s.target) } else { s.name.clone() };
-                    let mv = |d: i32| Act::set(move |c: &mut Config| { let to = (i as i32 + d) as usize; if i < c.side.len() && to < c.side.len() { c.side.swap(i, to) } });
+                    let line = s.is_line();
+                    let own = if line { String::new() } else { self.app_name(&s.target) };
+                    let label = if line { tr("Trennlinie", "Line").to_string() } else if s.name.is_empty() { own.clone() } else { s.name.clone() };
+                    let mv = |to: usize| Act::SideMove(i, s.target.clone(), to);
                     let mut g = Vec::new();
-                    if !line && known::folder_of(&s.target).is_some_and(|d| util::is_dir(&d)) {
-                        g.push(('\u{E8FD}', Act::SideMenu(s.target.clone()), true));
-                    }
-                    g.push(('\u{E70E}', mv(-1), i > 0));
-                    g.push(('\u{E70D}', mv(1), i + 1 < n));
-                    g.push(('\u{E711}', Act::set(move |c| if i < c.side.len() { c.side.remove(i); }), true));
-                    let mut r = row(if line { '\u{E738}' } else { ' ' }, &label, if s.menu { tr("Öffnet als Menü", "Opens as a menu") } else { "" }, Ctl::Glyphs(g));
                     if !line {
-                        r.icon = s.target.clone();
+                        g.push(('\u{E70F}', Act::Do(Do::SideOpen(s.target.clone())), true));
+                        if known::folder_of(&s.target).is_some_and(|d| util::is_dir(&d)) {
+                            g.push(('\u{E8FD}', Act::side(i, s, |s| s.menu = !s.menu), true));
+                        }
                     }
+                    g.push(('\u{E70E}', mv(i.saturating_sub(1)), i > 0));
+                    g.push(('\u{E70D}', mv(i + 2), i + 1 < n));
+                    g.push(('\u{E711}', Act::SideDrop(i, s.target.clone()), true));
+                    let mut r = row(if line { '\u{E738}' } else { ' ' }, &label, if s.menu { tr("Öffnet als Menü", "Opens as a menu") } else { "" }, Ctl::Glyphs(g));
+                    r.side = Some(i);
                     v.push(r);
+                    if line || self.set.open != s.target {
+                        continue;
+                    }
+                    let t = s.target.clone();
+                    v.push(row(' ', tr("Name", "Name"), "", Ctl::Texts(vec![(Txt::Side(i), s.name.clone(), "", 220.0)], vec![])).of(true));
+                    let mut b = vec![button(tr("Eigenes Bild …", "Own picture …"), Do::SideIcon(i, t.clone(), false)), button(tr("Von einem Programm …", "From a program …"), Do::SideIcon(i, t.clone(), true))];
+                    if known::find(&t).is_some() {
+                        b.push((tr("Original", "Original").into(), Act::side(i, s, |s| { s.glyph.clear(); s.icon = ORIGINAL.into() }), s.icon == ORIGINAL));
+                    }
+                    if s.is_own() {
+                        b.push((tr("Zurücksetzen", "Reset").into(), Act::side(i, s, Side::plain), false));
+                    }
+                    let now = if s.sign().is_some() { tr("Aus der Sammlung", "From the collection").to_string() } else if s.icon == ORIGINAL { tr("Das bunte von Windows", "Windows’ coloured one").into() } else if !s.icon.is_empty() { std::path::Path::new(&s.icon).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() } else { tr("Wie vorgegeben", "As given").into() };
+                    v.push(row(' ', tr("Symbol", "Icon"), &now, Ctl::Buttons(b)).of(true));
+                    v.push(row(' ', tr("Sammlung", "Collection"), "", Ctl::Texts(vec![(Txt::Sign, self.set.sign.clone(), tr("Symbol suchen", "Find an icon"), 220.0)], vec![])).of(true));
+                    v.push(row(' ', "", "", Ctl::Signs(i, t.clone(), s.sign(), crate::signs::find(&self.set.sign))).of(true));
+                    let u = t.clone();
+                    v.push(row(' ', tr("Farbe", "Colour"), tr("Nur für Symbole aus der Sammlung und schlichte", "Only for icons from the collection and plain ones"), Ctl::Colours(s.color, true, Rc::new(move |c, v| if let Some(s) = c.side.get_mut(i).filter(|s| s.target == u) { s.color = v }), Paint::Side(i))).of(true));
+                    let form = forms(true).into_iter().map(|(f, n)| (n.to_string(), s.form == f, Act::side(i, s, move |s| s.form = f))).collect();
+                    v.push(row(' ', tr("Form", "Shape"), "", Ctl::Seg(form)).of(true));
+                }
+                if v.is_empty() {
+                    v.push(row('\u{E946}', tr("Noch nichts in der Leiste", "Nothing in the bar yet"), "", Ctl::None));
                 }
                 let full = c.side.len() >= crate::cfg::MAX_SIDE;
                 let free: Vec<Item> = known::ALL.iter().filter(|k| !c.side.iter().any(|s| s.target.strip_prefix("known:") == Some(k.key))).map(|k| Item::new(k.glyph, k.name(), Act::SideAdd(format!("known:{}", k.key)))).collect();
                 vec![
+                    (tr("Aussehen der Leiste", "Look of the bar").into(), look),
                     (
                         tr("Hinzufügen", "Add").into(),
-                        if full { vec![row('\u{E710}', tr("Die Symbolleiste ist voll", "The side bar is full"), tr("Erst einen Eintrag entfernen", "Remove an entry first"), Ctl::None)] } else { vec![row('\u{E710}', tr("Neuer Eintrag", "New entry"), tr("Programme gehen auch per Rechtsklick im Menü", "Programs also by right-clicking them in the menu"), Ctl::Buttons(vec![button(tr("Programm …", "Program …"), Do::AddFile), button(tr("Ordner …", "Folder …"), Do::AddFolder), (tr("Trennlinie", "Line").into(), Act::SideAdd("-".into()), false)])), row(' ', tr("Ort oder Werkzeug von Windows", "Place or tool of Windows"), "", Ctl::Choice(tr("Auswählen", "Choose").into(), free)).of(true)] },
+                        if full { vec![row('\u{E710}', tr("Die Symbolleiste ist voll", "The side bar is full"), tr("Erst einen Eintrag entfernen", "Remove an entry first"), Ctl::None)] } else { vec![row('\u{E710}', tr("Neuer Eintrag", "New entry"), tr("Programme gehen auch per Rechtsklick im Menü", "Programs also by right-clicking them in the menu"), Ctl::Buttons(vec![button(tr("Programm …", "Program …"), Do::AddFile), button(tr("Ordner …", "Folder …"), Do::AddFolder), (tr("Trennlinie", "Line").into(), Act::SideAdd("-".into()), false)])), row(' ', tr("Ort oder Werkzeug von Windows", "Place or tool of Windows"), "", Ctl::Choice(tr("Auswählen", "Choose").into(), free)).of(true), row('\u{E774}', tr("Webseite", "Web site"), "", Ctl::Texts(vec![(Txt::Site, self.set.site.clone(), "https://example.org", 240.0)], vec![('\u{E710}', Act::Do(Do::AddSite), site(&self.set.site).is_some())]))] },
                     ),
-                    (tr("Einträge", "Entries").into(), v),
+                    (tr("Einträge · zum Ordnen ziehen, zum Anpassen anklicken", "Entries · drag to sort, click to change").into(), v),
                 ]
             }
             4 => {
@@ -486,6 +629,21 @@ impl App {
                 if c.bangs.len() < 50 {
                     own.push(row('\u{E710}', tr("Neues Kürzel", "New shortcut"), tr("„!k katzen“ sucht dann dort. %s steht für den Suchtext. Eingebaut sind schon !g, !yt, !w und mehr: im Menü „!“ tippen.", "“!k cats” then searches there. %s stands for the text. Built in are !g, !yt, !w and more: type “!” in the menu."), Ctl::Buttons(vec![(tr("Hinzufügen", "Add").into(), Act::set(|c| c.bangs.push(Default::default())), false)])));
                 }
+                let mut order = vec![row('\u{E8FD}', tr("Höchstens so viele Programme", "At most this many programs"), "", slide(c.find_count, 3, 20, 1, "", |c, v| c.find_count = v))];
+                let n = c.find_order.len();
+                for (i, p) in c.find_order.iter().enumerate() {
+                    let mv = |a: usize, b: usize| Act::set(move |c| if a.max(b) < c.find_order.len() { c.find_order.swap(a, b) });
+                    let on = match p {
+                        Part::Apps => true,
+                        Part::Settings => c.find_settings,
+                        Part::Install => c.find_install,
+                        Part::Files => c.find_files,
+                        Part::Web => c.find_web,
+                    };
+                    let mut r = row(' ', &format!("{}. {}", i + 1, part_name(*p)), if on { "" } else { tr("Ist ausgeschaltet", "Is switched off") }, Ctl::Glyphs(vec![('\u{E70E}', mv(i, i.saturating_sub(1)), i > 0), ('\u{E70D}', mv(i, i + 1), i + 1 < n)]));
+                    r.indent = true;
+                    order.push(r);
+                }
                 let en: Vec<_> = Engine::ALL.iter().map(|e| (*e, search::engine_name(*e))).collect();
                 vec![
                     (tr("Dateien", "Files").into(), fl),
@@ -499,6 +657,7 @@ impl App {
                             row(' ', tr("Suchmaschine", "Search engine"), "", choice(c.engine, &en, |c, v| c.engine = v)).of(c.find_web),
                         ],
                     ),
+                    (tr("Reihenfolge der Treffer", "Order of the hits").into(), order),
                     (tr("Eigene Webkürzel", "Own web shortcuts").into(), own),
                     (
                         tr("Gut zu wissen", "Good to know").into(),
@@ -508,7 +667,20 @@ impl App {
             }
             5 => {
                 let mid = [(Middle::Nothing, tr("Nichts", "Nothing")), (Middle::AllApps, tr("Alle Programme", "All programs")), (Middle::Settings, tr("Diese Einstellungen", "These settings")), (Middle::TaskManager, tr("Task-Manager", "Task Manager")), (Middle::Windows, tr("Startmenü von Windows", "Windows’ Start menu"))];
+                let mut power = Vec::new();
                 let pw: Vec<_> = PowerDo::ALL.iter().map(|p| (*p, power_name(*p))).collect();
+                power.push(                    row('\u{E7E8}', tr("Ein Klick", "One click"), tr("Rechtsklick zeigt immer die Auswahl", "A right click always shows the choices"), choice(c.power, &pw, |c, v| c.power = v)));
+                power.push(row('\u{E9CE}', tr("Vorher nachfragen", "Ask first"), tr("Beim Herunterfahren, Neustarten und Abmelden", "Before shutting down, restarting and signing out"), toggle(c.power_ask, |c, v| c.power_ask = v)));
+                power.push(row('\u{E8FD}', tr("In der Auswahl", "Among the choices"), tr("Ist nichts davon an, erscheinen alle", "With none of them on, all appear"), Ctl::None));
+                for p in PowerDo::ALL.iter().copied().filter(|p| *p != PowerDo::Menu) {
+                    let on = !c.power_hide.contains(&p);
+                    power.push(row(' ', power_name(p), "", Ctl::Toggle(on, Act::set(move |c| {
+                        c.power_hide.retain(|x| *x != p);
+                        if on {
+                            c.power_hide.push(p);
+                        }
+                    }))).of(true));
+                }
                 vec![
                     (
                         tr("Tastatur", "Keyboard").into(),
@@ -524,10 +696,13 @@ impl App {
                         tr("Maus auf dem Startknopf", "Mouse on the start button").into(),
                         vec![
                             row('\u{E962}', tr("Mittlere Taste", "Middle button"), "", choice(c.middle, &mid, |c, v| c.middle = v)),
+                            row('\u{E767}', tr("Mausrad ändert die Lautstärke", "The wheel changes the volume"), tr("Solange die Maus über dem eigenen Startknopf steht", "While the pointer is over the own start button"), toggle(c.wheel_volume, |c, v| c.wheel_volume = v)).when(c.button),
+                            row('\u{E8B0}', tr("Schon beim Zeigen öffnen", "Open by pointing at it"), tr("Ohne Klick, sobald die Maus auf dem eigenen Startknopf ruht", "Without a click, once the pointer rests on the own start button"), toggle(c.hover_open, |c, v| c.hover_open = v)).when(c.button),
+                            row(' ', tr("Nach", "After"), "", slide(c.hover_ms, 100, 1500, 100, " ms", |c, v| c.hover_ms = v)).of(c.hover_open && c.button),
                             row('\u{E945}', tr("Rechte Taste", "Right button"), tr("Das Schnellmenü von Windows (Win+X). Mit Umschalt: diese Einstellungen.", "Windows’ quick menu (Win+X). With Shift: these settings."), Ctl::None),
                         ],
                     ),
-                    (tr("Ein/Aus-Knopf", "Power button").into(), vec![row('\u{E7E8}', tr("Ein Klick", "One click"), tr("Rechtsklick zeigt immer die Auswahl", "A right click always shows the choices"), choice(c.power, &pw, |c, v| c.power = v))]),
+(tr("Ein/Aus-Knopf", "Power button").into(), power),
                 ]
             }
             6 => {
@@ -562,7 +737,7 @@ impl App {
                         tr("Daten", "Data").into(),
                         vec![
                             row('\u{E74E}', tr("Einstellungen sichern", "Back up settings"), tr("Eine Datei mit allen Einstellungen und Anheftungen", "One file with all settings and pins"), Ctl::Buttons(vec![button(tr("Sichern …", "Back up …"), Do::Export), button(tr("Wiederherstellen …", "Restore …"), Do::Import)])),
-                            row('\u{E72C}', tr("Auf Anfang", "Start over"), tr("Alle Einstellungen zurücksetzen. Anheftungen, Seiten, Symbolleiste und eigene Texte bleiben.", "Resets all settings. Pins, pages, side bar and your own texts stay."), Ctl::Buttons(vec![(if self.set.sure.is_some() { tr("Wirklich zurücksetzen", "Really reset") } else { tr("Zurücksetzen", "Reset") }.into(), act(Do::Reset), self.set.sure.is_some())])),
+                            row('\u{E72C}', tr("Auf Anfang", "Start over"), tr("Alle Einstellungen zurücksetzen. Anheftungen, Seiten, Symbolleiste, Ausgeblendetes und eigene Texte bleiben.", "Resets all settings. Pins, pages, side bar, hidden programs and your own texts stay."), Ctl::Buttons(vec![(if self.set.sure.is_some() { tr("Wirklich zurücksetzen", "Really reset") } else { tr("Zurücksetzen", "Reset") }.into(), act(Do::Reset), self.set.sure.is_some())])),
                             row('\u{E838}', tr("Ordner mit den Einstellungen", "Folder with the settings"), &home, Ctl::Buttons(vec![button(tr("Öffnen", "Open"), Do::OpenHome)])),
                         ],
                     ),
@@ -705,6 +880,8 @@ impl App {
                 '\u{E70D}' => tr("nach unten", "move down"),
                 '\u{E711}' => tr("entfernen", "remove"),
                 '\u{E8FD}' => tr("als Menü öffnen", "open as a menu"),
+                '\u{E70F}' => tr("anpassen", "change"),
+                '\u{E710}' => tr("hinzufügen", "add"),
                 _ => "",
             };
             v.iter().filter(|x| x.2).map(|x| w(n(x.0), Role::Button, None)).collect::<Vec<_>>()
@@ -733,6 +910,8 @@ impl App {
                     Swatch::Own(_) => one(tr("Eigene Farbe", "Own colour"), on),
                 })
                 .collect(),
+            Ctl::Rails => (0..RAILS.len()).map(|i| one(rail_name(i), (self.cfg.side_form, self.cfg.side_tone) == RAILS[i])).collect(),
+            Ctl::Signs(_, _, now, v) => v.iter().flat_map(|g| &g.1).map(|c| one(&crate::signs::name(*c), *now == Some(*c))).collect(),
             Ctl::Bar | Ctl::None => Vec::new(),
         }
     }
@@ -765,7 +944,7 @@ impl App {
         }
     }
     fn preview_wanted(&self) -> bool {
-        self.set.page < 2 && self.set.w >= 960.0
+        matches!(self.set.page, 0 | 1 | 3) && self.set.w >= 960.0
     }
 
     pub fn draw_set(&mut self, s: &Surface) {
@@ -778,6 +957,7 @@ impl App {
         }
         self.set.hot.clear();
         self.set.names.clear();
+        self.set.entries.clear();
         let find = self.set.find.trim().to_string();
         let rows = if find.is_empty() { self.rows_of(self.set.page) } else { self.rows_found(&find) };
         if !self.gfx.begin(s, self.set.scale, true) {
@@ -875,6 +1055,7 @@ impl App {
             }
             y += 20.0;
         }
+        self.draw_carry(&t);
         self.gfx.unclip();
         self.set.full = y + self.set.at + 8.0;
         let max = (self.set.full - h).max(0.0);
@@ -899,6 +1080,16 @@ impl App {
             }
         }
         self.set.ring = self.set.focus.and_then(|i| self.set.hot.get(i)).map_or((0, Rect::default()), |h| (self.set.hot.len(), h.0));
+        if let Some(n) = self.set.seek.take() {
+            // the entry asked for from the menu
+            if let Some(e) = self.set.entries.iter().find(|e| e.1 == n.max(0) as usize) {
+                let at = (e.0.y + self.set.at - if n < 0 { 190.0 } else { 60.0 }).clamp(0.0, max);
+                if at != self.set.at {
+                    self.set.at = at;
+                    self.repaint_set();
+                }
+            }
+        }
         if self.set.at > max {
             self.set.at = max;
             self.repaint_set();
@@ -960,10 +1151,24 @@ impl App {
 
     fn below(&mut self, r: &Row, w: f32) -> bool {
         let c = self.ctl_w(&r.ctl);
-        c > 0.0 && (c > (w - 70.0) * 0.66 || matches!(r.ctl, Ctl::Layouts | Ctl::Designs | Ctl::Styles | Ctl::Bar))
+        c > 0.0 && (c > (w - 70.0) * 0.66 || matches!(r.ctl, Ctl::Layouts | Ctl::Designs | Ctl::Styles | Ctl::Bar | Ctl::Rails | Ctl::Signs(..)))
+    }
+    /// How many buttons go into each line.
+    fn lines(&mut self, v: &[(String, Act, bool)], w: f32) -> Vec<usize> {
+        let (mut out, mut x) = (vec![0], 0.0);
+        for b in v {
+            let bw = self.gfx.width(&b.0, f(12.5)).ceil() + 28.0;
+            if x > 0.0 && x + bw > w {
+                out.push(0);
+                x = 0.0;
+            }
+            *out.last_mut().unwrap() += 1;
+            x += bw + 8.0;
+        }
+        out
     }
     fn text_w(&mut self, r: &Row, w: f32) -> f32 {
-        let left = if r.glyph == ' ' && r.icon.is_empty() && !r.indent { 16.0 } else { 52.0 };
+        let left = if r.glyph == ' ' && r.icon.is_empty() && r.side.is_none() && !r.indent { 16.0 } else { 52.0 };
         w - left - 16.0 - if self.below(r, w) { 0.0 } else { self.ctl_w(&r.ctl) + 14.0 }
     }
     fn row_height(&mut self, r: &Row, w: f32) -> f32 {
@@ -992,7 +1197,10 @@ impl App {
         let min = if slim { 38.0 } else if r.indent { 46.0 } else { 54.0 };
         h += if slim { 12.0 } else { 20.0 };
         if self.below(r, w) {
-            h += match r.ctl {
+            h += match &r.ctl {
+                Ctl::Buttons(v) => self.lines(v, w - 68.0).len() as f32 * 36.0,
+                Ctl::Rails => (((w - 68.0) / 100.0).floor().max(1.0), RAILS.len()).rows() * 84.0,
+                Ctl::Signs(_, _, _, v) => signs_h(v, w - 68.0),
                 Ctl::Layouts => (((w - 68.0) / 124.0).floor().max(1.0), layouts().len()).rows() * 104.0,
                 Ctl::Designs => (((w - 68.0) / 124.0).floor().max(1.0), crate::looks::designs().len()).rows() * 96.0,
                 Ctl::Styles => (((w - 68.0) / 84.0).floor().max(1.0), STYLES.len()).rows() * 78.0,
@@ -1004,6 +1212,9 @@ impl App {
     }
 
     fn skip_row(&mut self, r: Row, b: Rect) {
+        if let Some(i) = r.side {
+            self.set.entries.push((b, i));
+        }
         let w = self.words(&r);
         self.set.names.extend(w);
         let mut add = |h: Hot| if !r.off() { self.set.hot.push((b, h)) };
@@ -1019,6 +1230,8 @@ impl App {
             }
             Ctl::Layouts => layouts().into_iter().for_each(|(l, ..)| add(Hot::Act(Act::set(move |c| c.layout = l)))),
             Ctl::Designs => (0..crate::looks::designs().len()).for_each(|i| add(Hot::Act(Act::Design(Some(i))))),
+            Ctl::Rails => RAILS.into_iter().for_each(|x| add(Hot::Act(Act::set(move |c| (c.side_form, c.side_tone) = x)))),
+            Ctl::Signs(i, t, _, v) => v.iter().flat_map(|g| &g.1).for_each(|c| add(Hot::Act(sign_act(*i, t, *c)))),
             Ctl::Styles => STYLES.into_iter().for_each(|s| add(Hot::Act(Act::set(move |c| c.button_style = s)))),
             Ctl::Slide(v, min, max, step, _, set) => add(Hot::Slide { v: *v, min: *min, max: *max, step: *step, set: set.clone() }),
             Ctl::Fold(n, ..) => add(Hot::Act(Act::Do(Do::Fold(n.clone())))),
@@ -1040,6 +1253,9 @@ impl App {
     }
 
     fn draw_row(&mut self, r: Row, b: Rect, t: &Theme) {
+        if let Some(i) = r.side {
+            self.set.entries.push((b, i));
+        }
         let (n, w) = (self.set.names.len(), self.words(&r));
         self.draw_ctl(r, b, t);
         self.set.names.truncate(n);
@@ -1083,7 +1299,7 @@ impl App {
         }
         let below = self.below(&r, b.w);
         let tw = self.text_w(&r, b.w);
-        let has = r.glyph != ' ' || !r.icon.is_empty();
+        let has = r.glyph != ' ' || !r.icon.is_empty() || r.side.is_some();
         let tx = b.x + if has || r.indent { 52.0 } else { 16.0 };
         let lh = if r.label.is_empty() { 0.0 } else { self.gfx.measure(&r.label, f(13.5).wrap(), tw).1 };
         let sh = if r.sub.is_empty() { 0.0 } else { self.gfx.measure(&r.sub, f(12.0).wrap(), tw).1 };
@@ -1091,7 +1307,11 @@ impl App {
         let y = if below { b.y + 10.0 } else { b.y + (b.h - all) / 2.0 };
         if has {
             let ir = rc(b.x + 14.0, if below { y - 6.0 } else { b.y }, 26.0, if below { 32.0 } else { b.h });
-            if r.icon.is_empty() { self.gfx.glyph(r.glyph, ir, 16.0, ink2) } else { self.draw_icon(&r.icon, ir, 18.0, t) }
+            match r.side.and_then(|i| self.cfg.side.get(i)).filter(|s| !s.is_line()).cloned() {
+                Some(s) => self.draw_side(&s, rc(b.x + 9.0, b.y + (b.h - 32.0) / 2.0, 36.0, 32.0), 20.0, 1.0, t),
+                None if r.icon.is_empty() => self.gfx.glyph(r.glyph, ir, 16.0, ink2),
+                None => self.draw_icon(&r.icon, ir, 18.0, t),
+            }
         }
         if lh > 0.0 {
             self.gfx.text(&r.label, rc(tx, y, tw + 2.0, lh + 1.0), f(13.5).wrap(), ink, Al::L);
@@ -1157,11 +1377,15 @@ impl App {
                 }
             }
             Ctl::Buttons(v) => {
-                let mut x = at.x;
-                for (n, a, strong) in v {
-                    let w = self.gfx.width(&n, f(12.5)).ceil() + 28.0;
-                    self.push_button(rc(x, mid - 15.0, w, 30.0), &n, a, strong, r.dim, t);
-                    x += w + 8.0;
+                let lines = if below { self.lines(&v, b.w - 68.0) } else { vec![v.len()] };
+                let mut v = v.into_iter();
+                for (l, n) in lines.into_iter().enumerate() {
+                    let mut x = at.x;
+                    for (n, a, strong) in v.by_ref().take(n) {
+                        let w = self.gfx.width(&n, f(12.5)).ceil() + 28.0;
+                        self.push_button(rc(x, mid - 15.0 + l as f32 * 36.0, w, 30.0), &n, a, strong, r.dim, t);
+                        x += w + 8.0;
+                    }
                 }
             }
             Ctl::Choice(n, v) => {
@@ -1282,9 +1506,110 @@ impl App {
                     }
                 }
             }
+            Ctl::Rails => {
+                let cols = ((at.w + 8.0) / 100.0).floor().max(1.0) as usize;
+                let m = Theme::menu(&self.cfg);
+                let now = (self.cfg.side_form, self.cfg.side_tone);
+                for (i, x) in RAILS.into_iter().enumerate() {
+                    let p = rc(at.x + (i % cols) as f32 * 100.0, at.y + (i / cols) as f32 * 84.0, 92.0, 76.0);
+                    let on = now == x;
+                    let (over, _) = self.hot(p, Hot::Act(Act::set(move |c| (c.side_form, c.side_tone) = x)), r.dim);
+                    self.gfx.round(p, 8.0, if over || on { t.press } else { t.hover });
+                    if on {
+                        self.gfx.frame(p, 8.0, t.link, 1.8);
+                    }
+                    let b = rc(p.x + 7.0, p.y + 8.0, p.w - 14.0, 38.0);
+                    self.gfx.round(b, 5.0, m.base);
+                    // drawn by the same hand as in the menu
+                    (self.cfg.side_form, self.cfg.side_tone) = x;
+                    for (k, (n, g)) in [("downloads", '\u{E896}'), ("pictures", '\u{E8B9}'), ("settings", '\u{E713}')].into_iter().enumerate() {
+                        let s = Side { target: format!("known:{n}"), glyph: g.into(), ..Default::default() };
+                        self.draw_side(&s, rc(b.x + 1.0 + k as f32 * 25.5, b.y, 25.0, b.h), 13.0, 1.0, &m);
+                    }
+                    (self.cfg.side_form, self.cfg.side_tone) = now;
+                    self.gfx.text(rail_name(i), rc(p.x + 2.0, p.bottom() - 26.0, p.w - 4.0, 22.0), f(11.5), if on { t.text } else { t.text2 }, Al::C);
+                    self.focus_ring(p, 8.0, t);
+                }
+            }
+            Ctl::Signs(n, target, now, v) => {
+                let cols = (at.w / SIGN).floor().max(1.0) as usize;
+                let mut y = at.y;
+                for (head, signs) in v {
+                    self.gfx.text(head, rc(at.x + 4.0, y, at.w, 22.0), f(11.5), t.text2, Al::L);
+                    y += 22.0;
+                    for (k, c) in signs.iter().copied().enumerate() {
+                        let p = rc(at.x + (k % cols) as f32 * SIGN, y + (k / cols) as f32 * SIGN, SIGN - 4.0, SIGN - 4.0);
+                        let on = now == Some(c);
+                        let (over, _) = self.hot(p, Hot::Act(sign_act(n, &target, c)), false);
+                        if over || on {
+                            self.gfx.round(p, 6.0, if on { t.press } else { t.hover });
+                        }
+                        if on {
+                            self.gfx.frame(p, 6.0, t.link, 1.6);
+                        }
+                        self.gfx.glyph(c, p, 17.0, t.text);
+                        self.focus_ring(p, 6.0, t);
+                    }
+                    y += signs.len().div_ceil(cols) as f32 * SIGN + 6.0;
+                }
+            }
             Ctl::Bar => self.draw_bar(rc(at.x, at.y, at.w, 44.0), k),
             Ctl::None | Ctl::Fold(..) => {}
         }
+    }
+
+    /// The entry being carried, and the gap it would go into.
+    fn draw_carry(&mut self, t: &Theme) {
+        let Some(c) = self.set.carry.filter(|c| c.moved) else { return };
+        let gap = c.to.and_then(|to| self.set.entries.iter().find(|e| e.1 == to).map(|e| (e.0, e.0.y)).or_else(|| self.set.entries.iter().find(|e| e.1 + 1 == to).map(|e| (e.0, e.0.bottom()))));
+        if let Some((r, y)) = gap {
+            self.gfx.round(rc(r.x + 6.0, y - 1.5, r.w - 12.0, 3.0), 1.5, t.link);
+        }
+        let Some(s) = self.cfg.side.get(c.from).cloned() else { return };
+        let label = if s.is_line() { tr("Trennlinie", "Line").to_string() } else if s.name.is_empty() { self.app_name(&s.target) } else { s.name.clone() };
+        let w = (self.gfx.width(&label, f(12.5)) + 62.0).min(260.0);
+        let b = rc((c.x + 12.0).min(self.set.w - w - 8.0), (c.y + 8.0).min(self.set.hgt - 44.0), w, 38.0);
+        self.gfx.round(b, 7.0, t.card.mix(t.text, 0.08));
+        self.gfx.frame(b, 7.0, t.link, 1.0);
+        if s.is_line() {
+            self.gfx.glyph('\u{E738}', rc(b.x + 6.0, b.y, 34.0, b.h), 14.0, t.text2);
+        } else {
+            self.draw_side(&s, rc(b.x + 6.0, b.y, 34.0, b.h), 20.0, 1.0, t);
+        }
+        self.gfx.text(&label, rc(b.x + 48.0, b.y, w - 56.0, b.h), f(12.5), t.text, Al::L);
+    }
+    fn carry_to(&mut self, x: f32, y: f32) {
+        let Some(mut c) = self.set.carry else { return };
+        c.moved |= (x - c.x).abs() + (y - c.y).abs() > 6.0;
+        if !c.moved {
+            return;
+        }
+        (c.x, c.y) = (x, y);
+        // at the edge the page moves on
+        if y < 40.0 {
+            self.set_scroll(-14.0);
+        } else if y > self.set.hgt - 40.0 {
+            self.set_scroll(14.0);
+        }
+        // the gap that is nearest: above each entry, or below it (below what is open under it)
+        let mut v: Vec<(f32, usize)> = self.set.entries.iter().flat_map(|e| [((e.0.y - y).abs(), e.1), ((e.0.bottom() - y).abs() + 0.1, e.1 + 1)]).collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let area = self.set.entries.first().map(|e| (e.0.x, e.0.right()));
+        c.to = v.first().filter(|_| area.is_some_and(|a| x > a.0 - 60.0 && x < a.1 + 60.0)).map(|x| x.1);
+        self.set.carry = Some(c);
+        self.repaint_set();
+    }
+    fn carry_end(&mut self) -> bool {
+        let Some(c) = self.set.carry.take() else { return false };
+        if let Some(t) = self.cfg.side.get(c.from).map(|s| s.target.clone()) {
+            if !c.moved && t != "-" {
+                self.fx.push(Fx::Do(Do::SideOpen(t)));
+            } else if let Some(to) = c.to.filter(|_| c.moved) {
+                self.do_act(Act::SideMove(c.from, t, to));
+            }
+        }
+        self.repaint_set();
+        true
     }
 
     fn draw_glyphs(&mut self, v: Vec<(char, Act, bool)>, mut x: f32, mid: f32, dim: bool, t: &Theme) {
@@ -1347,6 +1672,7 @@ impl App {
                             Ctl::Layouts => layouts().iter().map(|x| x.2).collect::<Vec<_>>().join(" "),
                             Ctl::Designs => crate::looks::designs().iter().map(|x| x.0).collect::<Vec<_>>().join(" "),
                             Ctl::Styles => STYLES.iter().map(|s| style_name(*s)).collect::<Vec<_>>().join(" "),
+                            Ctl::Rails => (0..RAILS.len()).map(rail_name).collect::<Vec<_>>().join(" "),
                             _ => String::new(),
                         };
                         let own = util::fold(&format!("{} {} {more}", r.label, r.sub));
@@ -1507,6 +1833,9 @@ impl App {
         self.set.mouse = (x, y);
         match m {
             WM_MOUSEMOVE => {
+                if self.set.carry.is_some() {
+                    return self.carry_to(x, y);
+                }
                 if let Some(i) = self.set.down.filter(|i| matches!(self.set.hot.get(*i), Some((_, Hot::Slide { .. })))) {
                     return self.set_slide(i, x);
                 }
@@ -1521,6 +1850,7 @@ impl App {
                 self.set.over = self.set_hit(x, y);
                 self.set.down = self.set.over;
                 let hit = self.set.over.and_then(|i| self.set.hot.get(i)).cloned();
+                let hit_none = hit.is_none();
                 match hit {
                     // a second click puts the caret there
                     Some((r, Hot::Text(id, _))) if self.set.edit.as_ref().is_some_and(|e| e.0 == id) => {
@@ -1536,9 +1866,17 @@ impl App {
                 if let Some(i) = self.set.down {
                     self.set_slide(i, x);
                 }
+                if hit_none {
+                    self.set.carry = self.set.entries.iter().find(|e| e.0.has(x, y)).map(|e| Carry { from: e.1, x, y, moved: false, to: None });
+                }
                 self.repaint_set();
             }
             WM_LBUTTONUP => {
+                if self.set.carry.is_some() {
+                    self.carry_to(x, y);
+                    self.carry_end();
+                    return;
+                }
                 let d = self.set.down.take();
                 if d.is_some() && d == self.set_hit(x, y) {
                     self.set_run(d.unwrap());
@@ -1572,6 +1910,20 @@ impl App {
                 self.set.find = s;
                 self.set.at = 0.0;
                 return;
+            }
+            Txt::Sign => {
+                self.set.sign = s;
+                return;
+            }
+            Txt::Site => {
+                self.set.site = s;
+                return;
+            }
+            Txt::Side(i) => {
+                if let Some(e) = self.cfg.side.get_mut(i).filter(|e| !e.is_line()) {
+                    e.name = s.trim().into();
+                }
+                self.keep_quiet();
             }
             Txt::Note => self.cfg.note = s,
             Txt::Countdown => self.cfg.countdown = s,
@@ -1688,6 +2040,12 @@ impl App {
         if self.set.grab.is_some() {
             return self.grab_key(vk);
         }
+        if self.set.carry.take().is_some() {
+            self.repaint_set();
+            if vk == VK_ESCAPE {
+                return;
+            }
+        }
         let n = self.set.hot.len();
         let m = ui::mods();
         if vk == VK_F && m.ctrl && !m.alt {
@@ -1699,6 +2057,9 @@ impl App {
         if let Some((id, e)) = &mut self.set.edit {
             match vk {
                 VK_ESCAPE | VK_RETURN => {
+                    if *id == Txt::Site && vk == VK_RETURN {
+                        self.fx.push(Fx::Do(Do::AddSite));
+                    }
                     if *id == Txt::Find && vk == VK_ESCAPE {
                         self.set.find.clear();
                     }
@@ -1780,6 +2141,17 @@ impl App {
     pub fn typing(&self) -> bool {
         self.set.edit.is_some()
     }
+    pub fn open_entry(&mut self, i: usize) {
+        self.set.open = self.cfg.side.get(i).map(|s| s.target.clone()).unwrap_or_default();
+        self.set.seek = Some(i as i32);
+    }
+    /// The same page once more, where it has scrolled to.
+    pub fn picture_again(&mut self) -> Option<Surface> {
+        let k = self.set.scale;
+        let s = Surface::new((self.set.w * k) as i32, (self.set.hgt * k) as i32)?;
+        self.draw_set(&s);
+        Some(s)
+    }
     pub fn picture_of_page(&mut self, page: usize, w: f32, h: f32, scale: f32) -> Option<Surface> {
         self.set.page = page;
         self.set.at = 0.0;
@@ -1807,6 +2179,26 @@ fn when(t: u64) -> String {
         60..=2879 => format!("{}{} h{}", tr("vor ", ""), m / 60, tr("", " ago")),
         _ => format!("{}{} {}{}", tr("vor ", ""), m / 1440, tr("Tagen", "days"), tr("", " ago")),
     }
+}
+
+/// What was typed as the address of a web site.
+fn site(s: &str) -> Option<String> {
+    let s = s.trim();
+    let u = if crate::menu::web_address(s).is_some() { s.to_string() } else if s.contains("://") { return None } else { format!("https://{s}") };
+    let host = crate::menu::web_address(&u)?.split(['/', '?', '#']).next().unwrap_or_default().to_string();
+    (!u.contains(char::is_whitespace) && (host.contains('.') && !host.starts_with('.') && !host.ends_with('.') || host.starts_with("localhost"))).then_some(u)
+}
+/// side of a sign to choose, with the gap to the next
+const SIGN: f32 = 40.0;
+fn signs_h(v: &[(&'static str, Vec<char>)], w: f32) -> f32 {
+    let cols = (w / SIGN).floor().max(1.0) as usize;
+    v.iter().map(|g| 28.0 + g.1.len().div_ceil(cols) as f32 * SIGN).sum::<f32>().max(8.0) + 8.0
+}
+fn sign_act(n: usize, target: &str, c: char) -> Act {
+    Act::SideSet(n, target.into(), Rc::new(move |s| {
+        s.glyph = c.into();
+        s.icon.clear();
+    }))
 }
 
 trait Rows {
@@ -1838,6 +2230,7 @@ fn colours(now: Option<u32>, none: bool, set: &Rc<dyn Fn(&mut Config, Option<u32
     let list = match which {
         Paint::Menu | Paint::Second => SWATCH,
         Paint::Ink => INKS,
+        Paint::Bar | Paint::Side(_) => crate::signs::COLOURS,
         _ => ACCENTS,
     };
     out.extend(list.iter().map(|c| (Swatch::Colour(*c), now == Some(*c), act(Some(*c)))));
@@ -1985,12 +2378,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 app::with(|a| a.set_mouse(m, -1.0, -1.0));
             }
             WM_CAPTURECHANGED => {
-                app::with(|a| a.set.down = None);
+                app::with(|a| {
+                    a.set.down = None;
+                    if a.set.carry.take().is_some() {
+                        a.repaint_set();
+                    }
+                });
             }
             WM_GESTURENOTIFY | WM_GESTURE => {
                 let Some(s) = ui::swipe(h, m, l) else { return DefWindowProcW(h, m, w, l) };
                 app::with(|a| {
-                    a.set.down = None;
+                    (a.set.down, a.set.carry) = (None, None);
                     a.set_scroll(-s.d / a.set.scale);
                 });
             }
@@ -2163,7 +2561,10 @@ pub fn perform(d: Do) {
                 Paint::Button => c.button_color,
                 Paint::Second => c.color2.unwrap_or(0x141217),
                 Paint::Ink => c.ink.unwrap_or(0xF3CD86),
+                Paint::Bar => c.side_color,
+                Paint::Side(n) => c.side.get(n).and_then(|s| s.color).unwrap_or(c.side_color),
             };
+            let whose = if let Paint::Side(n) = w { c.side.get(n).map(|s| s.target.clone()) } else { None };
             if let Some(n) = colour(h, now) {
                 set(&|c| match w {
                     Paint::Menu => c.color = Some(n),
@@ -2171,6 +2572,9 @@ pub fn perform(d: Do) {
                     Paint::Button => c.button_color = n,
                     Paint::Second => c.color2 = Some(n),
                     Paint::Ink => c.ink = Some(n),
+                    Paint::Bar => c.side_color = n,
+                    // the bar may have been put in another order meanwhile
+                    Paint::Side(i) => if let Some(s) = c.side.get_mut(i).filter(|s| Some(&s.target) == whose.as_ref()) { s.color = Some(n) },
                 });
             }
         }
@@ -2179,6 +2583,16 @@ pub fn perform(d: Do) {
             if let Some(p) = pick(h, tr("Zur Symbolleiste hinzufügen", "Add to the side bar"), what) {
                 app::with(|a| a.do_act(Act::SideAdd(p)));
             }
+        }
+        Do::AddSite => {
+            app::with(|a| {
+                if let Some(u) = site(&a.set.site) {
+                    a.set.site.clear();
+                    a.set.edit = None;
+                    a.do_act(Act::SideAdd(u));
+                    a.repaint_set();
+                }
+            });
         }
         Do::AddSearchFolder => {
             if let Some(p) = pick(h, tr("Ordner für die Suche", "Folder to search"), Pick::Folder) {
@@ -2190,6 +2604,33 @@ pub fn perform(d: Do) {
                 // the pins may have been put in another order meanwhile
                 set(&|c| if let Some(x) = c.at_mut(a).filter(|x| x.target == target) { x.icon = p.clone() });
             }
+        }
+        Do::SideIcon(n, target, program) => {
+            let (title, what) = if program { (tr("Programm auswählen", "Choose a program"), Pick::Program) } else { (tr("Symbol auswählen", "Choose an icon"), Pick::Icon) };
+            if let Some(p) = pick(h, title, what) {
+                app::with(|a| a.do_act(Act::SideSet(n, target, Rc::new(move |s| {
+                    s.icon = p.clone();
+                    s.glyph.clear();
+                }))));
+            }
+        }
+        Do::SideOpen(t) => {
+            app::with(|a| {
+                a.set.open = if a.set.open == t { String::new() } else { t };
+                a.set.sign.clear();
+                a.set.edit = None;
+                a.repaint_set();
+            });
+        }
+        Do::SideEdit(n) => {
+            open(3);
+            app::with(|a| {
+                let i = n.filter(|n| *n < a.cfg.side.len());
+                a.set.open = i.map(|i| a.cfg.side[i].target.clone()).unwrap_or_default();
+                a.set.sign.clear();
+                a.set.seek = i.map(|i| i as i32).or(Some(-1));
+                a.repaint_set();
+            });
         }
         Do::Grab(t) if t.is_empty() => {
             app::with(|a| a.grab_end());
@@ -2251,7 +2692,7 @@ pub fn perform(d: Do) {
                     app::with(|a| a.set.sure = None);
                     return;
                 }
-                set(&|c| *c = Config { pins: std::mem::take(&mut c.pins), side: std::mem::take(&mut c.side), pages: std::mem::take(&mut c.pages), note: std::mem::take(&mut c.note), countdown: std::mem::take(&mut c.countdown), bangs: std::mem::take(&mut c.bangs), hotkeys: std::mem::take(&mut c.hotkeys), first_done: true, ..Default::default() });
+                set(&|c| *c = Config { pins: std::mem::take(&mut c.pins), side: std::mem::take(&mut c.side), pages: std::mem::take(&mut c.pages), note: std::mem::take(&mut c.note), countdown: std::mem::take(&mut c.countdown), bangs: std::mem::take(&mut c.bangs), hotkeys: std::mem::take(&mut c.hotkeys), hidden: std::mem::take(&mut c.hidden), first_done: true, ..Default::default() });
                 app::with(|a| a.set.sure = None);
                 note(format!("{} {}", tr("Alle Einstellungen stehen wieder am Anfang.", "All settings are back to the start."), tr(KEPT.0, KEPT.1)));
             }
@@ -2511,6 +2952,57 @@ mod tests {
             }
         }
         assert!(a.cfg.bangs.len() == old + 1 && a.set.find.is_empty() && a.set.page == 4);
+    }
+    /// Everything there is to press has a name, on every page and with an entry open.
+    #[test]
+    fn everything_has_a_name() {
+        let (mut a, s) = window(1064.0, 721.0);
+        a.cfg.hidden = vec!["C:\\weg.lnk".into()];
+        (a.cfg.hover_open, a.cfg.side_tone) = (true, SideTone::Custom);
+        a.cfg.side[1].icon = "C:\\bild.png".into();
+        for p in 0..pages().len() {
+            for open in [None, Some(0), Some(1)] {
+                a.set.page = p;
+                a.set.open.clear();
+                if let Some(i) = open {
+                    a.open_entry(i);
+                }
+                a.draw_set(&s);
+                a.set.at = 400.0;
+                a.draw_set(&s);
+                assert_eq!(a.set.names.len(), a.set.hot.len(), "{p}");
+                for (i, n) in a.set.names.iter().enumerate() {
+                    assert!(!n.name.trim().is_empty(), "{p} {open:?} {:?}", a.set.hot[i].0);
+                }
+            }
+        }
+    }
+    #[test]
+    fn an_entry_of_the_side_bar_in_the_settings() {
+        let (mut a, s) = window(1064.0, 721.0);
+        a.set.page = 3;
+        a.draw_set(&s);
+        // by the mouse: the first one below the second
+        let was: Vec<String> = a.cfg.side.iter().map(|s| s.target.clone()).collect();
+        a.open_entry(0);
+        a.draw_set(&s);
+        a.set.open.clear();
+        a.draw_set(&s);
+        let r = |a: &App, i: usize| a.set.entries.iter().find(|e| e.1 == i).unwrap().0;
+        let (f, t) = (r(&a, 0), r(&a, 1));
+        a.set_mouse(WM_LBUTTONDOWN, f.x + 60.0, f.y + 12.0);
+        a.set_mouse(WM_MOUSEMOVE, f.x + 60.0, f.y + 30.0);
+        a.set_mouse(WM_MOUSEMOVE, f.x + 60.0, t.bottom() - 3.0);
+        a.set_mouse(WM_LBUTTONUP, f.x + 60.0, t.bottom() - 3.0);
+        let now: Vec<String> = a.cfg.side.iter().map(|s| s.target.clone()).collect();
+        assert_eq!([&now[0], &now[1], &now[2]], [&was[1], &was[0], &was[2]]);
+        assert!(a.set.carry.is_none());
+        // starting afresh keeps what was hidden
+        a.cfg.hidden = vec!["x.lnk".into()];
+        assert_eq!(site("example.org/a").as_deref(), Some("https://example.org/a"));
+        for (t, ok) in [("http://localhost:80", true), ("https://a.b", true), ("", false), ("wort", false), ("https://", false), ("a b.de", false), ("file:///c:/x", false), ("javascript:alert(1)", false), (".de", false)] {
+            assert_eq!(site(t).is_some(), ok, "{t}");
+        }
     }
     #[test]
     fn a_low_window_keeps_its_places_apart() {

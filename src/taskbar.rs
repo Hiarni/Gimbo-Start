@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_VOLUME_DOWN, VK_VOLUME_UP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BSTR, w};
 
@@ -35,6 +35,10 @@ pub struct Look {
     pub size: Size,
     pub color: Option<u32>,
     pub motion: bool,
+    /// the wheel changes the volume
+    pub wheel: bool,
+    /// milliseconds after which pointing opens the menu
+    pub hover: Option<u32>,
 }
 
 impl Look {
@@ -54,6 +58,8 @@ impl Look {
                 Tone::Custom => Some(c.button_color),
             },
             motion: ui::motion(c.motion),
+            wheel: c.wheel_volume,
+            hover: c.hover_open.then_some(c.hover_ms),
         }
     }
     /// Side of the symbol on a taskbar of this height.
@@ -77,6 +83,8 @@ pub enum Click {
     Right = 2,
     Middle = 3,
     ShiftRight = 4,
+    /// the pointer rested on it
+    Hover = 5,
 }
 
 pub struct Taskbar {
@@ -99,6 +107,8 @@ const T_SLOW: usize = 2;
 const T_BACK: usize = 3;
 const T_GLIDE: usize = 4;
 const T_LOOK: usize = 5;
+/// on the button itself: the pointer has rested long enough
+const T_POINT: usize = 6;
 
 fn hw(v: isize) -> HWND {
     HWND(v as *mut _)
@@ -465,6 +475,8 @@ struct State {
     found: Arc<Mutex<Vec<Found>>>,
     ask: Sender<()>,
     v: Vec<Button>,
+    /// turned so far, less than a notch
+    wheel: i32,
     created: u32,
     light: bool,
     hooks: Vec<HWINEVENTHOOK>,
@@ -490,7 +502,7 @@ fn windows_thread(look: Arc<Mutex<Look>>, found: Arc<Mutex<Vec<Found>>>, ask: Se
         ui::register(w!("GimboStartButton"), Some(button), false);
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
         let now = look.lock().unwrap().clone();
-        ST.with(|s| *s.borrow_mut() = Some(State { look, now, look_no: 0, found, ask, v: Vec::new(), created, light: util::light_taskbar(), hooks: Vec::new(), explorer: 0, bars: (0, 0), moved: None, until: Instant::now(), busy: None }));
+        ST.with(|s| *s.borrow_mut() = Some(State { look, now, look_no: 0, found, ask, v: Vec::new(), wheel: 0, created, light: util::light_taskbar(), hooks: Vec::new(), explorer: 0, bars: (0, 0), moved: None, until: Instant::now(), busy: None }));
         let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("GimboStartControl"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None) else {
             util::log("taskbar: no control window");
             return;
@@ -1072,19 +1084,55 @@ unsafe extern "system" fn button(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
                 if with(|s| s.v.iter().any(|b| b.h == h && !b.hover)) == Some(true) {
                     set(&|b| b.hover = true);
                     let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 });
+                    // once for every time the pointer comes: a menu closed below it stays closed
+                    if let Some(ms) = with(|s| s.now.hover).flatten().filter(|_| !OPEN.load(Relaxed)) {
+                        SetTimer(Some(h), T_POINT, ms, None);
+                    }
                 }
             }
-            WM_MOUSELEAVE => set(&|b| {
-                b.hover = false;
-                b.down = false;
-            }),
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => set(&|b| b.down = true),
+            WM_MOUSELEAVE => {
+                let _ = KillTimer(Some(h), T_POINT);
+                set(&|b| {
+                    b.hover = false;
+                    b.down = false;
+                });
+            }
+            WM_TIMER if w.0 == T_POINT => {
+                let _ = KillTimer(Some(h), T_POINT);
+                let mut p = POINT::default();
+                let there = GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == h;
+                if there && !OPEN.load(Relaxed) {
+                    click(Click::Hover);
+                }
+            }
+            WM_MOUSEWHEEL if with(|s| s.now.wheel) == Some(true) => {
+                // fine wheels send parts of a notch
+                let n = with(|s| {
+                    s.wheel += (w.0 >> 16) as u16 as i16 as i32;
+                    let n = s.wheel / 120;
+                    s.wheel -= n * 120;
+                    n
+                })
+                .unwrap_or(0)
+                .clamp(-10, 10);
+                let key = if n > 0 { VK_VOLUME_UP } else { VK_VOLUME_DOWN };
+                for _ in 0..n.abs() {
+                    crate::hook::send(&[(key, false), (key, true)]);
+                }
+            }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                let _ = KillTimer(Some(h), T_POINT);
+                set(&|b| b.down = true);
+            }
             WM_LBUTTONUP => {
                 let was = with(|s| s.v.iter().any(|b| b.h == h && b.down)) == Some(true);
                 set(&|b| b.down = false);
                 if was {
                     click(Click::Left);
                 }
+            }
+            WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+                let _ = KillTimer(Some(h), T_POINT);
             }
             WM_RBUTTONUP => click(if w.0 & 0x4 != 0 { Click::ShiftRight } else { Click::Right }),
             WM_MBUTTONUP => click(Click::Middle),
@@ -1179,7 +1227,7 @@ mod tests {
             for size in [Size::Small, Size::Medium, Size::Large] {
                 for (w, h) in [(31, 32), (44, 48), (55, 60), (66, 72), (88, 96)] {
                     for (light, hover, t) in [(false, false, 0.0), (true, false, 0.0), (false, true, 1.0), (true, true, 1.0), (false, false, 2.0), (true, false, 2.0)] {
-                        let look = Look { on: true, all: true, style, picture: None, size, color: None, motion: false };
+                        let look = Look { on: true, all: true, style, picture: None, size, color: None, motion: false, wheel: false, hover: None };
                         let (ink, n) = (if light { 0x1B1B1B } else { 0xFFFFFF }, look.symbol(h));
                         let mut b = button_at(r(0, 0, w, h));
                         (b.hover, b.t) = (hover, t);

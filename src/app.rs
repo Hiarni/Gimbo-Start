@@ -59,6 +59,7 @@ const T_TICK: usize = 8;
 const T_PIN: usize = 9;
 
 pub type Change = Rc<dyn Fn(&mut Config)>;
+pub type SideChange = Rc<dyn Fn(&mut crate::cfg::Side)>;
 
 #[derive(Clone)]
 pub enum Act {
@@ -69,6 +70,12 @@ pub enum Act {
     Go(Go),
     Launch(String, bool),
     Power(PowerDo, bool),
+    /// asked and answered
+    PowerNow(PowerDo, bool),
+    PowerMenu,
+    AllApps,
+    /// out of the list of all programs, or back into it
+    HideApp(String, bool),
     Drill(PathBuf),
     Back,
     Pin(String),
@@ -100,8 +107,13 @@ pub enum Act {
     Undo,
     SideAdd(String),
     SideRemove(String),
-    SideMenu(String),
-    SideMove(String, i32),
+    /// one entry; its target tells whether it is still the same
+    SideDrop(usize, String),
+    SideSet(usize, String, SideChange),
+    /// before that place
+    SideMove(usize, String, usize),
+    /// the page of the settings for it, with this entry open
+    SideEdit(Option<usize>),
     Settings(usize),
     Set(Change),
     /// everything the settings window does beyond changing a value
@@ -110,6 +122,9 @@ pub enum Act {
 impl Act {
     pub fn set(f: impl Fn(&mut Config) + 'static) -> Act {
         Act::Set(Rc::new(f))
+    }
+    pub fn side(n: usize, s: &crate::cfg::Side, f: impl Fn(&mut crate::cfg::Side) + 'static) -> Act {
+        Act::SideSet(n, s.target.clone(), Rc::new(f))
     }
 }
 
@@ -210,6 +225,8 @@ pub struct App {
     dirty: (bool, bool),
     slide: Option<(Instant, i32, i32, i32, i32)>,
     active: bool,
+    /// when pointing at the start button opened the menu
+    hovered: Option<Instant>,
     tries: u32,
     fresh: bool,
 }
@@ -291,6 +308,7 @@ impl App {
             dirty: (false, false),
             slide: None,
             active: false,
+            hovered: None,
             tries: 0,
             cfg,
         })
@@ -396,7 +414,14 @@ impl App {
                 self.fx.push(Fx::Go(g));
             }
             Act::Launch(t, admin) => self.launch(&t, admin),
-            Act::Power(p, u) => {
+            Act::Power(p, u) if self.asks_first(p) => self.power_sure(p, u),
+            Act::PowerMenu => self.power_choices(),
+            Act::AllApps => self.toggle_all(),
+            Act::HideApp(t, on) => {
+                self.cfg.hide(&t, on);
+                self.changed();
+            }
+            Act::Power(p, u) | Act::PowerNow(p, u) => {
                 self.fx.push(Fx::Hide);
                 self.fx.push(Fx::Power(p, u));
             }
@@ -572,20 +597,27 @@ impl App {
                 self.cfg.side.retain(|s| !s.target.eq_ignore_ascii_case(&t));
                 self.changed();
             }
-            Act::SideMenu(t) => {
-                if let Some(s) = self.cfg.side.iter_mut().find(|s| s.target.eq_ignore_ascii_case(&t)) {
-                    s.menu = !s.menu;
+            Act::SideDrop(n, t) => {
+                if self.cfg.side.get(n).is_some_and(|s| s.target == t) {
+                    self.cfg.side.remove(n);
+                    self.changed();
                 }
-                self.changed();
             }
-            Act::SideMove(t, d) => {
-                if let Some(i) = self.cfg.side.iter().position(|s| s.target.eq_ignore_ascii_case(&t)) {
-                    let to = i as i32 + d;
-                    if to >= 0 && (to as usize) < self.cfg.side.len() {
-                        self.cfg.side.swap(i, to as usize);
-                        self.changed();
-                    }
+            Act::SideSet(n, t, f) => {
+                if let Some(s) = self.cfg.side.get_mut(n).filter(|s| s.target == t) {
+                    f(s);
+                    self.cfg.tidy();
+                    self.changed();
                 }
+            }
+            Act::SideMove(n, t, to) => {
+                if self.cfg.side.get(n).is_some_and(|s| s.target == t) && self.cfg.move_side(n, to) {
+                    self.changed();
+                }
+            }
+            Act::SideEdit(n) => {
+                self.fx.push(Fx::Hide);
+                self.fx.push(Fx::Do(crate::settings::Do::SideEdit(n)));
             }
             Act::Settings(p) => {
                 self.fx.push(Fx::Hide);
@@ -601,6 +633,10 @@ impl App {
         self.repaint_menu();
     }
 
+    /// Anything that closes the programs waits for a second word, if wanted.
+    pub fn asks_first(&self, p: PowerDo) -> bool {
+        self.cfg.power_ask && matches!(p, PowerDo::Shutdown | PowerDo::Restart | PowerDo::SignOut)
+    }
     /// Takes the settings over into everything that runs.
     pub fn apply(&mut self) {
         speak(self.cfg.lang);
@@ -1082,7 +1118,9 @@ pub fn show(tray: Option<isize>, view: View) {
             let k = ui::dpi_scale(m) * a.cfg.scale as f32 / 100.0;
             a.menu.scale = k;
             a.menu.limit = (work.bottom - work.top) as f32 / k - 2.0 * a.cfg.gap as f32 - 4.0;
-            a.menu.view = view;
+            // where it was left, if wanted
+            a.menu.view = if view == View::Home && a.cfg.last_view && a.usage.all { View::All } else { view };
+            a.menu.wide = (work.right - work.left) as f32 / k;
             a.menu.q.clear();
             a.menu.active = None;
             a.menu.by_key = false;
@@ -1096,9 +1134,8 @@ pub fn show(tray: Option<isize>, view: View) {
             a.menu.roots.clear();
             let n = crate::widgets::now();
             // the page meant for this hour, else the one used last
-            if let Some(p) = crate::menu::page_for(&a.cfg.pages, n.hour, crate::widgets::weekday(n.date)) {
-                a.menu.page = p;
-            }
+            a.menu.meant = crate::menu::page_for(&a.cfg.pages, n.hour, crate::widgets::weekday(n.date));
+            a.menu.page = a.menu.meant.unwrap_or(if a.cfg.last_page { a.usage.page } else { 0 });
             a.menu.minute = n.time;
             let w = a.cfg.widgets();
             let (system, drives) = (w.contains(&Widget::System), w.contains(&Widget::Drives));
@@ -1242,6 +1279,13 @@ pub fn hide() {
         // a name being typed is kept
         a.finish_rename(true);
         a.menu.shown = false;
+        // (a page that came by the hour was not chosen)
+        let page = if a.menu.meant == Some(a.menu.page) { a.usage.page } else { a.menu.page };
+        let left = (page, a.menu.view == View::All);
+        if (a.usage.page, a.usage.all) != left {
+            (a.usage.page, a.usage.all) = left;
+            a.fx.push(Fx::SaveUsage);
+        }
         a.meter.stop();
         a.player.close();
         // the preview in the settings asks for itself again
@@ -1276,7 +1320,7 @@ pub fn hide() {
             a.gfx.trim();
             if a.set.h.is_invalid() {
                 let keep: std::collections::HashSet<String> =
-                    a.cfg.all_pins().flat_map(|p| [p.target.clone(), crate::icons::own(&p.icon)]).chain(a.cfg.side.iter().map(|s| s.target.clone())).chain(a.cfg.side.iter().filter_map(|s| crate::known::find(&s.target)).map(crate::menu::known_icon)).chain(a.apps.iter().map(|x| x.target.clone())).collect();
+                    a.cfg.all_pins().flat_map(|p| [p.target.clone(), crate::icons::own(&p.icon)]).chain(a.cfg.side.iter().flat_map(|s| [s.target.clone(), crate::icons::own(&s.icon)])).chain(a.cfg.side.iter().filter_map(|s| crate::known::find(&s.target)).map(crate::menu::known_icon)).chain(a.apps.iter().map(|x| x.target.clone())).collect();
                 a.icons.trim(|t| keep.contains(t));
             }
         });
@@ -1702,7 +1746,18 @@ static EXPLORER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::ne
 /// A click on the start button.
 fn click(kind: usize, tray: isize) {
     match kind {
-        1 => toggle(Some(tray)),
+        1 => {
+            // the click on its way when the menu opened by itself is not meant to close it again
+            if !peek(|a| a.menu.shown && a.hovered.is_some_and(|t| t.elapsed().as_millis() < 700)).unwrap_or(false) {
+                toggle(Some(tray));
+            }
+        }
+        5 => {
+            if peek(|a| !a.menu.shown && a.cfg.hover_open) == Some(true) {
+                show(Some(tray), View::Home);
+                peek(|a| a.hovered = Some(Instant::now()));
+            }
+        }
         2 => {
             hide();
             hook::open_quick();
@@ -1994,7 +2049,7 @@ mod tests {
         let cell = |a: &App, p: At| a.menu.cells.iter().position(|c| matches!(&c.what, What::App(_, Some(b)) | What::Stack(b) if *b == p)).unwrap();
         let to = |a: &mut App, from: At, over: At, part: f32| {
             let i = cell(a, from);
-            a.menu.drag = Some(Drag { from, cell: i, x: 0.0, y: 0.0, to: None, mark: Default::default() });
+            a.menu.drag = Some(Drag { from, side: None, cell: i, x: 0.0, y: 0.0, to: None, mark: Default::default() });
             let r = a.spot_rect(Spot::Cell(cell(a, over)));
             a.drag_to(r.x + 60.0, r.y + r.h * part);
             a.menu.drag.take().unwrap().to
@@ -2060,7 +2115,7 @@ mod tests {
         let at = |a: &App, t: &str| a.menu.cells.iter().position(|c| matches!(&c.what, What::App(u, Some(_)) if u == t));
         let i = at(&a, "demo!2").unwrap();
         let What::App(_, Some(from)) = a.menu.cells[i].what.clone() else { panic!() };
-        a.menu.drag = Some(Drag { from, cell: i, x: 0.0, y: 0.0, to: None, mark: Default::default() });
+        a.menu.drag = Some(Drag { from, side: None, cell: i, x: 0.0, y: 0.0, to: None, mark: Default::default() });
         a.menu.down = Some((Spot::Cell(i), 0.0, 0.0));
         a.cfg.unpin("demo!0");
         a.build();
@@ -2165,7 +2220,7 @@ mod tests {
         let tab = a.menu.cells.iter().position(|c| c.kind == crate::menu::Kind::Tab && c.what != What::Page(0)).unwrap();
         let (t, head) = (a.spot_rect(Spot::Cell(tab)), a.menu.cells.iter().find(|c| c.what == What::Group(1)).unwrap().r);
         a.menu.panes[0].at = head.y - t.y;
-        a.menu.drag = Some(crate::menu::Drag { from: at(0, 0), cell: 0, to: None, x: 0.0, y: 0.0, mark: Default::default() });
+        a.menu.drag = Some(crate::menu::Drag { from: at(0, 0), side: None, cell: 0, to: None, x: 0.0, y: 0.0, mark: Default::default() });
         a.menu_mouse(WM_MOUSEMOVE, t.x + 10.0, t.y + 10.0);
         assert!(matches!(a.menu.drag.as_ref().unwrap().to, Some(crate::menu::Drop::Page(_))));
     }
@@ -2257,13 +2312,166 @@ mod tests {
             }
         }
     }
+    /// The same with parts missing and with the sizes at their limits.
+    #[test]
+    fn everything_fits_with_parts_missing() {
+        use crate::menu::Kind;
+        for l in Layout::ALL.iter().copied() {
+            for limit in [440.0, 900.0] {
+                for bits in 0..64u32 {
+                    let on = |b: u32| bits >> b & 1 == 1;
+                    let mut a = demo(20);
+                    (a.menu.limit, a.cfg.layout) = (limit, l);
+                    (a.cfg.side_bar, a.cfg.power_button, a.cfg.all_button, a.cfg.side_names) = (on(0), on(1), on(2), on(3));
+                    a.cfg.search_box = if on(4) { SearchBox::Always } else { SearchBox::Typing };
+                    (a.cfg.row_gap, a.cfg.width, a.cfg.side_size, a.cfg.side_gap) = if on(5) { (20, 180, 28, 24) } else { (0, 90, 16, 0) };
+                    (a.cfg.show_user, a.cfg.page_button) = (on(1), on(2));
+                    a.cfg.side_place = [SidePlace::Auto, SidePlace::Start, SidePlace::Middle, SidePlace::End][(bits % 4) as usize];
+                    a.build();
+                    for typed in [false, true] {
+                        if typed {
+                            a.menu.q = Field::with("demo");
+                            a.build();
+                        }
+                        let m = &a.menu;
+                        let what = format!("{l:?} {limit} {bits:06b} {typed}");
+                        assert!(m.hgt <= limit + 0.1 && m.w > 100.0, "{what} {} {}", m.w, m.hgt);
+                        assert!(m.panes[0].r.h >= 60.0 && m.panes[0].r.w >= 100.0, "{what} {:?}", m.panes[0].r);
+                        assert!(m.power.w > 0.0 || !on(1), "{what}");
+                        assert!(on(1) || m.power.w == 0.0, "{what}");
+                        // whoever types sees what
+                        assert!(m.search.w > 0.0 || !typed && !on(4), "{what}");
+                        let places: Vec<crate::gfx::Rect> = [m.panes[0].r, m.panes[2].r, m.search, m.power, m.all, m.user].into_iter().filter(|r| r.w > 0.0 && r.h > 0.0).collect();
+                        for (i, r) in places.iter().enumerate() {
+                            assert!(r.x >= -0.1 && r.y >= -0.1 && r.right() <= m.w + 0.1 && r.bottom() <= m.hgt + 0.1, "{what} {r:?} {} {}", m.w, m.hgt);
+                            for s in &places[i + 1..] {
+                                assert!(r.right() <= s.x + 0.6 || s.right() <= r.x + 0.6 || r.bottom() <= s.y + 0.6 || s.bottom() <= r.y + 0.6, "{what} {r:?} {s:?} {places:?}");
+                            }
+                        }
+                        let v: Vec<_> = m.cells.iter().filter(|c| !matches!(c.kind, Kind::Frame | Kind::Card | Kind::Drive | Kind::Sign)).collect();
+                        for (i, x) in v.iter().enumerate() {
+                            for y in &v[i + 1..] {
+                                let (r, s) = (x.r, y.r);
+                                assert!(x.pane != y.pane || r.right() <= s.x + 0.6 || s.right() <= r.x + 0.6 || r.bottom() <= s.y + 0.6 || s.bottom() <= r.y + 0.6, "{what}: {x:?} {y:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn a_hidden_program_shows_up_nowhere_but_in_the_search() {
+        let app = |n: &str, d: &str| apps::App { target: format!("{n}.lnk"), name: n.into(), key: util::fold(n), folder: d.into(), aumid: String::new() };
+        let mut a = demo(0);
+        a.apps = vec![app("Editor", ""), app("Edelstein", ""), app("Hilfe", "Spiel"), app("Start", "Spiel")];
+        a.cfg.find_files = false;
+        for t in ["Editor.lnk", "HILFE.LNK", "Start.lnk"] {
+            a.usage.hit(t, 1);
+            a.do_act(Act::HideApp(t.into(), true));
+        }
+        a.do_act(Act::HideApp("editor.lnk".into(), true));
+        assert_eq!(a.cfg.hidden.len(), 3, "each one once");
+        a.menu.view = View::All;
+        a.build();
+        let seen = |a: &App| a.menu.cells.iter().map(|c| format!("{:?}", c.what)).collect::<Vec<_>>().join(" ").to_lowercase();
+        let s = seen(&a);
+        assert!(s.contains("edelstein") && !s.contains("editor") && !s.contains("hilfe") && !s.contains("spiel"), "{s}");
+        for (find, there) in [(true, true), (false, false)] {
+            a.cfg.find_hidden = find;
+            a.menu.q = Field::with("edit");
+            a.build();
+            assert_eq!(seen(&a).contains("editor.lnk"), there);
+        }
+        a.menu.q = Field::default();
+        a.do_act(Act::HideApp("Editor.lnk".into(), false));
+        a.build();
+        assert!(seen(&a).contains("editor.lnk"));
+    }
+    #[test]
+    fn entries_of_the_side_bar_by_hand() {
+        let mut a = demo(3);
+        a.cfg.side = ["C:\\a", "-", "C:\\b", "-", "C:\\c"].map(|t| crate::cfg::Side { target: t.into(), ..Default::default() }).to_vec();
+        let names = |a: &App| a.cfg.side.iter().map(|s| s.target.trim_start_matches("C:\\").to_string()).collect::<String>();
+        a.build();
+        // pulled below the last one
+        let r = |a: &App, i: usize| a.spot_rect(crate::menu::Spot::Cell(a.menu.cells.iter().position(|c| c.what == What::Side(i)).unwrap()));
+        let (from, to) = (r(&a, 0), r(&a, 4));
+        a.menu_mouse(WM_MOUSEMOVE, from.x + 9.0, from.y + 9.0);
+        a.menu_mouse(WM_LBUTTONDOWN, from.x + 9.0, from.y + 9.0);
+        a.menu_mouse(WM_MOUSEMOVE, from.x + 9.0, from.y + 30.0);
+        a.menu_mouse(WM_LBUTTONUP, to.x + 9.0, to.bottom() - 2.0);
+        assert_eq!(names(&a), "-b-ca");
+        assert!(a.menu.drag.is_none() && !a.fx.iter().any(|x| matches!(x, Fx::Go(_))), "nothing starts");
+        // far away: nothing happens
+        a.build();
+        let from = r(&a, 1);
+        a.menu_mouse(WM_LBUTTONDOWN, from.x + 9.0, from.y + 9.0);
+        a.menu_mouse(WM_MOUSEMOVE, from.x + 9.0, from.y + 30.0);
+        a.menu_mouse(WM_LBUTTONUP, -900.0, from.y);
+        assert_eq!(names(&a), "-b-ca");
+        // the second line of two alike goes, not the first
+        a.do_act(Act::SideDrop(2, "-".into()));
+        assert_eq!(names(&a), "-bca");
+        // one that stands somewhere else by now is left alone
+        a.do_act(Act::SideDrop(1, "C:\\c".into()));
+        a.do_act(Act::SideMove(0, "C:\\b".into(), 3));
+        a.do_act(Act::side(2, &a.cfg.side[1].clone(), |s| s.name = "falsch".into()));
+        a.do_act(Act::side(1, &a.cfg.side[1].clone(), |s| (s.name, s.glyph, s.color) = ("Neu".into(), "zwei".into(), Some(0xFF12_3456))));
+        assert_eq!(names(&a), "-bca");
+        assert!(a.cfg.side[1].name == "Neu" && a.cfg.side[1].glyph.is_empty() && a.cfg.side[1].color == Some(0x12_3456) && a.cfg.side[2].name.is_empty(), "{:?}", a.cfg.side);
+    }
+    #[test]
+    fn ending_programs_asks_if_wanted() {
+        let mut a = demo(0);
+        let goes = |a: &App| a.fx.iter().any(|x| matches!(x, Fx::Power(..)));
+        a.do_act(Act::Power(PowerDo::Restart, false));
+        assert!(goes(&a), "as before");
+        a.fx.clear();
+        a.cfg.power_ask = true;
+        a.build();
+        a.do_act(Act::Power(PowerDo::Restart, false));
+        assert!(!goes(&a) && a.popup.items.len() == 2 && matches!(a.popup.items[1].act, Act::Cancel));
+        let yes = a.popup.items[0].act.clone();
+        a.do_act(yes);
+        assert!(goes(&a));
+        a.fx.clear();
+        // locking ends nothing
+        a.do_act(Act::Power(PowerDo::Lock, false));
+        assert!(goes(&a));
+        // chosen away; never all of them
+        a.cfg.power_hide = vec![PowerDo::Shutdown];
+        let has = |a: &App, p: PowerDo| crate::menu::power_items(&a.cfg).iter().any(|i| matches!(i.act, Act::Power(q, _) if q == p));
+        assert!(!has(&a, PowerDo::Shutdown) && has(&a, PowerDo::Restart));
+        a.cfg.power_hide = vec![PowerDo::Lock, PowerDo::SignOut, PowerDo::Sleep, PowerDo::Hibernate, PowerDo::Restart, PowerDo::Shutdown];
+        assert!(has(&a, PowerDo::Shutdown));
+    }
+    #[test]
+    fn hits_in_the_wanted_order_and_number() {
+        let mut a = demo(0);
+        a.apps = (0..20).map(|i| apps::App { target: format!("e{i}.lnk"), name: format!("Einstellung {i}"), key: format!("einstellung {i}"), folder: String::new(), aumid: String::new() }).collect();
+        a.cfg.find_files = false;
+        a.cfg.find_web = true;
+        a.menu.q = Field::with("einstellung");
+        let kinds = |a: &App| a.menu.cells.iter().filter_map(|c| match &c.what { What::Hit(h) => Some(format!("{h:?}")), _ => None }).collect::<Vec<_>>();
+        a.build();
+        let first = kinds(&a);
+        let programs = |v: &[String]| v.iter().filter(|s| s.contains(".lnk")).count();
+        assert!(programs(&first) == 8 && first[0].contains(".lnk"), "{first:?}");
+        a.cfg.find_count = 3;
+        a.cfg.find_order = vec![Part::Web, Part::Settings, Part::Files, Part::Install, Part::Apps];
+        a.build();
+        let v = kinds(&a);
+        assert!(programs(&v) == 3 && !v[0].contains(".lnk") && v.last().unwrap().contains(".lnk"), "{v:?}");
+    }
     #[test]
     fn a_full_side_bar_folds_out() {
         for l in [Layout::Grid, Layout::Hub, Layout::Compact] {
             for n in [0usize, 1, 5, 12, 13, 14, 30, 60] {
                 let mut a = demo(0);
                 a.cfg.layout = l;
-                a.cfg.side = (0..n).map(|i| crate::cfg::Side { target: if i % 5 == 4 { "-".into() } else { format!("C:\\p{i}.exe") }, name: String::new(), menu: false }).collect();
+                (a.cfg.side_size, a.cfg.side_gap) = [(20, 0), (28, 24), (16, 3)][n % 3];
+                a.cfg.side = (0..n).map(|i| crate::cfg::Side { target: if i % 5 == 4 { "-".into() } else { format!("C:\\p{i}.exe") }, ..Default::default() }).collect();
                 a.build();
                 let p = a.menu.panes[2].r;
                 let shown: Vec<_> = a.menu.cells.iter().filter(|c| matches!(c.what, What::Side(_))).collect();
@@ -2483,7 +2691,7 @@ mod tests {
         a.build();
         assert!(a.page() == 0);
         // a key ends dragging
-        a.menu.drag = Some(crate::menu::Drag { from: at(0, 0), cell: 0, to: None, x: 0.0, y: 0.0, mark: Default::default() });
+        a.menu.drag = Some(crate::menu::Drag { from: at(0, 0), side: None, cell: 0, to: None, x: 0.0, y: 0.0, mark: Default::default() });
         a.menu_key(VK_F2);
         assert!(a.menu.drag.is_none());
     }

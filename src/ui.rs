@@ -45,7 +45,7 @@ pub fn contrast(a: Color, b: Color) -> f32 {
     x.max(y) / x.min(y)
 }
 /// Moves `c` towards white or black until it is readable on `on`.
-fn readable(c: Color, on: Color, want: f32) -> Color {
+pub fn readable(c: Color, on: Color, want: f32) -> Color {
     let to = if on.lum() < 0.18 { hex(0xFFFFFF) } else { hex(0) };
     (0..=20).map(|i| c.mix(to, i as f32 / 20.0)).find(|k| contrast(*k, on) >= want).unwrap_or(to)
 }

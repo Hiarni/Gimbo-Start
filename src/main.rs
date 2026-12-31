@@ -22,6 +22,7 @@ mod say;
 mod search;
 mod settings;
 mod shellmenu;
+mod signs;
 mod symbol;
 mod taskbar;
 mod ui;

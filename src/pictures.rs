@@ -519,6 +519,92 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
             s.save(&name("leiste"))?;
         }
 
+        // the side bar in five ways, the last one put together by hand
+        if want("stile") {
+            let mut a = fresh()?;
+            let (w, h) = (1240.0, 500.0);
+            let mut s = wall(&mut a, w, h, 3)?;
+            let z = 0.62;
+            let mut x = 20.0;
+            for i in 0..5 {
+                let mut a = fresh()?;
+                a.cfg.pins[0].items.truncate(13);
+                a.cfg.rows = 13;
+                (a.cfg.side_form, a.cfg.side_tone) = [(Form::Plain, SideTone::Accent), (Form::Plain, SideTone::Colourful), (Form::Tint, SideTone::Colourful), (Form::Tile, SideTone::Colourful), (Form::Circle, SideTone::Colourful)][i];
+                a.cfg.color = Some([0x1E1F24, 0x16233A, 0x24202E, 0x14231F, 0x2A1E22][i]);
+                a.cfg.side_place = [SidePlace::End, SidePlace::Middle, SidePlace::End, SidePlace::Start, SidePlace::End][i];
+                if i == 4 {
+                    let one = |t: &str, name: &str, g: char, c: u32, f: Form| Side { target: format!("known:{t}"), name: name.into(), glyph: g.into(), color: Some(c), form: Some(f), ..Default::default() };
+                    a.cfg.side_names = true;
+                    a.cfg.side = vec![
+                        one("documents", tr("Arbeit", "Work"), '\u{E943}', 0x4CC2FF, Form::Tile),
+                        one("pictures", tr("Reise", "Trips"), '\u{E709}', 0xFFD257, Form::Circle),
+                        one("music", tr("Musik", "Music"), '\u{E7F6}', 0xFF7A90, Form::Circle),
+                        side("-"),
+                        one("downloads", tr("Neues", "New"), '\u{EB51}', 0x6CCB5F, Form::Tint),
+                        one("network", tr("Zuhause", "Home"), '\u{E80F}', 0xF5A550, Form::Tint),
+                        side("-"),
+                        side("known:settings"),
+                    ];
+                }
+                a.mtheme = ui::Theme::menu(&a.cfg);
+                let mut m = a.picture_of_menu(Z * z, 660.0).ok_or("menu")?;
+                s.put(&mut m, x, (h - a.menu.hgt * z) / 2.0, radius(&a) * z, a.border(), a.cfg.glass);
+                x += a.menu.w * z + 16.0;
+            }
+            s.save(&name("stile"))?;
+        }
+
+        // the same menu with as little in it as wanted
+        if want("teile") {
+            let mut a = fresh()?;
+            let (w, h) = (1290.0, 560.0);
+            let mut s = wall(&mut a, w, h, 0)?;
+            let mut x = 34.0;
+            for i in 0..3 {
+                let mut a = fresh()?;
+                a.cfg.rows = 9;
+                a.cfg.pins[0].items.truncate(if i == 0 { 10 } else { 9 });
+                match i {
+                    0 => {
+                        (a.cfg.all_button, a.cfg.power_button, a.cfg.side_bar) = (false, false, false);
+                        a.cfg.search_box = SearchBox::Typing;
+                    }
+                    1 => {
+                        (a.cfg.all_button, a.cfg.row_gap, a.cfg.width) = (false, 8, 115);
+                    }
+                    _ => {
+                        a.cfg.layout = Layout::Grid;
+                        a.cfg.pins[0].items = a.apps.iter().take(15).map(|p| Pin { target: p.target.clone(), ..Default::default() }).collect();
+                        (a.cfg.columns, a.cfg.icon) = (5, 32);
+                        a.cfg.width = 90;
+                        (a.cfg.all_button, a.cfg.power_button, a.cfg.show_user, a.cfg.side_bar) = (false, false, false, false);
+                    }
+                }
+                let mut m = a.demo_menu(520.0)?;
+                s.put(&mut m, x, (h - a.menu.hgt) / 2.0, radius(&a), a.border(), a.cfg.glass);
+                x += a.menu.w + 30.0;
+            }
+            s.save(&name("teile"))?;
+        }
+
+        // choosing the sign of an entry
+        if want("sammlung") {
+            let mut a = fresh()?;
+            (a.cfg.side_form, a.cfg.side_tone) = (Form::Tint, SideTone::Colourful);
+            a.cfg.pins[0].items.truncate(12);
+            let e = &mut a.cfg.side[2];
+            (e.name, e.glyph, e.color, e.form) = (tr("Projekte", "Projects").into(), "\u{E943}".into(), Some(0x4CC2FF), Some(Form::Tile));
+            a.mtheme = ui::Theme::menu(&a.cfg);
+            a.theme = ui::Theme::from(&a.cfg);
+            a.open_entry(2);
+            // (once to know where it is, once more there)
+            a.picture_of_page(3, 1064.0, 900.0, Z).ok_or("page")?;
+            let mut s = a.picture_again().ok_or("page")?;
+            let (w, h) = (s.w as u32, s.h as u32);
+            save_png(&name("sammlung"), w, h, s.px()).map_err(|e| e.to_string())?;
+        }
+
         // with one of the contrast themes of Windows
         if want("kontrast") {
             ui::CONTRAST.store(2, std::sync::atomic::Ordering::Relaxed);

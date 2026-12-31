@@ -35,6 +35,11 @@ choice!(Middle { Nothing, AllApps, Settings, TaskManager, Windows } Settings);
 choice!(PowerDo { Menu, Shutdown, Restart, Sleep, Hibernate, Lock, SignOut } Menu);
 choice!(Lang { Auto, De, En } Auto);
 choice!(Updates { Auto, Notify, Off } Notify);
+choice!(Form { Plain, Tint, Tile, Circle } Plain);
+choice!(SideTone { Text, Accent, Colourful, Custom } Text);
+choice!(SidePlace { Auto, Start, Middle, End } Auto);
+choice!(SearchBox { Always, Typing } Always);
+choice!(Part { Apps, Settings, Install, Files, Web } Apps);
 choice!(Engine { DuckDuckGo, Google, Bing, Startpage, Ecosia } DuckDuckGo);
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, Default)]
@@ -112,6 +117,41 @@ pub struct Side {
     /// a folder that opens as a menu instead of in the Explorer
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub menu: bool,
+    /// a sign of Windows' icon font in place of its own icon
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub glyph: String,
+    /// own picture: a file, or `ORIGINAL`
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    /// own colour and form; None = as the whole bar
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub form: Option<Form>,
+}
+/// The coloured icon Windows gives the entry, whatever the bar looks like.
+pub const ORIGINAL: &str = "original";
+impl Side {
+    pub fn is_line(&self) -> bool {
+        self.target == "-"
+    }
+    /// The sign chosen for it.
+    pub fn sign(&self) -> Option<char> {
+        self.glyph.chars().next()
+    }
+    pub fn is_own(&self) -> bool {
+        !self.glyph.is_empty() || !self.icon.is_empty() || self.color.is_some() || self.form.is_some()
+    }
+    /// Its icon as at the beginning; the name stays.
+    pub fn plain(&mut self) {
+        self.glyph.clear();
+        self.icon.clear();
+        (self.color, self.form) = (None, None);
+    }
+}
+/// The icon font keeps its signs in the private area.
+pub fn is_sign(c: char) -> bool {
+    ('\u{E000}'..='\u{F8FF}').contains(&c)
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -149,6 +189,27 @@ pub struct Config {
     pub mark_new: bool,
     pub show_user: bool,
     pub mono_icons: bool,
+    /// which of the fixed parts of the menu are there
+    pub side_bar: bool,
+    pub power_button: bool,
+    pub page_button: bool,
+    pub row_arrow: bool,
+    pub search_box: SearchBox,
+    /// added to the height of a row
+    pub row_gap: u32,
+    /// percent of the usual width
+    pub width: u32,
+    /// how the side bar looks
+    pub side_form: Form,
+    pub side_tone: SideTone,
+    pub side_color: u32,
+    pub side_size: u32,
+    pub side_gap: u32,
+    pub side_place: SidePlace,
+    pub side_names: bool,
+    /// programs the list leaves out; the search still finds them unless told otherwise
+    pub hidden: Vec<String>,
+    pub find_hidden: bool,
 
     pub pins: Vec<Group>,
     pub pages: Vec<Page>,
@@ -168,6 +229,9 @@ pub struct Config {
     /// programs winget could install
     pub find_install: bool,
     pub engine: Engine,
+    /// in which order the groups of hits come, and how many programs
+    pub find_order: Vec<Part>,
+    pub find_count: u32,
     pub folders: Vec<String>,
     pub bangs: Vec<Bang>,
     /// what is chosen in the search is shown beside the menu
@@ -189,6 +253,17 @@ pub struct Config {
     pub quiet_fullscreen: bool,
     pub middle: Middle,
     pub power: PowerDo,
+    /// left out of the choices of the power button
+    pub power_hide: Vec<PowerDo>,
+    pub power_ask: bool,
+    /// the mouse wheel on the start button changes the volume
+    pub wheel_volume: bool,
+    /// pointing at the start button opens the menu, after so many milliseconds
+    pub hover_open: bool,
+    pub hover_ms: u32,
+    /// the menu opens where it was left: on that page, and in the list of all programs
+    pub last_page: bool,
+    pub last_view: bool,
 
     pub lang: Lang,
     pub updates: Updates,
@@ -230,6 +305,22 @@ impl Default for Config {
             mark_new: true,
             show_user: true,
             mono_icons: true,
+            side_bar: true,
+            power_button: true,
+            page_button: true,
+            row_arrow: true,
+            search_box: SearchBox::Always,
+            row_gap: 0,
+            width: 100,
+            side_form: Form::Plain,
+            side_tone: SideTone::Text,
+            side_color: 0xF5A550,
+            side_size: 20,
+            side_gap: 0,
+            side_place: SidePlace::Auto,
+            side_names: false,
+            hidden: Vec::new(),
+            find_hidden: true,
             pins: Vec::new(),
             pages: Vec::new(),
             widgets: Vec::new(),
@@ -243,6 +334,8 @@ impl Default for Config {
             find_windows: true,
             find_install: false,
             engine: Engine::DuckDuckGo,
+            find_order: Part::ALL.to_vec(),
+            find_count: 8,
             bangs: Vec::new(),
             peek: false,
             folders: ["desktop", "documents", "downloads", "pictures", "music", "videos"].map(|k| format!("known:{k}")).to_vec(),
@@ -260,6 +353,13 @@ impl Default for Config {
             quiet_fullscreen: false,
             middle: Middle::Settings,
             power: PowerDo::Menu,
+            power_hide: Vec::new(),
+            power_ask: false,
+            wheel_volume: false,
+            hover_open: false,
+            hover_ms: 400,
+            last_page: true,
+            last_view: false,
             lang: Lang::Auto,
             updates: Updates::Notify,
             update_hint: true,
@@ -279,6 +379,17 @@ impl Config {
         self.rows = self.rows.clamp(6, 24);
         self.columns = self.columns.clamp(3, 10);
         self.gap = self.gap.min(60);
+        self.row_gap = self.row_gap.min(20);
+        self.width = self.width.clamp(90, 180);
+        self.side_size = self.side_size.clamp(16, 28);
+        self.side_gap = self.side_gap.min(24);
+        self.find_count = self.find_count.clamp(3, 20);
+        self.hover_ms = self.hover_ms.clamp(100, 1500);
+        let mut seen = Vec::new();
+        self.find_order.retain(|p| !seen.contains(p) && { seen.push(*p); true });
+        self.find_order.extend(Part::ALL.iter().filter(|p| !seen.contains(p)));
+        self.power_hide.retain(|p| *p != PowerDo::Menu);
+        self.hidden.retain(|t| !t.is_empty());
         let mut ids = Vec::new();
         self.pages.retain(|p| p.id != 0 && !ids.contains(&p.id) && ids.len() < MAX_PAGES && { ids.push(p.id); true });
         for g in &mut self.pins {
@@ -303,8 +414,32 @@ impl Config {
         self.bangs.truncate(50);
         self.side.retain(|p| !p.target.is_empty());
         self.side.truncate(MAX_SIDE);
+        for s in &mut self.side {
+            // one sign of the font, nothing else
+            s.glyph = s.glyph.chars().next().filter(|c| is_sign(*c)).map(String::from).unwrap_or_default();
+            s.color = s.color.map(|c| c & 0xFF_FFFF);
+        }
     }
 
+    pub fn is_hidden(&self, target: &str) -> bool {
+        self.hidden.iter().any(|t| t.eq_ignore_ascii_case(target))
+    }
+    pub fn hide(&mut self, target: &str, on: bool) {
+        self.hidden.retain(|t| !t.eq_ignore_ascii_case(target));
+        if on {
+            self.hidden.push(target.into());
+        }
+    }
+    /// Puts an entry of the side bar before place `to` of the list as it was.
+    pub fn move_side(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.side.len() || to == from || to == from + 1 {
+            return false;
+        }
+        let s = self.side.remove(from);
+        let to = if to > from { to - 1 } else { to };
+        self.side.insert(to.min(self.side.len()), s);
+        true
+    }
     pub fn is_pinned(&self, target: &str) -> bool {
         self.all_pins().any(|p| p.target.eq_ignore_ascii_case(target))
     }
@@ -648,6 +783,9 @@ pub struct Usage {
     pub update_answered: u64,
     /// the newer version found, for after a restart
     pub update_found: String,
+    /// where the menu was left
+    pub page: u32,
+    pub all: bool,
     /// could not be read: not to be overwritten
     #[serde(skip)]
     pub locked: bool,
@@ -796,6 +934,30 @@ mod tests {
         assert!(c.pins[1].pages.is_empty() && c.pins[2].pages == [q]);
         while c.add_page("n").is_some() {}
         assert_eq!(c.pages.len(), MAX_PAGES);
+    }
+    #[test]
+    fn entries_move_in_the_side_bar() {
+        let all = |v: &str| Config { side: v.chars().map(|c| Side { target: c.into(), ..Default::default() }).collect(), ..Default::default() };
+        for (from, to, want) in [(0, 2, "bacd"), (0, 4, "bcda"), (3, 0, "dabc"), (1, 1, "abcd"), (1, 2, "abcd"), (9, 0, "abcd"), (0, 99, "bcda")] {
+            let mut c = all("abcd");
+            let moved = c.move_side(from, to);
+            let now: String = c.side.iter().map(|s| s.target.as_str()).collect();
+            assert!(now == want && moved == (want != "abcd"), "{from} {to}: {now}");
+        }
+    }
+    #[test]
+    fn a_file_of_the_first_version_looks_the_same() {
+        let mut c: Config = serde_json::from_str(r#"{"side":[{"target":"known:downloads","name":"","menu":false},{"target":"-"}],"mono_icons":true}"#).unwrap();
+        c.tidy();
+        assert!(c.side.len() == 2 && !c.side[0].is_own() && c.side[1].is_line());
+        assert!(c.side_bar && c.power_button && c.all_button && !c.wheel_volume && !c.hover_open && !c.power_ask && !c.side_names && c.hidden.is_empty());
+        assert_eq!((c.row_gap, c.width, c.side_gap, c.find_count, c.side_form, c.side_tone), (0, 100, 0, 8, Form::Plain, SideTone::Text));
+        assert_eq!(c.find_order, Part::ALL);
+        // values from somewhere else
+        (c.width, c.side_size, c.hover_ms, c.find_count, c.find_order) = (9999, 0, 0, 0, vec![Part::Web, Part::Web]);
+        c.tidy();
+        assert_eq!((c.width, c.side_size, c.hover_ms, c.find_count), (180, 16, 100, 3));
+        assert!(c.find_order.len() == Part::ALL.len() && c.find_order[0] == Part::Web);
     }
     #[test]
     fn odd_values_are_put_right() {
