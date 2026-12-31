@@ -218,13 +218,10 @@ pub fn peek<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 impl App {
     pub fn new(main: HWND, l: Loaded) -> windows::core::Result<App> {
         let kept = keep_of(&l.cfg);
-        // the very first start may have ended before there was anything to pin
-        let fresh = l.fresh || !l.locked && !l.cfg.first_done && l.cfg.pins.is_empty();
+        let usage = Usage::load();
+        let fresh = first_time(&l, &usage);
         let cfg = l.cfg;
-        util::set_german(match cfg.lang {
-            Lang::Auto => util::windows_is_german(),
-            l => l == Lang::De,
-        });
+        speak(cfg.lang);
         Ok(App {
             main,
             undo: Vec::new(),
@@ -232,7 +229,7 @@ impl App {
             locked: l.locked,
             unsaved: false,
             fresh,
-            usage: Usage::load(),
+            usage,
             apps: Vec::new(),
             ready: false,
             tasks: Vec::new(),
@@ -582,10 +579,7 @@ impl App {
 
     /// Takes the settings over into everything that runs.
     pub fn apply(&mut self) {
-        util::set_german(match self.cfg.lang {
-            Lang::Auto => util::windows_is_german(),
-            l => l == Lang::De,
-        });
+        speak(self.cfg.lang);
         self.mtheme = Theme::menu(&self.cfg);
         self.theme = Theme::from(&self.cfg);
         if !self.demo {
@@ -1280,7 +1274,8 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             WM_KEYDOWN => {
                 let vk = VIRTUAL_KEY(w.0 as u16);
                 with(|a| {
-                    a.popup.space = false;
+                    // held down, the space bar is still the one that chose
+                    a.popup.space &= vk == VK_SPACE && l.0 >> 30 & 1 == 1;
                     if a.popup.shown { a.popup_key(vk) } else { a.menu_key(vk) }
                 });
             }
@@ -1698,6 +1693,20 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
     }
 }
 
+/// Is there still something to be pinned at the start? The very first one may have ended before the
+/// programs were read; whoever has seen them took the pins off.
+fn first_time(l: &Loaded, u: &Usage) -> bool {
+    l.fresh || !l.locked && !l.cfg.first_done && l.cfg.pins.is_empty() && u.seen.is_empty() && !u.locked
+}
+
+/// The language of everything shown from now on.
+pub fn speak(l: Lang) {
+    util::set_german(match l {
+        Lang::Auto => util::windows_is_german(),
+        l => l == Lang::De,
+    });
+}
+
 /// When a picture was last changed; on the network nobody asks, that may take long.
 fn stamp(p: &str) -> u128 {
     let f = util::expand(p);
@@ -1799,9 +1808,12 @@ mod tests {
         (a.popup.shown, a.popup.items, a.popup.active) = (true, vec![Item::new(' ', "x", Act::RenameGroup(0))], Some(0));
         a.popup_key(VK_SPACE);
         a.popup.shown = false;
+        // held down for a while
+        a.menu_char(32);
         a.menu_char(32);
         a.finish_rename(true);
         assert_eq!(a.cfg.pins[0].name, "Arbeit");
+        a.popup.space = false;
         // the next one is text again
         a.do_act(Act::RenameGroup(0));
         a.menu_char(32);
@@ -1885,15 +1897,21 @@ mod tests {
     }
     #[test]
     fn a_first_start_that_ended_early() {
-        let load = |c: Config, locked| App::new(HWND::default(), crate::cfg::Loaded { cfg: c, locked, fresh: false }).unwrap();
-        let mut a = load(Config::default(), false);
-        a.demo = true;
-        assert!(a.fresh && !load(Config::default(), true).fresh);
+        let first = |c: Config, locked, seen: bool| {
+            let mut u = Usage::default();
+            if seen {
+                u.seen.insert("paint.lnk".into(), 1);
+            }
+            first_time(&Loaded { cfg: c, locked, fresh: false }, &u)
+        };
+        assert!(first(Config::default(), false, false) && !first(Config::default(), true, false));
+        // whoever wants no pins keeps it that way
+        assert!(!first(Config::default(), false, true) && !first(Config { first_done: true, ..Default::default() }, false, false));
+        let mut a = demo(0);
+        (a.usage, a.fresh) = (Usage::default(), true);
         *a.scanned.lock().unwrap() = Some((vec![store("Paint", "", "paint.lnk")], true));
         a.scan_done();
         assert!(a.cfg.is_pinned("paint.lnk") && a.cfg.first_done);
-        // whoever wants no pins keeps it that way
-        assert!(!load(Config { first_done: true, ..Default::default() }, false).fresh);
     }
     #[test]
     fn a_drag_stays_with_its_entry() {

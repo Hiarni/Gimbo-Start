@@ -87,6 +87,8 @@ pub fn send(h: HWND, path: &str) -> bool {
 /// Tells that nothing was pinned: once, however many files were chosen.
 pub fn failed() {
     util::log("--pin: not pinned");
+    // nobody has set the language here yet
+    crate::app::speak(crate::cfg::load().cfg.lang);
     unsafe {
         let m = CreateMutexW(None, true, w!("Local\\GimboStart-pin-failed"));
         if m.is_err() || GetLastError() == ERROR_ALREADY_EXISTS {

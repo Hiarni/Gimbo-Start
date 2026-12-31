@@ -1472,7 +1472,7 @@ impl App {
 
     pub fn menu_char(&mut self, u: u16) {
         // the space that chose something in the small menu is no text
-        if std::mem::take(&mut self.popup.space) && u == 32 {
+        if self.popup.space && u == 32 {
             return;
         }
         if let Some((_, f)) = &mut self.menu.rename {

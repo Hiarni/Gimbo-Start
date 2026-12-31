@@ -153,13 +153,15 @@ fn tidy(v: &mut Vec<App>) {
     v.sort_by(|a, b| a.key.cmp(&b.key).then_with(|| a.target.len().cmp(&b.target.len())));
     let mut seen = HashSet::new();
     v.retain(|a| seen.insert((a.key.clone(), a.folder.clone())));
-    // alone in its folder, or the folder is named like the program: no folder needed
+    // alone in its folder: no folder needed, unless another program has the same name
     let mut count: HashMap<String, usize> = HashMap::new();
+    let mut names: HashMap<String, usize> = HashMap::new();
     for a in v.iter() {
         *count.entry(a.folder.clone()).or_default() += 1;
+        *names.entry(a.key.clone()).or_default() += 1;
     }
     for a in v.iter_mut() {
-        if !a.folder.is_empty() && count[&a.folder] == 1 {
+        if !a.folder.is_empty() && count[&a.folder] == 1 && names[&a.key] == 1 {
             a.folder.clear();
         }
     }
@@ -246,6 +248,12 @@ mod tests {
         let mut v = vec![a("Zed", "", "u\\Zed.lnk"), a("Alpha", "Alpha Suite", "c\\Alpha.lnk"), a("Zed", "", "common\\Zed.lnk"), a("B1", "B", "1"), a("B2", "B", "2")];
         tidy(&mut v);
         assert_eq!(v.iter().map(|a| (a.name.as_str(), a.folder.as_str())).collect::<Vec<_>>(), [("Alpha", ""), ("B1", "B"), ("B2", "B"), ("Zed", "")]);
+    }
+    #[test]
+    fn the_same_name_keeps_its_folder() {
+        let mut v = vec![a("Konfiguration", "Produkt A", "1"), a("Konfiguration", "Produkt B", "2")];
+        tidy(&mut v);
+        assert_eq!(v.iter().map(|a| a.folder.as_str()).collect::<Vec<_>>(), ["Produkt A", "Produkt B"]);
     }
     #[test]
     fn targets() {
