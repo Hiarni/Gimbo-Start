@@ -606,7 +606,7 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
         }
 
         // further down in the settings
-        for (n, page, label) in [("knoepfe", 0, tr("Knopf „Alle Programme“", "Button “All programs”")), ("treffer", 4, tr("Höchstens so viele Programme", "At most this many programs")), ("einaus", 5, tr("Mausrad ändert die Lautstärke", "The wheel changes the volume"))] {
+        for (n, page, label) in [("knoepfe", 0, ("Knopf „Alle Programme“", "Button “All programs”")), ("ausgeblendet", 0, ("Häufig verwendete zeigen", "Show most used")), ("treffer", 4, ("Höchstens so viele Programme", "At most this many programs")), ("einaus", 5, ("Mausrad ändert die Lautstärke", "The wheel changes the volume"))] {
             if want(n) {
                 let mut a = fresh()?;
                 a.cfg.pins[0].items.truncate(12);
@@ -616,7 +616,8 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
                 a.mtheme = ui::Theme::menu(&a.cfg);
                 a.theme = ui::Theme::from(&a.cfg);
                 a.picture_of_page(page, 1064.0, 721.0, Z).ok_or("page")?;
-                a.scroll_to(label).ok_or(label)?;
+                // (the language is known only now)
+                a.scroll_to(tr(label.0, label.1)).ok_or(label.0)?;
                 let mut s = a.picture_again().ok_or("page")?;
                 let (w, h) = (s.w as u32, s.h as u32);
                 save_png(&name(n), w, h, s.px()).map_err(|e| e.to_string())?;

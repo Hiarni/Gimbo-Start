@@ -12,6 +12,36 @@
 
 </div>
 
+## 1.1.0
+
+- **Side bar designed freely:** six ready styles, plus colour, size, spacing, place and, if you like, names beside the icons
+- **Every entry by itself:** name, colour, shape and an icon from a searchable collection, from a picture or from a program; order by dragging, web sites work now too
+- **Hide buttons:** “All programs”, power, account, side bar, plus and row arrow each have a switch, and the search box can wait until you type
+- **Hide programs** that are in the way in “All programs”
+- **Adjust the power choices:** show only what you need, with a question before shutting down if you like
+- **Width and row spacing** of the menu can be set
+- **Arrange the search results** and choose the number of programs
+- **Mouse wheel on the Start button** sets the volume, if switched on
+- **Open by pointing** at the Start button, if switched on
+- **Page chosen last:** the menu opens where you left it, can be switched off
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Start@main/docs/badges/fix-en-7.svg" alt="7 bug fixes – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Start_button-E0A030?style=flat-square" alt="Start button"></picture> | No coloured box around the symbol any more: only Windows’ symbol is painted over, the taskbar around it stays real, on colourful backgrounds too |
+| <picture><img src="https://img.shields.io/badge/Start_button-E0A030?style=flat-square" alt="Start button"></picture> | The highlight has the size and colour of the programs beside it, in the light theme too |
+| <picture><img src="https://img.shields.io/badge/Start_button-E0A030?style=flat-square" alt="Start button"></picture> | A click at the very left edge no longer opens Windows’ Start menu |
+| <picture><img src="https://img.shields.io/badge/Menu-3B82F6?style=flat-square" alt="Menu"></picture> | “List and tiles” fits on the screen even with many columns and a large scale |
+| <picture><img src="https://img.shields.io/badge/Menu-3B82F6?style=flat-square" alt="Menu"></picture> | If the file of a custom icon is gone, the usual icon of the program appears instead of a grey box |
+| <picture><img src="https://img.shields.io/badge/Pins-10B981?style=flat-square" alt="Pins"></picture> | What you pin in the Explorer lands on the page the menu opens with |
+| <picture><img src="https://img.shields.io/badge/Data-8B5CF6?style=flat-square" alt="Data"></picture> | If the counters for most used programs are locked by another program, they are saved a little later instead of not at all |
+
+</details>
+
 ## 1.0.0
 
 - **Search finds more:** open windows to go back to, conversions such as `5 km in mi` and, if you like, programs to install through winget, always asking first

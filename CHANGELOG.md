@@ -12,6 +12,36 @@
 
 </div>
 
+## 1.1.0
+
+- **Symbolleiste frei gestaltbar:** sechs fertige Stile, dazu Farbe, Größe, Abstand, Platz und auf Wunsch Namen neben den Symbolen
+- **Jeder Eintrag für sich:** Name, Farbe, Form und Symbol aus einer Sammlung mit Suche, aus einem Bild oder von einem Programm; Reihenfolge durch Ziehen, Webseiten gehen jetzt auch
+- **Knöpfe ausblenden:** „Alle Programme“, Ein/Aus, Konto, Symbolleiste, Plus und Zeilenpfeil haben je einen Schalter, das Suchfeld kann warten, bis du tippst
+- **Programme ausblenden**, die in „Alle Programme“ stören
+- **Ein/Aus-Auswahl anpassen:** nur zeigen, was du brauchst, auf Wunsch mit Nachfrage vor dem Herunterfahren
+- **Breite und Zeilenabstand** des Menüs sind einstellbar
+- **Suchtreffer ordnen** und die Zahl der Programme wählen
+- **Mausrad auf dem Startknopf** regelt auf Wunsch die Lautstärke
+- **Öffnen beim Zeigen** auf den Startknopf, wenn eingeschaltet
+- **Zuletzt gewählte Seite:** Das Menü öffnet dort, wo du es verlassen hast, abschaltbar
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Start@main/docs/badges/fix-de-7.svg" alt="7 Fehlerbehebungen – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Startknopf-E0A030?style=flat-square" alt="Startknopf"></picture> | Kein farbiger Kasten mehr um das Symbol: Nur das Symbol von Windows wird übermalt, die Taskleiste ringsum bleibt echt, auch auf buntem Grund |
+| <picture><img src="https://img.shields.io/badge/Startknopf-E0A030?style=flat-square" alt="Startknopf"></picture> | Die Hervorhebung ist so groß und so gefärbt wie bei den Programmen daneben, auch im hellen Design |
+| <picture><img src="https://img.shields.io/badge/Startknopf-E0A030?style=flat-square" alt="Startknopf"></picture> | Ein Klick ganz am linken Rand öffnet nicht mehr das Startmenü von Windows |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-3B82F6?style=flat-square" alt="Menü"></picture> | „Liste und Kacheln“ passt auch mit vielen Spalten und großer Darstellung auf den Bildschirm |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-3B82F6?style=flat-square" alt="Menü"></picture> | Fehlt die Datei eines eigenen Symbols, erscheint das normale Symbol des Programms statt eines grauen Felds |
+| <picture><img src="https://img.shields.io/badge/Anheften-10B981?style=flat-square" alt="Anheften"></picture> | Was du im Explorer anheftest, landet auf der Seite, mit der sich das Menü öffnet |
+| <picture><img src="https://img.shields.io/badge/Daten-8B5CF6?style=flat-square" alt="Daten"></picture> | Sind die Zähler für häufig verwendete Programme gerade gesperrt, werden sie etwas später gespeichert statt gar nicht |
+
+</details>
+
 ## 1.0.0
 
 - **Suche findet mehr:** offene Fenster zum Zurückholen, Umrechnen wie `5 km in mi`, auf Wunsch auch Programme zum Installieren über winget, immer mit Rückfrage

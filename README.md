@@ -8,7 +8,7 @@
 
 **Ein eigenes Startmenü für Windows, mit eigenem Symbol auf der Taskleiste.**
 
-Sechs Layouts · eigener Startknopf · schnelle Suche · Anheften und Gruppen · rund 1,6 MB groß · greift nicht in Windows ein
+Sechs Layouts · eigener Startknopf · schnelle Suche · Anheften und Gruppen · rund 1,7 MB groß · greift nicht in Windows ein
 
 ![Version](https://img.shields.io/github/v/release/Hiarni/Gimbo-Start?label=Version&color=c8963c)
 ![Windows](https://img.shields.io/badge/Windows-11-0078d4?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCcgZmlsbD0nd2hpdGUnPjxwYXRoIGQ9J00zIDNoMThhMSAxIDAgMCAxIDEgMXYxMmExIDEgMCAwIDEtMSAxaC03djJoM3YySDd2LTJoM3YtMkgzYTEgMSAwIDAgMS0xLTFWNGExIDEgMCAwIDEgMS0xem0xIDJ2MTBoMTZWNXonLz48L3N2Zz4%3D&logoColor=white)
@@ -67,6 +67,27 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 
 ![Seiten und Ordner](docs/screenshots/de/seiten.png)
 
+## Symbolleiste ganz nach deinem Geschmack
+
+![Fünf Symbolleisten: Akzent, Bunt, Hauch, Kacheln und eine frei zusammengestellte mit Namen](docs/screenshots/de/stile.png)
+
+- **Sechs fertige Stile** mit einem Klick: Fein, Akzent, Bunt, Hauch, Kacheln, Kreise. Farbe, Größe, Abstand und Platz der Symbole stellst du selbst ein, auf Wunsch stehen die Namen daneben.
+- **Jeder Eintrag für sich:** eigener Name, eigene Farbe und Form, dazu ein Symbol aus der Sammlung mit Suche, aus einem Bild oder von einem Programm.
+- **Reihenfolge durch Ziehen**, im Menü oder in den Einstellungen. Programme, Ordner, Webseiten, Orte von Windows und Trennlinien kommen mit einem Klick dazu.
+
+![Einen Eintrag der Symbolleiste gestalten: Name, Symbol aus der Sammlung, Farbe und Form](docs/screenshots/de/sammlung.png)
+
+## Nur zeigen, was du brauchst
+
+![Dasselbe Menü ohne Knöpfe und Suchfeld, mit mehr Platz zwischen den Zeilen und als schlichtes Raster](docs/screenshots/de/teile.png)
+
+- **Knöpfe ausblenden:** „Alle Programme“, Ein/Aus, Konto, Symbolleiste, das Plus neben den Reitern und der Pfeil am Ende der Zeile haben je einen Schalter. Was fehlt, erreichst du weiter per Rechtsklick.
+- **Suchfeld erst beim Tippen:** Es erscheint mit dem ersten Buchstaben.
+- **Programme ausblenden:** Was in „Alle Programme“ stört, verschwindet per Rechtsklick und lässt sich in den Einstellungen zurückholen.
+- **Platz:** Breite des Menüs und Abstand der Zeilen sind einstellbar.
+
+![Einstellungen: ausgeblendete Programme zurückholen, Seite beim Öffnen](docs/screenshots/de/ausgeblendet.png)
+
 ## Suchen und finden
 
 ![Offene Fenster, Umrechnen und Installieren in der Suche](docs/screenshots/de/finden.png)
@@ -74,6 +95,7 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 - **Offene Fenster** stehen bei den Treffern, Eingabe holt sie nach vorn.
 - **Umrechnen** beim Tippen: `5 km in mi`, `72 f in c`, `5 kw in ps`. Eingabe kopiert das Ergebnis.
 - **Installieren** über winget, wenn eingeschaltet.
+- **Reihenfolge der Treffer:** Programme, Einstellungen, Dateien und Websuche ordnest du selbst, auch die Zahl der Programme ist wählbar.
 
 ## Für alle bedienbar
 
@@ -91,17 +113,18 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 | **Anheften** | Per Rechtsklick oder Ziehen, auch Dateien, Ordner und Webseiten; eigenes Symbol je Anheftung, auch aus einem PNG oder JPG; Strg+Z nimmt Änderungen zurück |
 | **Im Explorer** | Rechtsklick → „An Gimbo Start anheften“ für Programme, Dateien, Ordner und Laufwerke; in den Einstellungen einzuschalten, in Windows 11 unter „Weitere Optionen anzeigen“ |
 | **Gruppen und Ordner** | Mit eigenem Namen, zuklappbar, auf Wunsch alles darin auf einmal starten |
-| **Alle Programme** | Von A bis Z mit ihren Ordnern; auf Wunsch die häufig verwendeten zuerst, neue tragen drei Tage lang einen Punkt |
+| **Alle Programme** | Von A bis Z mit ihren Ordnern; auf Wunsch die häufig verwendeten zuerst, neue tragen drei Tage lang einen Punkt; einzelne lassen sich ausblenden |
 | **Rechtsklick** | Als Administrator starten, im Ordner zeigen, zuletzt verwendete Dateien des Programms, Eigenschaften, deinstallieren |
 | **Suche** | Programme, Dateien, Windows-Einstellungen, Systemsteuerung und offene Fenster, verzeiht Tippfehler; rechnet, wandelt Einheiten um und startet Befehle; Dateivorschau daneben, wenn eingeschaltet |
 | **Gezielt suchen** | `!yt katzen` sucht direkt auf YouTube, `!` allein zeigt alle Kürzel, eigene kommen in den Einstellungen dazu; bei Dateien `ext:pdf`, `art:bild`, `größe:>10mb`, `geändert:woche` |
-| **Symbolleiste** | Ordner, Werkzeuge und Programme am Rand; Ordner klappen auf Wunsch als Menü auf; was keinen Platz hat, liegt hinter „…“ |
+| **Symbolleiste** | Ordner, Werkzeuge, Programme und Webseiten am Rand, frei gestaltbar; Ordner klappen auf Wunsch als Menü auf; was keinen Platz hat, liegt hinter „…“ |
 | **Aussehen** | Hell, Warm, Dunkel oder wie Windows, eigene Farben, Milchglas, durchsichtig oder deckend, Hintergrundbild, Größe 80 bis 200 % |
 | **Platz** | Am Startknopf, links, in der Mitte oder in der Bildschirmmitte, mit wählbarem Abstand; auf Wunsch der Startknopf auf allen Bildschirmen |
 | **Tasten** | Windows-Taste und Strg+Esc, beide abschaltbar; Kürzel wie Win+E bleiben; Alt+1 bis Alt+0 starten im Menü die ersten zehn Anheftungen; eigene Kürzel für Programme gelten überall |
-| **Maus** | Mittlere Taste auf dem Startknopf frei belegbar, rechte Taste zeigt das Schnellmenü von Windows (Win+X); in Vollbildspielen bleibt das Menü auf Wunsch zu |
+| **Beim Öffnen** | Beginnt mit der zuletzt gewählten Seite und auf Wunsch mit „Alle Programme“, wenn es zuletzt offen war |
+| **Maus** | Mittlere Taste auf dem Startknopf frei belegbar; auf Wunsch regelt das Mausrad dort die Lautstärke, und das Menü öffnet schon beim Zeigen; rechte Taste zeigt das Schnellmenü von Windows (Win+X); in Vollbildspielen bleibt das Menü auf Wunsch zu |
 | **Windows-Taskleiste** | Ausrichtung, Suche, Gruppieren, Sekunden in der Uhr und mehr an einem Ort |
-| **Ein/Aus** | Herunterfahren, neu starten, Energie sparen, sperren, abmelden |
+| **Ein/Aus** | Herunterfahren, neu starten, Energie sparen, Ruhezustand, sperren, abmelden; du wählst, was davon erscheint und ob vorher nachgefragt wird |
 | **Einstellungen** | Mit Suchfeld und Vorschau, die jede Änderung sofort zeigt |
 | **Sicherung** | Alle Einstellungen in einer Datei sichern und zurückholen; vor jedem Zurücksetzen und Wiederherstellen hebt Gimbo Start den Stand davor auf |
 | **Updates** | Automatisch, nur Hinweis oder aus; nur signierte Pakete |
@@ -119,6 +142,14 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 <tr>
 <td><img src="docs/screenshots/de/tasten.png" alt="Einstellungen: eigene Tastenkürzel"></td>
 <td><img src="docs/screenshots/de/leiste.png" alt="Volle Symbolleiste, der Rest hinter drei Punkten"></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/de/symbolleiste.png" alt="Einstellungen: Stile der Symbolleiste mit Vorschau"></td>
+<td><img src="docs/screenshots/de/knoepfe.png" alt="Einstellungen: Knöpfe und Teile einzeln ein- und ausschalten"></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/de/treffer.png" alt="Einstellungen: Reihenfolge und Zahl der Suchtreffer"></td>
+<td><img src="docs/screenshots/de/einaus.png" alt="Einstellungen: Mausrad, Öffnen beim Zeigen und Auswahl des Ein/Aus-Knopfs"></td>
 </tr>
 </table>
 

@@ -8,7 +8,7 @@
 
 **Your own Start menu for Windows, with your own symbol on the taskbar.**
 
-Six layouts · your own Start button · fast search · pins and groups · about 1.6 MB · does not patch Windows
+Six layouts · your own Start button · fast search · pins and groups · about 1.7 MB · does not patch Windows
 
 ![Version](https://img.shields.io/github/v/release/Hiarni/Gimbo-Start?label=Version&color=c8963c)
 ![Windows](https://img.shields.io/badge/Windows-11-0078d4?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCcgZmlsbD0nd2hpdGUnPjxwYXRoIGQ9J00zIDNoMThhMSAxIDAgMCAxIDEgMXYxMmExIDEgMCAwIDEtMSAxaC03djJoM3YySDd2LTJoM3YtMkgzYTEgMSAwIDAgMS0xLTFWNGExIDEgMCAwIDEgMS0xem0xIDJ2MTBoMTZWNXonLz48L3N2Zz4%3D&logoColor=white)
@@ -67,6 +67,27 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 
 ![Pages and folders](docs/screenshots/en/seiten.png)
 
+## A side bar just the way you like it
+
+![Five side bars: accent, colourful, tinted, tiles and one put together freely with names](docs/screenshots/en/stile.png)
+
+- **Six ready styles** with one click: fine, accent, colourful, tinted, tiles, circles. You set colour, size, spacing and place of the icons yourself, with their names beside them if you like.
+- **Every entry by itself:** its own name, colour and shape, plus an icon from the searchable collection, from a picture or from a program.
+- **Order by dragging**, in the menu or in the settings. Programs, folders, web sites, places of Windows and lines are added with one click.
+
+![Designing an entry of the side bar: name, icon from the collection, colour and shape](docs/screenshots/en/sammlung.png)
+
+## Show only what you need
+
+![The same menu without buttons and search box, with more room between the rows, and as a plain grid](docs/screenshots/en/teile.png)
+
+- **Hide buttons:** “All programs”, power, account, side bar, the plus beside the tabs and the arrow at the end of a row each have a switch. Whatever is missing is still there by right-click.
+- **Search box only when typing:** it appears with the first letter.
+- **Hide programs:** whatever is in the way in “All programs” goes by right-click and can be brought back in the settings.
+- **Room:** width of the menu and spacing of the rows can be set.
+
+![Settings: bringing hidden programs back, page on opening](docs/screenshots/en/ausgeblendet.png)
+
 ## Search and find
 
 ![Open windows, unit conversion and installing in the search](docs/screenshots/en/finden.png)
@@ -74,6 +95,7 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 - **Open windows** are among the results, Enter brings them to the front.
 - **Convert units** while typing: `5 km in mi`, `72 f in c`, `5 kw in ps`. Enter copies the result.
 - **Install** through winget, if switched on.
+- **Order of the results:** you arrange programs, settings, files and web search yourself, and choose the number of programs.
 
 ## Usable for everyone
 
@@ -91,17 +113,18 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 | **Pins** | By right-click or drag, files, folders and web sites too; a custom icon for each pin, a PNG or JPG too; Ctrl+Z takes changes back |
 | **In the Explorer** | Right-click → “Pin to Gimbo Start” for programs, files, folders and drives; switch it on in the settings, in Windows 11 it is below “Show more options” |
 | **Groups and folders** | With their own names, can be folded up, everything inside started at once if you like |
-| **All programs** | From A to Z with their folders; the most used ones first if you like, new ones carry a dot for three days |
+| **All programs** | From A to Z with their folders; the most used ones first if you like, new ones carry a dot for three days; single ones can be hidden |
 | **Right-click** | Run as administrator, show in folder, recent files of the program, properties, uninstall |
 | **Search** | Programs, files, Windows settings, control panel and open windows, forgives typos; calculates, converts units and runs commands; file preview beside it if switched on |
 | **Search precisely** | `!yt cats` searches YouTube directly, `!` alone shows all shortcuts, add your own in the settings; for files `ext:pdf`, `kind:image`, `size:>10mb`, `modified:week` |
-| **Side bar** | Folders, tools and programs at the edge; folders open as a menu if you like; whatever has no room is behind “…” |
+| **Side bar** | Folders, tools, programs and web sites at the edge, designed freely; folders open as a menu if you like; whatever has no room is behind “…” |
 | **Appearance** | Light, warm, dark or like Windows, your own colours, frosted glass, clear or solid, background picture, size 80 to 200% |
 | **Place** | At the Start button, left, centred or in the middle of the screen, with a gap of your choice; the Start button on all screens if you like |
 | **Keys** | Windows key and Ctrl+Esc, both can be switched off; shortcuts such as Win+E stay; Alt+1 to Alt+0 in the menu start the first ten pins; your own shortcuts for programs work everywhere |
-| **Mouse** | Middle button on the Start button does what you choose, the right one shows the quick menu of Windows (Win+X); in full-screen games the menu stays closed if you like |
+| **On opening** | Starts with the page chosen last, and with “All programs” if it was open last, if you like |
+| **Mouse** | Middle button on the Start button does what you choose; if you like, the wheel there sets the volume and the menu opens just by pointing; the right button shows the quick menu of Windows (Win+X); in full-screen games the menu stays closed if you like |
 | **Windows taskbar** | Alignment, search, grouping, seconds in the clock and more in one place |
-| **Power** | Shut down, restart, sleep, lock, sign out |
+| **Power** | Shut down, restart, sleep, hibernate, lock, sign out; you choose which of them appear and whether to be asked first |
 | **Settings** | With a search box and a preview that shows every change at once |
 | **Backup** | Save all settings to one file and bring them back; before every reset and restore Gimbo Start keeps the state before |
 | **Updates** | Automatic, notify only or off; signed packages only |
@@ -119,6 +142,14 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 <tr>
 <td><img src="docs/screenshots/en/tasten.png" alt="Settings: your own shortcuts"></td>
 <td><img src="docs/screenshots/en/leiste.png" alt="Full side bar, the rest behind three dots"></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/en/symbolleiste.png" alt="Settings: styles of the side bar with preview"></td>
+<td><img src="docs/screenshots/en/knoepfe.png" alt="Settings: buttons and parts, each with its own switch"></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/en/treffer.png" alt="Settings: order and number of search results"></td>
+<td><img src="docs/screenshots/en/einaus.png" alt="Settings: mouse wheel, opening by pointing and choices of the power button"></td>
 </tr>
 </table>
 
