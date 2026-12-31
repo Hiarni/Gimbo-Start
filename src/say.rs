@@ -511,7 +511,8 @@ pub fn changed(h: HWND, w: Win) {
         return;
     }
     fresh(w);
-    if peek(|a| a.in_front(w)) != Some(true) || !unsafe { UiaClientsAreListening() }.as_bool() {
+    // under open choices nothing is told: they come first
+    if peek(|a| a.in_front(w) && (w == Win::Popup || !a.popup.shown)) != Some(true) || !unsafe { UiaClientsAreListening() }.as_bool() {
         return;
     }
     let Ok(v) = list(w) else { return };

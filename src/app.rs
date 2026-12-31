@@ -936,9 +936,10 @@ fn exec(x: Fx) {
 
 /// Writes what is waiting to be written.
 pub fn save() {
-    peek(|a| {
+    let new = peek(|a| {
         // from the Explorer, only just now
-        if a.pin_waiting() {
+        let new = a.pin_waiting();
+        if new {
             a.dirty.0 = true;
         }
         if std::mem::take(&mut a.dirty.0) && !a.locked && !a.demo {
@@ -947,7 +948,12 @@ pub fn save() {
         if std::mem::take(&mut a.dirty.1) && !a.demo {
             a.usage.save();
         }
+        new
     });
+    if new == Some(true) {
+        // an open menu shows it at once
+        with(|_| {});
+    }
 }
 fn save_cfg(a: &mut App) {
     let failed = !crate::cfg::save(&a.cfg);
@@ -1128,7 +1134,8 @@ pub fn show(tray: Option<isize>, view: View) {
             a.tries = 0;
             // it slides in from the taskbar's side
             let dir = if b.is_some_and(|b| b.1.top + b.1.bottom < mon.top + mon.bottom && b.1.right - b.1.left > b.1.bottom - b.1.top) { -1 } else { 1 };
-            a.menu.hangs = dir == -1;
+            // beside an upright taskbar the upper edge stands at the button
+            a.menu.hangs = dir == -1 || b.is_some_and(|b| b.1.bottom - b.1.top > b.1.right - b.1.left);
             let off = if ui::motion(a.cfg.motion) { (14.0 * k) as i32 * dir } else { 0 };
             a.slide = (off != 0).then(|| (Instant::now(), x, y, off, 0));
             if let Some(b) = &a.bar {
@@ -1237,6 +1244,8 @@ pub fn hide() {
         a.menu.shown = false;
         a.meter.stop();
         a.player.close();
+        // the preview in the settings asks for itself again
+        a.set.asked_song = false;
         a.store.ask("", 0, 0);
         if let Some(b) = &a.bar {
             b.set_open(false);
@@ -2339,9 +2348,10 @@ mod tests {
     fn a_running_program_is_gone_back_to() {
         use crate::menu::Hit;
         let mut a = demo(0);
-        a.apps = ["Editor", "Audacity"].map(|n| apps::App { target: format!("{n}.lnk"), name: n.into(), key: util::fold(n), folder: String::new(), aumid: String::new() }).to_vec();
+        a.apps = ["Editor", "Audacity", "Microsoft Edge"].map(|n| apps::App { target: format!("{n}.lnk"), name: n.into(), key: util::fold(n), folder: String::new(), aumid: String::new() }).to_vec();
         a.windows = vec![
             crate::opened::window(11, 1, "Brief - Editor".into(), "n.exe".into(), r"C:\notepad.exe"),
+            crate::opened::window(14, 4, util::tidy("Seite - Microsoft\u{200b} Edge"), "e.exe".into(), r"C:\msedge.exe"),
             crate::opened::window(12, 2, "Audiobücher - Firefox".into(), "f.exe".into(), r"C:\firefox.exe"),
         ];
         let hits = |a: &mut App, q: &str| {
@@ -2356,6 +2366,7 @@ mod tests {
         // the program meant: its window first, then the program for a second one
         assert_eq!(hits(&mut a, "edi"), ["11", "Editor.lnk"]);
         assert_eq!(hits(&mut a, "notep"), ["11"]);
+        assert_eq!(hits(&mut a, "edge"), ["14", "Microsoft Edge.lnk"]);
         // a word in a title does not push itself before a program
         assert_eq!(hits(&mut a, "aud"), ["Audacity.lnk", "12"]);
         // Enter takes the first one, even where the text could be run
@@ -2606,6 +2617,13 @@ mod tests {
         // in the middle of the screen there may be no room above
         assert_eq!(22 + moved(22, -34, false, 1020, (0, 1040)), 0);
         assert_eq!(moved(100, -900, true, 1000, (0, 1040)), -60);
+        // the pointer at rest chooses nothing when the window moved under it
+        let mut a = demo(9);
+        a.build();
+        (a.menu.mouse, a.menu.by_key, a.menu.active) = ((60.0, 101.0 / 1.5), true, Some(crate::menu::Spot::Power));
+        a.menu.mouse.1 += 50.0 / 1.5;
+        a.menu_mouse(WM_MOUSEMOVE, 60.0, 151.0 / 1.5);
+        assert!(a.menu.active == Some(crate::menu::Spot::Power));
     }
     #[test]
     fn the_window_follows_every_new_size() {
@@ -2637,5 +2655,17 @@ mod tests {
         a.menu_swipe(0.0, r.x + 9.0, r.y + 9.0, true);
         a.menu_key(VK_RETURN);
         assert!(a.fx.iter().any(|x| matches!(x, Fx::Go(_))));
+    }
+    #[test]
+    fn as_many_shortcuts_as_windows_is_told() {
+        let mut a = demo(0);
+        for i in 0..crate::keys::MAX {
+            assert!(!a.hotkeys_full("new.lnk"));
+            a.cfg.give_hotkey(&format!("{i}.lnk"), format!("Ctrl+Alt+F{i}"));
+        }
+        assert!(a.hotkeys_full("new.lnk") && !a.hotkeys_full("3.LNK"));
+        a.cfg.give_hotkey("new.lnk", "Ctrl+Alt+Q".into());
+        a.cfg.tidy();
+        assert_eq!(a.cfg.hotkeys.len(), crate::keys::MAX);
     }
 }

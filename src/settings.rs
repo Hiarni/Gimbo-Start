@@ -135,7 +135,7 @@ pub struct Set {
     /// load and drives as last measured for the preview
     measured: (bool, bool),
     /// what is playing was asked for the preview
-    asked_song: bool,
+    pub asked_song: bool,
 }
 
 enum Ctl {
@@ -1665,7 +1665,7 @@ impl App {
             crate::keys::Try::More => return,
             crate::keys::Try::No(s) => s,
             crate::keys::Try::Yes(k) if !self.hotkey_free(&k) => format!("{}: {}", crate::keys::shown(&k), tr("Windows oder ein anderes Programm hat diese Tasten schon. Bitte andere nehmen.", "Windows or another program already has these keys. Please choose others.")),
-            crate::keys::Try::Yes(_) if self.hotkey_of(&t).is_none() && self.cfg.hotkeys.len() >= crate::keys::MAX => format!("{} ({})", tr("Mehr Tastenkürzel gehen nicht", "No more shortcuts are possible"), crate::keys::MAX),
+            crate::keys::Try::Yes(_) if self.hotkeys_full(&t) => format!("{} ({})", tr("Mehr Tastenkürzel gehen nicht", "No more shortcuts are possible"), crate::keys::MAX),
             crate::keys::Try::Yes(k) => {
                 self.set.note.clear();
                 self.set.grab = None;
@@ -1943,7 +1943,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             }
             WM_ACTIVATE => {
-                app::with(|a| a.repaint_set());
+                // only peek: it may come while the menu is still being hidden
+                app::peek(|a| a.repaint_set());
                 if loword(w.0 as isize) == 0 {
                     app::with(|a| a.grab_end());
                     // the menu may change the same text meanwhile

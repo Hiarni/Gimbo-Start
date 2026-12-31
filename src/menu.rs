@@ -1786,7 +1786,8 @@ impl App {
     }
 
     pub fn menu_mouse(&mut self, msg: u32, x: f32, y: f32) {
-        let moved = (x, y) != self.menu.mouse;
+        // not exactly: when the window grows, its new place is reckoned in another way
+        let moved = (x - self.menu.mouse.0).abs() > 0.01 || (y - self.menu.mouse.1).abs() > 0.01;
         self.menu.mouse = (x, y);
         match msg {
             WM_MOUSEMOVE => {

@@ -61,6 +61,8 @@ impl Look {
 pub struct Found {
     pub tray: isize,
     pub r: RECT,
+    /// where the invisible window of Windows was then
+    pub at: Option<i32>,
 }
 
 #[derive(Clone, Copy)]
@@ -215,6 +217,24 @@ impl Eyes {
     }
 }
 
+/// While a closed program fades out, Windows still tells the old place, although its invisible
+/// window (`now`) is at the new one already.
+fn too_early(f: &Found, now: i32, rests: bool) -> bool {
+    f.at.is_some_and(|at| at != now) || !rests && (f.r.left - now).abs() > 2
+}
+fn look_for(tray: HWND, eyes: Option<&Eyes>) -> Option<Found> {
+    let mut f = None;
+    for _ in 0..3 {
+        let at = quick(tray).map(|q| q.left);
+        f = Some(Found { tray: tray.0 as isize, r: eyes.and_then(|e| e.start_button(tray)).or_else(|| quick(tray))?, at });
+        // moved meanwhile: which of the two places that was nobody knows
+        if quick(tray).map(|q| q.left) == at {
+            break;
+        }
+    }
+    f
+}
+
 fn locate_thread(rx: Receiver<()>, found: Arc<Mutex<Vec<Found>>>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -226,7 +246,7 @@ fn locate_thread(rx: Receiver<()>, found: Arc<Mutex<Vec<Found>>>) {
         if eyes.is_none() {
             eyes = Eyes::new().ok();
         }
-        let new: Vec<Found> = trays().into_iter().filter_map(|t| Some(Found { tray: t.0 as isize, r: eyes.as_ref().and_then(|e| e.start_button(t)).or_else(|| quick(t))? })).collect();
+        let new: Vec<Found> = trays().into_iter().filter_map(|t| look_for(t, eyes.as_ref())).collect();
         *found.lock().unwrap() = new;
         tell(WM_FOUND);
     }
@@ -387,7 +407,7 @@ unsafe extern "system" fn event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, _:
         } else if ev == EVENT_OBJECT_LOCATIONCHANGE && obj == OBJID_WINDOW.0 && matches!(class(h).as_str(), "Start" | "ReBarWindow32" | "MSTaskSwWClass" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
             // at once by the cheap way, exactly a moment later
             slide_along(c);
-            SetTimer(Some(c), T_MOVE, 120, None);
+            SetTimer(Some(c), T_MOVE, if with(|s| s.rests()) == Some(false) { REST + 50 } else { 120 }, None);
         } else if ev == EVENT_OBJECT_REORDER && matches!(class(h).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
             with(|s| s.raise());
         }
@@ -434,14 +454,15 @@ impl State {
         let mut any = false;
         for b in &mut self.v {
             if let Some(q) = quick(hw(b.f.tray)) {
-                let d = q.left - b.f.r.left;
+                let d = q.left - b.f.at.unwrap_or(b.f.r.left);
                 if d.abs() > 2 {
                     let at = b.f.r.left + b.off();
                     b.f.r.left += d;
                     b.f.r.right += d;
+                    b.f.at = Some(q.left);
                     // the menu asks there, and so does the next look at all of them
                     for f in self.found.lock().unwrap().iter_mut().filter(|f| f.tray == b.f.tray) {
-                        f.r = b.f.r;
+                        *f = b.f;
                     }
                     // a taskbar that moves as a whole takes the button along
                     b.glide = (slides && d.abs() < 400).then(|| (Instant::now(), at));
@@ -509,9 +530,18 @@ impl State {
                 keep
             });
         }
+        let rests = self.rests();
         for f in want {
             match self.v.iter_mut().find(|b| b.f.tray == f.tray) {
                 Some(b) => {
+                    if quick(hw(f.tray)).is_some_and(|q| too_early(&f, q.left, rests)) {
+                        // measured before it moved on or on the way: another look once it rests
+                        for x in self.found.lock().unwrap().iter_mut().filter(|x| x.tray == f.tray) {
+                            *x = b.f;
+                        }
+                        unsafe { SetTimer(Some(hw(CONTROL.load(Relaxed))), T_MOVE, REST + 50, None) };
+                        continue;
+                    }
                     if b.f != f {
                         if let Some(g) = &mut b.glide {
                             // the exact place is known now: the same way, ending there
@@ -533,9 +563,13 @@ impl State {
         self.draw_all();
     }
 
+    /// The taskbar has not moved for a while.
+    fn rests(&self) -> bool {
+        self.moved.is_none_or(|t| t.elapsed().as_millis() >= REST as u128)
+    }
     fn draw_all(&mut self) {
         // what slides past would be taken for the colour of the taskbar
-        let rests = self.moved.is_none_or(|t| t.elapsed().as_millis() >= REST as u128);
+        let rests = self.rests();
         for i in 0..self.v.len() {
             if rests {
                 sample(&mut self.v[i]);
@@ -918,7 +952,7 @@ mod tests {
     #[test]
     fn draws_over_the_taskbar_colour() {
         let look = Look { on: true, all: true, style: Style::Arrows, picture: None, size: Size::Medium, color: None, motion: false };
-        let b = Button { h: HWND::default(), f: Found { tray: 0, r: r(0, 0, 44, 48) }, back: vec![0xFF303030; 48], odd: Vec::new(), hover: false, down: false, t: 0.0, drawn: None, glide: None };
+        let b = Button { h: HWND::default(), f: Found { tray: 0, r: r(0, 0, 44, 48), at: None }, back: vec![0xFF303030; 48], odd: Vec::new(), hover: false, down: false, t: 0.0, drawn: None, glide: None };
         let mut px = vec![0; 42 * 48];
         paint(&mut px, (42, 48), 20, &b, &look, 0xFFFFFF, false);
         assert_eq!(px[0], 0xFF303030);
@@ -932,7 +966,7 @@ mod tests {
             assert!(v[0] == 0.0 && v[60] == 1.0 && v.windows(2).all(|p| p[1] >= p[0]), "{v:?}");
         }
         assert!(way(100.0, false) > 0.4 && way(100.0, true) == 0.0);
-        let mut b = Button { h: HWND::default(), f: Found { tray: 0, r: r(1204, 0, 1235, 32) }, back: Vec::new(), odd: Vec::new(), hover: false, down: false, t: 0.0, drawn: None, glide: None };
+        let mut b = Button { h: HWND::default(), f: Found { tray: 0, r: r(1204, 0, 1235, 32), at: None }, back: Vec::new(), odd: Vec::new(), hover: false, down: false, t: 0.0, drawn: None, glide: None };
         assert_eq!((b.client().left, b.client().right), (1206, 1235));
         // just begun: still where it came from, and a little wider
         b.glide = Some((Instant::now(), 1219));
@@ -958,7 +992,7 @@ mod tests {
     }
     #[test]
     fn uneven_colours_count_the_second_time() {
-        let mut b = Button { h: HWND::default(), f: Found { tray: 0, r: RECT::default() }, back: Vec::new(), odd: Vec::new(), hover: false, down: false, t: 0.0, drawn: None, glide: None };
+        let mut b = Button { h: HWND::default(), f: Found { tray: 0, r: RECT::default(), at: None }, back: Vec::new(), odd: Vec::new(), hover: false, down: false, t: 0.0, drawn: None, glide: None };
         let plain = vec![0x202020u32; 40];
         let mut edge = plain.clone();
         edge[20..].fill(0xF0F0F0);
@@ -967,5 +1001,15 @@ mod tests {
         assert_eq!(b.back[30], 0xFF202020, "may be something sliding past");
         b.see(&edge);
         assert_eq!(b.back[30], 0xFFF0F0F0);
+    }
+    #[test]
+    fn an_old_place_does_not_count() {
+        let f = |left, at| Found { tray: 1, r: r(left, 0, left + 31, 32), at };
+        // it moved on after the look
+        assert!(too_early(&f(1204, Some(1204)), 1219, true));
+        // the invisible window is there, the button of Windows not yet
+        assert!(too_early(&f(1204, Some(1219)), 1219, false) && !too_early(&f(1219, Some(1219)), 1219, false));
+        // at rest what was seen counts, even beside the invisible window
+        assert!(!too_early(&f(1204, Some(1219)), 1219, true) && !too_early(&f(1204, None), 1219, true));
     }
 }

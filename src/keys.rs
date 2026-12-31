@@ -169,6 +169,10 @@ impl App {
         Try::Yes(t)
     }
     /// Is it free in Windows? Asked while our own are switched off.
+    /// No room for one more; one that is there may still be changed.
+    pub fn hotkeys_full(&self, target: &str) -> bool {
+        self.cfg.hotkeys.len() >= MAX && self.hotkey_of(target).is_none()
+    }
     pub fn hotkey_free(&self, keys: &str) -> bool {
         const TEST: i32 = FIRST - 1;
         parse(keys).is_some_and(|(m, k)| unsafe {
