@@ -12,6 +12,29 @@
 
 </div>
 
+## 1.3.0
+
+- **Aus dem Startmenü löschen:** Verknüpfungen verschwinden per Rechtsklick nach einer Nachfrage im Papierkorb, das Programm bleibt. Ist der Papierkorb abgeschaltet, sagt es die Nachfrage
+- **Ausblenden gilt überall:** Ausgeblendete Programme verschwinden auch aus der Suche; ein Schalter in den Einstellungen lässt sie dort weiter finden
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Start@main/docs/badges/fix-de-8.svg" alt="8 Fehlerbehebungen – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-3B82F6?style=flat-square" alt="Menü"></picture> | „Im Ordner zeigen“ zeigt die Verknüpfung selbst, wenn ihr Ziel nicht mehr da ist |
+| <picture><img src="https://img.shields.io/badge/Sicherungen-F59E0B?style=flat-square" alt="Sicherungen"></picture> | Ältere Sicherungen gehen beim Durchprobieren nicht mehr verloren, auch nicht nach einem vollen Laufwerk |
+| <picture><img src="https://img.shields.io/badge/Einstellungen-8B5CF6?style=flat-square" alt="Einstellungen"></picture> | Ist das Laufwerk mit den Einstellungen beim Start noch nicht verbunden, werden sie nicht mehr mit den Vorgaben überschrieben |
+| <picture><img src="https://img.shields.io/badge/Einstellungen-8B5CF6?style=flat-square" alt="Einstellungen"></picture> | Eine kurz gesperrte Sicherungskopie gilt nicht mehr als fehlend, wenn die Einstellungsdatei beschädigt ist |
+| <picture><img src="https://img.shields.io/badge/Updates-0EA5E9?style=flat-square" alt="Updates"></picture> | Das automatische Update wartet, solange Änderungen nicht gespeichert sind oder ein Eigenschaften-Fenster offen ist |
+| <picture><img src="https://img.shields.io/badge/Updates-0EA5E9?style=flat-square" alt="Updates"></picture> | Hält ein Virenscanner die neue Datei kurz fest, scheitert das Update nicht mehr |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-3B82F6?style=flat-square" alt="Menü"></picture> | Eine gehaltene Eingabetaste beantwortet die Nachfrage vor dem Ausschalten nicht mehr von selbst |
+| <picture><img src="https://img.shields.io/badge/Anheften-10B981?style=flat-square" alt="Anheften"></picture> | Mehrere Dateien auf einmal anheften: Sind die Einstellungen gerade nicht erreichbar, kommt nur noch eine Meldung statt einer je Datei |
+
+</details>
+
 ## 1.2.1
 
 - **Nichts liegt mehr übereinander:** Der Scrollbalken hat in allen Ansichten einen eigenen Platz, statt auf Zeilen und Ordnern zu liegen

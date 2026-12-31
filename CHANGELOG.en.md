@@ -12,6 +12,29 @@
 
 </div>
 
+## 1.3.0
+
+- **Delete from the Start menu:** Shortcuts go to the recycle bin by right-click after a question, the program stays. If the recycle bin is switched off, the question says so
+- **Hiding works everywhere:** Hidden programs disappear from the search too; a switch in the settings keeps them there
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Start@main/docs/badges/fix-en-8.svg" alt="8 bug fixes – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Menu-3B82F6?style=flat-square" alt="Menu"></picture> | “Show in folder” shows the shortcut itself if what it leads to is gone |
+| <picture><img src="https://img.shields.io/badge/Backups-F59E0B?style=flat-square" alt="Backups"></picture> | Older backups are no longer lost while trying one after the other, nor after a full disk |
+| <picture><img src="https://img.shields.io/badge/Settings-8B5CF6?style=flat-square" alt="Settings"></picture> | If the drive with the settings is not connected yet at the start, they are no longer overwritten with the defaults |
+| <picture><img src="https://img.shields.io/badge/Settings-8B5CF6?style=flat-square" alt="Settings"></picture> | A good copy held for a moment no longer counts as missing when the settings file is damaged |
+| <picture><img src="https://img.shields.io/badge/Updates-0EA5E9?style=flat-square" alt="Updates"></picture> | The automatic update waits while changes are unsaved or a properties window is open |
+| <picture><img src="https://img.shields.io/badge/Updates-0EA5E9?style=flat-square" alt="Updates"></picture> | A virus scanner holding the new file for a moment no longer makes the update fail |
+| <picture><img src="https://img.shields.io/badge/Menu-3B82F6?style=flat-square" alt="Menu"></picture> | A held Enter key no longer answers the question before shutting down by itself |
+| <picture><img src="https://img.shields.io/badge/Pins-10B981?style=flat-square" alt="Pins"></picture> | Pinning several files at once: if the settings cannot be reached just now, there is one message instead of one per file |
+
+</details>
+
 ## 1.2.1
 
 - **Nothing overlaps any more:** The scroll bar has a place of its own in every view instead of lying on rows and folders
