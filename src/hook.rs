@@ -1,6 +1,7 @@
 //! The Windows key. A keyboard hook on its own small thread (nothing drawn there, so typing never
-//! waits), and as a second net Windows' own message that its Start menu opened: over programs with
-//! administrator rights the hook hears nothing.
+//! waits). Over programs with administrator rights the hook hears nothing. There a hot key tells
+//! that the Windows key went down, and Windows' own Start menu is closed when it takes the focus, just
+//! before it is drawn. The last net is Windows' message that its Start menu opened.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering::*};
 
@@ -8,6 +9,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -20,11 +22,16 @@ pub const MAGIC: usize = 0x4742_5354;
 
 static MAIN: AtomicIsize = AtomicIsize::new(0);
 static MSG_TOGGLE: AtomicIsize = AtomicIsize::new(0);
+static MSG_NATIVE: AtomicIsize = AtomicIsize::new(0);
 pub static WIN_KEY: AtomicBool = AtomicBool::new(false);
 pub static CTRL_ESC: AtomicBool = AtomicBool::new(false);
 pub static SHIFT_NATIVE: AtomicBool = AtomicBool::new(true);
 /// until then (ticks) Windows' own Start menu may open
 static NATIVE_OK: AtomicU64 = AtomicU64::new(0);
+/// when we closed it before it was drawn (ticks): its message then says nothing new
+static CLOSED: AtomicU64 = AtomicU64::new(0);
+/// it is on the screen
+static VISIBLE: AtomicBool = AtomicBool::new(false);
 
 /// What the hook remembers between two keys.
 #[derive(Default)]
@@ -145,13 +152,141 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     }
 }
 
+// ---------------------------------------------------------------- over programs with more rights
+
+/// The Windows key went down where the hook hears nothing. Which keys follow is not to be seen
+/// there; what comes to the front tells.
+#[derive(Default)]
+struct Blind(Option<u64>);
+impl Blind {
+    /// Longer ago it may have been anything.
+    const LONG: u64 = 1500;
+    /// Something came to the front. True: Windows' Start menu, by the Windows key alone.
+    /// `host`: it is the program of Windows' Start menu, which shows its search too. `other`: the
+    /// Windows key is still down, or a key or button was pressed that opens the search.
+    fn front(&mut self, now: u64, host: bool, other: bool) -> bool {
+        self.0.take().is_some_and(|t| now.saturating_sub(t) <= Self::LONG) && host && !other
+    }
+}
+thread_local! {
+    static BLIND: std::cell::RefCell<Blind> = Default::default();
+    /// are the hot keys on?
+    static HOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// timer and round of closing Windows' menu
+    static CLOSING: std::cell::Cell<(usize, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+/// Keys and the button that open Windows' search.
+const SEARCH: [VIRTUAL_KEY; 3] = [VK_S, VK_Q, VK_LBUTTON];
+
+/// Is this one of the programs that show Windows' Start menu?
+pub fn is_start(program: &str) -> bool {
+    matches!(program, "startmenuexperiencehost.exe" | "searchhost.exe" | "searchapp.exe")
+}
+/// How much a program may do; None if it does not even tell.
+fn rights(pid: u32) -> Option<u32> {
+    use windows::Win32::Security::*;
+    use windows::Win32::System::Threading::*;
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut t = HANDLE::default();
+        let ok = OpenProcessToken(p, TOKEN_QUERY, &mut t).is_ok();
+        let _ = CloseHandle(p);
+        if !ok {
+            return None;
+        }
+        // (as u64, so it lies right for the structure)
+        let mut b = [0u64; 16];
+        let mut n = 0;
+        let r = GetTokenInformation(t, TokenIntegrityLevel, Some(b.as_mut_ptr() as *mut _), size_of_val(&b) as u32, &mut n);
+        let _ = CloseHandle(t);
+        r.ok()?;
+        let sid = (*(b.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
+        Some(*GetSidSubAuthority(sid, (*GetSidSubAuthorityCount(sid)).saturating_sub(1) as u32))
+    }
+}
+/// Does Windows keep the keys for this window from us?
+fn above(w: HWND) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(w, Some(&mut pid)) };
+    pid != 0 && rights(pid).is_none_or(|r| Some(r) > rights(std::process::id()))
+}
+/// The hot keys only while they are needed: a hot key keeps the Windows key from the program in front.
+fn hot(on: bool) {
+    if HOT.replace(on) == on {
+        return;
+    }
+    for (i, (m, k)) in [(MOD_WIN, VK_LWIN), (MOD_WIN, VK_RWIN), (MOD_WIN | MOD_SHIFT, VK_LWIN), (MOD_WIN | MOD_SHIFT, VK_RWIN)].into_iter().enumerate() {
+        unsafe {
+            // taken by another program: the last net is left
+            let _ = if on { RegisterHotKey(None, i as i32 + 1, m | MOD_NOREPEAT, k.0 as u32) } else { UnregisterHotKey(None, i as i32 + 1) };
+        }
+    }
+}
+/// The Windows key went down and the hook did not hear it.
+fn pressed(id: usize) {
+    if id > 2 && SHIFT_NATIVE.load(Relaxed) {
+        return allow_native();
+    }
+    unsafe {
+        // from now on it counts whether they were pressed
+        for k in SEARCH {
+            GetAsyncKeyState(k.0 as i32);
+        }
+        BLIND.with(|b| b.borrow_mut().0 = Some(GetTickCount64()));
+    }
+}
+unsafe extern "system" fn came(_: windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, w: HWND, _: i32, _: i32, _: u32, _: u32) {
+    unsafe {
+        let now = GetTickCount64();
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, Some(&mut pid));
+        let host = is_start(&program(pid));
+        let other = [VK_LWIN, VK_RWIN].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0) || SEARCH.iter().fold(false, |o, k| GetAsyncKeyState(k.0 as i32) != 0 || o);
+        if BLIND.with(|b| b.borrow_mut().front(now, host, other)) && WIN_KEY.load(Relaxed) && now > NATIVE_OK.load(Relaxed) {
+            CLOSED.store(now, Relaxed);
+            close();
+            let _ = PostMessageW(Some(HWND(MAIN.load(Relaxed) as *mut _)), MSG_NATIVE.load(Relaxed) as u32, WPARAM(1), LPARAM(0));
+        }
+        hot(above(w));
+    }
+}
+/// Closes Windows' Start menu, and looks a few times whether it is gone.
+fn close() {
+    unsafe {
+        send(&[(VK_ESCAPE, false), (VK_ESCAPE, true)]);
+        let t = CLOSING.get().0;
+        CLOSING.set((SetTimer(None, t, 60, None), 0));
+    }
+}
+fn closing(id: usize) {
+    let n = CLOSING.get().1 + 1;
+    if VISIBLE.load(Relaxed) && is_start(&front_program()) {
+        send(&[(VK_ESCAPE, false), (VK_ESCAPE, true)]);
+    }
+    if n < 6 {
+        CLOSING.set((id, n));
+    } else {
+        let _ = unsafe { KillTimer(None, id) };
+        CLOSING.set((0, 0));
+    }
+}
+const WM_CLOSE_IT: u32 = WM_APP + 1;
+/// Closes Windows' Start menu, from any thread.
+pub fn close_native() {
+    unsafe {
+        let _ = PostThreadMessageW(THREAD.load(Relaxed) as u32, WM_CLOSE_IT, WPARAM(0), LPARAM(0));
+    }
+}
+
 static THREAD: AtomicU64 = AtomicU64::new(0);
 
-/// Starts the hook thread. It renews the hook every few minutes: Windows drops one silently
+/// Starts the hook thread. It renews the hook every minute: Windows drops one silently
 /// when the PC was too busy to answer in time.
-pub fn start(main: HWND, toggle: u32) {
+/// `native`: message with 1 when Windows' own menu was closed for ours, with 0 when it opened.
+pub fn start(main: HWND, toggle: u32, native: u32) {
     MAIN.store(main.0 as isize, Relaxed);
     MSG_TOGGLE.store(toggle as isize, Relaxed);
+    MSG_NATIVE.store(native as isize, Relaxed);
     let r = std::thread::Builder::new().name("keys".into()).stack_size(256 * 1024).spawn(|| unsafe {
         use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
@@ -159,10 +294,18 @@ pub fn start(main: HWND, toggle: u32) {
         let inst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default();
         let set = || SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), Some(inst.into()), 0).map_err(|e| util::log(&format!("keyboard hook: {e}"))).ok();
         let mut h = set();
-        SetTimer(None, 0, 240_000, None);
+        SetTimer(None, 0, 60_000, None);
+        let front = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(came), 0, 0, WINEVENT_OUTOFCONTEXT);
+        hot(above(GetForegroundWindow()));
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).0 > 0 {
-            if m.message == WM_TIMER || m.message == WM_APP {
+            if m.message == WM_HOTKEY {
+                pressed(m.wParam.0);
+            } else if m.message == WM_CLOSE_IT {
+                close();
+            } else if m.message == WM_TIMER && m.wParam.0 == CLOSING.get().0 {
+                closing(m.wParam.0);
+            } else if m.message == WM_TIMER || m.message == WM_APP {
                 // the new one first, so no key falls in between
                 let n = set();
                 if n.is_some() {
@@ -173,9 +316,13 @@ pub fn start(main: HWND, toggle: u32) {
                 }
                 if m.message == WM_APP {
                     KEYS.with(|k| *k.borrow_mut() = Keys::default());
+                    BLIND.with(|b| *b.borrow_mut() = Blind::default());
+                    hot(above(GetForegroundWindow()));
                 }
             }
         }
+        hot(false);
+        let _ = UnhookWinEvent(front);
         if let Some(o) = h {
             let _ = UnhookWindowsHookEx(o);
         }
@@ -212,17 +359,17 @@ pub fn open_quick() {
 }
 
 #[implement(IAppVisibilityEvents)]
-struct Watch {
-    msg: u32,
-}
+struct Watch;
 impl IAppVisibilityEvents_Impl for Watch_Impl {
     fn AppVisibilityOnMonitorChanged(&self, _: windows::Win32::Graphics::Gdi::HMONITOR, _: MONITOR_APP_VISIBILITY, _: MONITOR_APP_VISIBILITY) -> windows::core::Result<()> {
         Ok(())
     }
     fn LauncherVisibilityChange(&self, on: windows::core::BOOL) -> windows::core::Result<()> {
-        if on.as_bool() && WIN_KEY.load(Relaxed) && unsafe { GetTickCount64() } > NATIVE_OK.load(Relaxed) {
+        VISIBLE.store(on.as_bool(), Relaxed);
+        let now = unsafe { GetTickCount64() };
+        if on.as_bool() && WIN_KEY.load(Relaxed) && now > NATIVE_OK.load(Relaxed) && now > CLOSED.load(Relaxed) + 400 {
             unsafe {
-                let _ = PostMessageW(Some(HWND(MAIN.load(Relaxed) as *mut _)), self.msg, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(HWND(MAIN.load(Relaxed) as *mut _)), MSG_NATIVE.load(Relaxed) as u32, WPARAM(0), LPARAM(0));
             }
         }
         Ok(())
@@ -230,10 +377,10 @@ impl IAppVisibilityEvents_Impl for Watch_Impl {
 }
 
 /// Keep the result alive as long as the messages are wanted.
-pub fn watch_native(msg: u32) -> Option<IAppVisibility> {
+pub fn watch_native() -> Option<IAppVisibility> {
     unsafe {
         let v: IAppVisibility = CoCreateInstance(&AppVisibility, None, CLSCTX_ALL).map_err(|e| util::log(&format!("app visibility: {e}"))).ok()?;
-        let w: IAppVisibilityEvents = Watch { msg }.into();
+        let w: IAppVisibilityEvents = Watch.into();
         v.Advise(&w).map_err(|e| util::log(&format!("app visibility: {e}"))).ok()?;
         Some(v)
     }
@@ -312,6 +459,30 @@ mod tests {
             press(VK_LWIN, WM_KEYUP, MAGIC);
             assert!(!opened());
             WIN_KEY.store(false, Relaxed);
+            let _ = DestroyWindow(w);
+        }
+    }
+    #[test]
+    fn unheard_key_opens_ours_only_alone() {
+        let press = |t| Blind(Some(t));
+        assert!(press(1000).front(1080, true, false));
+        // another program came first (Win+E), the search was meant (Win+S), too long ago, not pressed
+        let mut b = press(1000);
+        assert!(!b.front(1080, false, false) && !b.front(1200, true, false));
+        assert!(!press(1000).front(1080, true, true));
+        assert!(!press(1000).front(1000 + Blind::LONG + 1, true, false));
+        assert!(!Blind::default().front(1080, true, false));
+        // once per press
+        let mut b = press(1000);
+        assert!(b.front(1080, true, false) && !b.front(1090, true, false));
+    }
+    #[test]
+    fn our_own_rights_are_not_above_us() {
+        assert!(rights(std::process::id()).is_some_and(|r| r >= 0x1000));
+        assert!(!above(HWND::default()));
+        unsafe {
+            let w = CreateWindowExW(Default::default(), windows::core::w!("STATIC"), None, Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None).unwrap();
+            assert!(!above(w));
             let _ = DestroyWindow(w);
         }
     }

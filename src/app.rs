@@ -59,6 +59,7 @@ const T_THEME: usize = 6;
 const T_AGAIN: usize = 7;
 const T_TICK: usize = 8;
 const T_PIN: usize = 9;
+const T_NATIVE: usize = 10;
 
 pub type Change = Rc<dyn Fn(&mut Config)>;
 pub type SideChange = Rc<dyn Fn(&mut crate::cfg::Side)>;
@@ -233,7 +234,9 @@ pub struct App {
     active: bool,
     /// when pointing at the start button opened the menu
     hovered: Option<Instant>,
-    tries: u32,
+    tries: i32,
+    /// how often Windows' own menu was looked for without being in front yet
+    native: isize,
     fresh: bool,
 }
 
@@ -317,6 +320,7 @@ impl App {
             active: false,
             hovered: None,
             tries: 0,
+            native: 0,
             cfg,
         })
     }
@@ -1597,6 +1601,16 @@ fn slide(h: HWND) {
     }
 }
 
+/// Windows' own menu is closing: only while it does, the focus is free to be taken. So the open menu
+/// asks for it often for a while.
+fn hurry() {
+    if let Some(Some(h)) = peek(|a| {
+        a.tries = -30;
+        a.menu.shown.then_some(a.menu.h)
+    }) {
+        unsafe { SetTimer(Some(h), T_FRONT, 15, None) };
+    }
+}
 /// Did the menu get the focus? Tries again; without it, a click elsewhere still closes it.
 fn watch_front(h: HWND) {
     unsafe {
@@ -1609,6 +1623,9 @@ fn watch_front(h: HWND) {
             a.tries += 1;
             a.tries
         });
+        if n == Some(0) {
+            SetTimer(Some(h), T_FRONT, 120, None);
+        }
         if n.is_some_and(|n| n <= 4) {
             front(h);
         }
@@ -1701,13 +1718,30 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 return LRESULT(1);
             }
             WM_NATIVE => {
-                // Windows' own menu came although the key is ours: a program with administrator
-                // rights is in front and we did not see the key
+                if w.0 == 1 {
+                    // the key was pressed over a program with administrator rights; Windows' menu is
+                    // closed already
+                    if peek(|a| a.just_opened()) != Some(true) {
+                        toggle(None);
+                        hurry();
+                    }
+                    return LRESULT(0);
+                }
+                // Windows' own menu came although the key is ours: we did not see the key
                 // (or somebody clicked Windows' button on a screen where it was left alone)
                 let meant = peek(|a| a.cfg.button && a.cfg.win_key && (a.cfg.button_all || !crate::taskbar::on_other_bar()));
-                if meant == Some(true) && matches!(hook::front_program().as_str(), "startmenuexperiencehost.exe" | "searchhost.exe" | "searchapp.exe") {
-                    hook::send(&[(VK_ESCAPE, false), (VK_ESCAPE, true)]);
-                    toggle(None);
+                if meant == Some(true) {
+                    if hook::is_start(&hook::front_program()) {
+                        hook::close_native();
+                        // Windows may have dropped the hook
+                        hook::renew();
+                        toggle(None);
+                        hurry();
+                    } else if l.0 < 10 {
+                        // it says so before it has the focus
+                        SetTimer(Some(h), T_NATIVE, 20, None);
+                        peek(|a| a.native = l.0 + 1);
+                    }
                 }
             }
             WM_ICONS => {
@@ -1799,6 +1833,12 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                     crate::settings::redress();
                 }
                 T_UPDATE => crate::settings::update_tick(),
+                T_NATIVE => {
+                    let _ = KillTimer(Some(h), T_NATIVE);
+                    if let Some(n) = peek(|a| a.native) {
+                        let _ = PostMessageW(Some(h), WM_NATIVE, WPARAM(0), LPARAM(n));
+                    }
+                }
                 _ => {}
             },
             WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
@@ -1965,8 +2005,8 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
         }
         a.scan();
         put(a);
-        hook::start(h, WM_TOGGLE);
-        let _watch = hook::watch_native(WM_NATIVE);
+        hook::start(h, WM_TOGGLE, WM_NATIVE);
+        let _watch = hook::watch_native();
         let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
         watch_shell(h);
         SetTimer(Some(h), T_UPDATE, 60_000, None);
