@@ -908,7 +908,15 @@ impl App {
         for t in v {
             self.cfg.pin(&t);
         }
-        self.changed();
+        // nobody did this by hand: there is nothing to take back, and taking back something else leaves it
+        for (pins, ..) in self.undo.iter_mut().filter(|u| u.0.iter().all(|g| g.items.is_empty())) {
+            *pins = self.cfg.pins.clone();
+        }
+        self.quiet_change();
+    }
+    /// Without a readable file nothing is saved: better a no than a pin that is gone after the next start.
+    fn takes_pins(&self) -> bool {
+        !self.locked || self.demo
     }
 
     // ------------------------------------------------------------ painting
@@ -1625,7 +1633,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 _ => {}
             },
             WM_COPYDATA => {
-                if !crate::shellmenu::receive(l) {
+                if peek(|a| a.takes_pins()) == Some(false) || !crate::shellmenu::receive(l) {
                     return LRESULT(0);
                 }
                 // several files at once come one after the other, and are taken back together
@@ -2478,6 +2486,10 @@ mod tests {
             assert_eq!(started(&mut a, i, false), want);
         }
         assert_eq!(started(&mut a, 8, true), Go::Admin("C:\\c.exe".into()));
+        assert!(crate::menu::can_admin("C:\\Windows\\System32\\gpedit.msc"));
+        // it is read out too
+        let said = |a: &App, i: usize| a.spoken(a.menu.cells.iter().find(|c| c.what == What::Side(i)).unwrap()).1.to_lowercase().contains("administrator");
+        assert!(said(&a, 0) && !said(&a, 3) && !said(&a, 8));
         // switched on and off by its menu; both ways stay there for once
         a.do_act(Act::side(0, &a.cfg.side[0].clone(), |s| s.admin = false));
         a.build();
@@ -2486,6 +2498,55 @@ mod tests {
         let t = serde_json::to_string(&a.cfg.side[1]).unwrap();
         assert!(t.contains("admin") && serde_json::from_str::<Side>(&t).unwrap().admin);
         assert!(!serde_json::from_str::<Side>("{\"target\":\"C:\\\\a.exe\"}").unwrap().admin);
+    }
+    #[test]
+    fn the_first_pins_are_nothing_to_take_back() {
+        let mut a = demo(0);
+        a.cfg.pins = vec![Default::default()];
+        a.changed();
+        a.undo.clear();
+        a.apps = vec![crate::apps::App { target: "C:\\paint.lnk".into(), name: "Paint".into(), key: "paint".into(), folder: String::new(), aumid: String::new() }];
+        let t = a.apps[0].target.clone();
+        // changed while the programs were still being read
+        a.cfg.side.pop();
+        a.changed();
+        let n = a.undo.len();
+        a.first_pins();
+        assert!(a.cfg.is_pinned(&t) && a.undo.len() == n && n == 1);
+        a.do_act(Act::Undo);
+        assert!(a.cfg.is_pinned(&t) && a.undo.is_empty());
+    }
+    #[test]
+    fn nothing_is_pinned_that_cannot_be_kept() {
+        let mut a = demo(0);
+        a.locked = true;
+        assert!(a.takes_pins());
+        a.demo = false;
+        assert!(!a.takes_pins());
+        a.locked = false;
+        assert!(a.takes_pins());
+    }
+    #[test]
+    fn the_scroll_bar_belongs_to_the_rows() {
+        let mut a = demo(30);
+        a.cfg.layout = crate::cfg::Layout::Slim;
+        a.menu.limit = 420.0;
+        a.cfg.pins.truncate(1);
+        a.cfg.pins.push(crate::cfg::Group { name: "B".into(), closed: true, ..Default::default() });
+        a.build();
+        let bar = a.bar_rect(0).unwrap();
+        a.menu.panes[0].at = a.menu.panes[0].max();
+        let i = a.menu.cells.iter().position(|c| c.what == What::Group(1)).unwrap();
+        let r = a.spot_rect(crate::menu::Spot::Cell(i));
+        let from = crate::cfg::at(0, 0);
+        for x in [r.x + 40.0, bar.0.x + 4.0] {
+            a.menu.drag = Some(crate::menu::Drag { from, side: None, cell: 0, x: 0.0, y: 0.0, to: None, mark: crate::gfx::rc(0.0, 0.0, 0.0, 0.0) });
+            a.drag_to(x, r.y + 12.0);
+            assert_eq!(a.menu.drag.take().unwrap().to, Some(crate::menu::Drop::Before(crate::cfg::at(1, 0))), "{x}");
+        }
+        a.menu.panes[0].at = 0.0;
+        let th = a.bar_rect(0).unwrap().1;
+        assert_eq!((a.over_bar(th.x + 2.0, th.y + 5.0), a.over_bar(th.x - 40.0, th.y + 5.0)), (Some(0), None));
     }
     #[test]
     fn ending_programs_asks_if_wanted() {

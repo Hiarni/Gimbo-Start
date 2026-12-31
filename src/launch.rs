@@ -60,14 +60,15 @@ fn or_else(r: windows::core::Result<()>, second: impl FnOnce() -> windows::core:
     r.or_else(|e| if cancelled(&e) { Err(e) } else { second() })
 }
 
-fn exec(verb: &str, file: &str, args: &str) -> windows::core::Result<()> {
+/// `quiet`: another way follows if this one fails, so Windows says nothing about it.
+fn exec(verb: &str, file: &str, args: &str, quiet: bool) -> windows::core::Result<()> {
     let (v, f, a) = (util::wide(verb), util::wide(file), util::wide(args));
     // programs start in their own folder, as from the Explorer; tools like cmd in the user's
     let own = std::path::Path::new(file).parent().filter(|d| d.is_absolute() && !crate::search::in_path(d)).map(|d| d.to_string_lossy().into_owned());
     let d = own.or_else(|| std::env::var("USERPROFILE").ok()).map(|d| util::wide(&d)).unwrap_or(vec![0]);
     let mut i = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_INVOKEIDLIST_IF(verb),
+        fMask: mask(verb, quiet),
         lpVerb: if verb.is_empty() { PCWSTR::null() } else { PCWSTR(v.as_ptr()) },
         lpFile: PCWSTR(f.as_ptr()),
         lpParameters: if args.is_empty() { PCWSTR::null() } else { PCWSTR(a.as_ptr()) },
@@ -77,35 +78,34 @@ fn exec(verb: &str, file: &str, args: &str) -> windows::core::Result<()> {
     };
     unsafe { ShellExecuteExW(&mut i) }
 }
-#[allow(non_snake_case)]
-fn SEE_MASK_INVOKEIDLIST_IF(verb: &str) -> u32 {
-    if verb == "properties" { SEE_MASK_INVOKEIDLIST } else { 0 }
+fn mask(verb: &str, quiet: bool) -> u32 {
+    SEE_MASK_NOASYNC | if verb == "properties" { SEE_MASK_INVOKEIDLIST } else { 0 } | if quiet { SEE_MASK_FLAG_NO_UI } else { 0 }
 }
 
-fn open(t: &str, verb: &str) -> windows::core::Result<()> {
-    let Some(k) = known::find(t) else { return exec(verb, &apps::shell_name(t), "") };
+fn open(t: &str, verb: &str, quiet: bool) -> windows::core::Result<()> {
+    let Some(k) = known::find(t) else { return exec(verb, &apps::shell_name(t), "", quiet) };
     match &k.open {
-        known::Open::Folder(_) => exec("", &k.folder().unwrap_or_default().to_string_lossy(), ""),
+        known::Open::Folder(_) => exec("", &k.folder().unwrap_or_default().to_string_lossy(), "", quiet),
         known::Open::Run("run", _) => unsafe {
             // the "Run" dialog of the shell
             let s: IShellDispatch = windows::Win32::System::Com::CoCreateInstance(&Shell, None, windows::Win32::System::Com::CLSCTX_INPROC_SERVER)?;
             s.FileRun()
         },
-        known::Open::Run("wt.exe", a) => or_else(exec(verb, "wt.exe", a), || exec(verb, "powershell.exe", "")),
-        known::Open::Run(f, a) => exec(verb, f, a),
+        known::Open::Run("wt.exe", a) => or_else(exec(verb, "wt.exe", a, true), || exec(verb, "powershell.exe", "", quiet)),
+        known::Open::Run(f, a) => exec(verb, f, a, quiet),
     }
 }
 
 fn run(g: &Go) -> windows::core::Result<()> {
     match g {
-        Go::Open(t) => open(t, ""),
+        Go::Open(t) => open(t, "", false),
         // some apps of the Store cannot run as administrator: better the usual way than not at all
-        Go::Admin(t) => or_else(open(t, "runas"), || {
+        Go::Admin(t) => or_else(open(t, "runas", true), || {
             util::log(&format!("not as administrator: {t}"));
-            open(t, "")
+            open(t, "", false)
         }),
-        Go::Run(f, a) => exec("", &util::expand(f), &util::expand(a)),
-        Go::RunAdmin(f, a) => exec("runas", &util::expand(f), &util::expand(a)),
+        Go::Run(f, a) => exec("", &util::expand(f), &util::expand(a), false),
+        Go::RunAdmin(f, a) => exec("runas", &util::expand(f), &util::expand(a), false),
         Go::Task(id) => {
             let mut i = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOASYNC | SEE_MASK_INVOKEIDLIST, lpIDList: id.as_ptr() as *mut _, nShow: SW_SHOWNORMAL.0, ..Default::default() };
             unsafe { ShellExecuteExW(&mut i) }
@@ -122,7 +122,7 @@ fn run(g: &Go) -> windows::core::Result<()> {
             r
         },
         Go::Properties(p) => {
-            exec("properties", &apps::shell_name(p), "")?;
+            exec("properties", &apps::shell_name(p), "", false)?;
             // the property window lives in this process: keep the thread's messages going while it is open
             unsafe {
                 let me = windows::Win32::System::Threading::GetCurrentProcessId();
@@ -330,6 +330,15 @@ mod tests {
             Ok(())
         });
         assert!(r.is_ok() && n == 1);
+    }
+    #[test]
+    fn only_the_last_way_complains() {
+        use super::*;
+        assert!(mask("runas", true) & SEE_MASK_FLAG_NO_UI != 0 && mask("runas", false) & SEE_MASK_FLAG_NO_UI == 0);
+        assert!(mask("properties", false) & SEE_MASK_INVOKEIDLIST != 0 && mask("", true) & SEE_MASK_INVOKEIDLIST == 0);
+        // (with a window about it this test would hang)
+        let gone = std::env::temp_dir().join("gimbo start gone.exe");
+        assert!(exec("runas", &gone.to_string_lossy(), "", true).is_err());
     }
     #[test]
     fn environment_changes() {

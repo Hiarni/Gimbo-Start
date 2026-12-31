@@ -1475,6 +1475,7 @@ impl App {
             What::Place(d) => (format!("{} {}", tr("Laufwerk", "Drive"), d.trim_end_matches('\\')), self.drive_text(d)),
             What::Widget(w) => self.widget_text(*w),
             What::App(..) if c.new => (c.label.clone(), format!("{} {}", tr("neu", "new"), c.sub).trim().into()),
+            What::Side(i) if self.cfg.side.get(*i).is_some_and(as_admin) => (c.label.clone(), format!("{} {}", tr("Administrator", "administrator"), c.sub).trim().into()),
             _ => (c.label.clone(), c.sub.clone()),
         }
     }
@@ -1980,6 +1981,9 @@ impl App {
         let h = (track.h * k.r.h / k.full).max(28.0);
         Some((track, rc(track.x, track.y + (track.h - h) * k.at / k.max(), BAR_W, h)))
     }
+    pub fn over_bar(&self, x: f32, y: f32) -> Option<usize> {
+        (0..3).find(|p| self.bar_rect(*p).is_some_and(|b| b.1.inset(-6.0, 0.0).has(x, y)))
+    }
     /// The list below the pointer that scrolls; its bar belongs to it.
     fn pane_to_scroll(&self, x: f32, y: f32) -> usize {
         let p = (0..3).find(|p| self.menu.panes[*p].r.has(x, y) || self.bar_rect(*p).is_some_and(|b| b.0.has(x, y)));
@@ -1989,7 +1993,11 @@ impl App {
     pub fn menu_mouse(&mut self, msg: u32, x: f32, y: f32) {
         // not exactly: when the window grows, its new place is reckoned in another way
         let moved = (x - self.menu.mouse.0).abs() > 0.01 || (y - self.menu.mouse.1).abs() > 0.01;
-        self.menu.mouse = (x, y);
+        let bar = std::mem::replace(&mut self.menu.mouse, (x, y));
+        // a bar is wider while the pointer is on it
+        if self.over_bar(bar.0, bar.1) != self.over_bar(x, y) {
+            self.repaint_menu();
+        }
         match msg {
             WM_MOUSEMOVE => {
                 if let Some((p, off)) = self.menu.bar {
@@ -2187,12 +2195,14 @@ impl App {
         let folder = from.and_then(|a| self.cfg.at(a)).is_some_and(|p| p.is_folder());
         for (i, c) in self.menu.cells.iter().enumerate() {
             let r = self.spot_rect(Spot::Cell(i));
+            // beside a shortened row its scroll bar still belongs to it
+            let below = rc(r.x, r.y, r.w + if bar_inside(self.cfg.layout, c.pane) { BAR_W } else { 0.0 }, r.h).has(x, y);
             let (at_, tile) = match (&c.what, c.kind) {
                 (What::App(_, Some(a)) | What::Stack(a), Kind::Row | Kind::Tile) => (*a, c.kind == Kind::Tile),
                 (What::Group(g), _) => {
                     // onto a headline: to the front of the group
                     // (scrolled away it lies below the tabs or the search field)
-                    if self.menu.panes[c.pane].r.has(x, y) && r.has(x, y) {
+                    if self.menu.panes[c.pane].r.has(x, y) && below {
                         best = Some((-1.0, Drop::Before(at(*g, 0)), rc(r.x + 4.0, r.bottom() - 2.0, r.w - 8.0, 2.0)));
                     }
                     continue;
@@ -2209,7 +2219,7 @@ impl App {
             // the middle of a tile makes a folder of both; in a list only a folder takes something in
             let stack = matches!(c.what, What::Stack(_));
             let middle = if tile { (x - r.x - r.w / 2.0).abs() < r.w * 0.24 } else { stack && (y - r.y - r.h / 2.0).abs() < r.h * 0.28 };
-            if r.has(x, y) && middle && !folder && at_.j.is_none() && from != Some(at_) {
+            if below && middle && !folder && at_.j.is_none() && from != Some(at_) {
                 best = Some((-1.0, Drop::Onto(at_), r));
                 continue;
             }
@@ -2412,7 +2422,7 @@ impl App {
         }
         self.gfx.unclip();
         if let Some((_, th)) = self.bar_rect(p) {
-            let on = self.menu.bar.is_some_and(|b| b.0 == p) || th.inset(-6.0, 0.0).has(self.menu.mouse.0, self.menu.mouse.1);
+            let on = self.menu.bar.is_some_and(|b| b.0 == p) || self.over_bar(self.menu.mouse.0, self.menu.mouse.1) == Some(p);
             let w = if on { 5.0 } else { 3.0 };
             self.gfx.round(rc(th.right() - w - 1.0, th.y, w, th.h), 3.0, t.text.a(if on { 0.45 } else { 0.28 }));
         }
@@ -2961,7 +2971,7 @@ pub fn selectable(c: &Cell) -> bool {
 /// Files that can be started as administrator.
 fn runs(p: &str) -> bool {
     let p = p.to_ascii_lowercase();
-    [".exe", ".lnk", ".msi", ".bat", ".cmd"].iter().any(|e| p.ends_with(e))
+    [".exe", ".lnk", ".msi", ".bat", ".cmd", ".msc"].iter().any(|e| p.ends_with(e))
 }
 /// Entries of the side bar that can always start as administrator: programs, no places, web sites or documents.
 pub fn can_admin(t: &str) -> bool {

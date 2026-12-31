@@ -96,7 +96,7 @@ pub fn failed() {
         if m.is_err() || GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
-        let t = util::wide(tr("Das ließ sich nicht anheften. Bitte Gimbo Start starten und noch einmal versuchen.", "This could not be pinned. Please start Gimbo Start and try again."));
+        let t = util::wide(tr("Das ließ sich nicht anheften. Bitte Gimbo Start neu starten und noch einmal versuchen.", "This could not be pinned. Please restart Gimbo Start and try again."));
         MessageBoxW(None, PCWSTR(t.as_ptr()), w!("Gimbo Start"), MB_ICONINFORMATION | MB_SETFOREGROUND);
     }
 }
