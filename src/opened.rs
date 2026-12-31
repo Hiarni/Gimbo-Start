@@ -17,9 +17,10 @@ pub struct Window {
     pub title: String,
     /// the program file, or the app id of a packaged app: its icon is shown
     pub icon: String,
-    /// title and the program's own name, prepared for searching
+    /// prepared for searching: the title, the name of the program file, the end of the title
     pub key: String,
     pub name: String,
+    pub tail: String,
 }
 
 /// The windows Alt+Tab would show, the one used last first. Asks no other program for anything,
@@ -72,10 +73,11 @@ unsafe fn look(h: HWND) -> Option<Window> {
 
 pub fn window(h: isize, pid: u32, title: String, icon: String, exe: &str) -> Window {
     let stem = std::path::Path::new(exe).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    // "Letter – Editor": programs write their name at the end
+    // "Letter – Editor": most programs write their name at the end
     let last = [" - ", " – ", " — "].iter().filter_map(|s| title.rsplit_once(s)).map(|p| p.1).min_by_key(|s| s.len()).unwrap_or(&title);
-    let name = if stem.eq_ignore_ascii_case("ApplicationFrameHost") { util::fold(last) } else { util::fold(&format!("{last} {stem}")) };
-    Window { key: util::fold(&title), name, h, pid, title, icon }
+    let tail = util::fold(last);
+    let name = if stem.eq_ignore_ascii_case("ApplicationFrameHost") { tail.clone() } else { util::fold(&stem) };
+    Window { key: util::fold(&title), name, tail, h, pid, title, icon }
 }
 
 unsafe fn exe_of(pid: u32) -> Option<String> {
@@ -120,7 +122,7 @@ mod tests {
     #[test]
     fn a_window_goes_by_its_program_too() {
         let w = window(1, 2, "Brief - Notizen - Editor".into(), String::new(), r"C:\Windows\notepad.exe");
-        assert_eq!((w.key.as_str(), w.name.as_str()), ("brief - notizen - editor", "editor notepad"));
+        assert_eq!((w.key.as_str(), w.name.as_str(), w.tail.as_str()), ("brief - notizen - editor", "notepad", "editor"));
         assert_eq!(window(1, 2, "Rechner".into(), "x!App".into(), r"C:\Windows\System32\ApplicationFrameHost.exe").name, "rechner");
         // reading them is quick, and none of ours is among them
         let t = std::time::Instant::now();

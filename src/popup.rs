@@ -68,6 +68,8 @@ pub struct Popup {
     pub from_settings: bool,
     /// a folder is being read; answers to older questions are ignored
     pub asked: u32,
+    /// counts the lists shown
+    pub filled: u32,
     /// text, view and page of the menu when a folder was asked for
     pub during: (String, crate::menu::View, u32),
 }
@@ -119,6 +121,7 @@ impl App {
             w = w.max(self.gfx.width(&i.label, f(13.0)) + 74.0);
         }
         let p = &mut self.popup;
+        p.filled += 1;
         p.title = title.into();
         p.full = items.len() as f32 * ROW + items.iter().skip(1).filter(|i| i.sep).count() as f32 * SEP + 2.0 * PAD + if title.is_empty() { 0.0 } else { 28.0 };
         p.items = items;

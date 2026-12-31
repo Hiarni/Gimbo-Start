@@ -87,6 +87,8 @@ pub fn hint(s: &Status, found: &str, mode: Updates) -> Option<Ver> {
     match (mode, s) {
         // "automatic" does it alone, except where the signature is missing
         (Updates::Auto, Status::Available(r)) => (!r.signed).then_some(r.version),
+        // and except where it did not work out: no right to write there, say
+        (Updates::Auto, Status::Failed(_)) => parse_version(found).filter(|v| *v > current()),
         (Updates::Notify, Status::Available(r)) => Some(r.version),
         (Updates::Notify, Status::Idle | Status::Checking | Status::Failed(_)) => parse_version(found).filter(|v| *v > current()),
         _ => None,
@@ -601,6 +603,7 @@ mod tests {
         assert_eq!((hint(&Status::Available(r(true)), "", Updates::Auto), hint(&Status::Available(r(false)), "", Updates::Auto)), (None, new));
         // found before the start, or offline now
         assert_eq!((hint(&Status::Idle, "99.0.0", Updates::Notify), hint(&Status::Failed("x".into()), "99.0.0", Updates::Notify)), (new, new));
+        assert_eq!((hint(&Status::Failed("x".into()), "99.0.0", Updates::Auto), hint(&Status::Failed("x".into()), "", Updates::Auto), hint(&Status::Idle, "99.0.0", Updates::Auto)), (new, None, None));
         // installed meanwhile, never found, or on its way
         assert_eq!((hint(&Status::Idle, &ver_text(current()), Updates::Notify), hint(&Status::Idle, "", Updates::Notify)), (None, None));
         assert_eq!((hint(&Status::Current, "99.0.0", Updates::Notify), hint(&Status::Installing, "99.0.0", Updates::Notify)), (None, None));

@@ -439,6 +439,10 @@ impl State {
                     let at = b.f.r.left + b.off();
                     b.f.r.left += d;
                     b.f.r.right += d;
+                    // the menu asks there, and so does the next look at all of them
+                    for f in self.found.lock().unwrap().iter_mut().filter(|f| f.tray == b.f.tray) {
+                        f.r = b.f.r;
+                    }
                     // a taskbar that moves as a whole takes the button along
                     b.glide = (slides && d.abs() < 400).then(|| (Instant::now(), at));
                     any = true;

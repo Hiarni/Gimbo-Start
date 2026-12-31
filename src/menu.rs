@@ -168,6 +168,10 @@ pub struct Menu {
     pub swipe: usize,
     /// below a taskbar at the top: it grows downwards
     pub hangs: bool,
+    /// where it stands: what `placement` was asked with
+    pub spot: Option<crate::app::Stand>,
+    /// the size its window has
+    pub sized: Option<(f32, f32)>,
     /// the drives of this PC
     pub roots: Vec<String>,
     pub search: Rect,
@@ -548,6 +552,12 @@ impl App {
         if find && m.active.is_none() {
             m.active = m.cells.iter().position(|c| c.pane == 0 && selectable(c)).map(Spot::Cell);
         }
+        // the window goes along, whatever it was that changed the size
+        let now = (self.menu.w, self.menu.hgt);
+        if self.menu.shown && self.menu.sized.is_some_and(|s| s != now) {
+            self.menu.sized = Some(now);
+            self.fx.push(Fx::Fit);
+        }
     }
 
     /// The tabs in one line; when it is full they get narrower.
@@ -820,7 +830,9 @@ impl App {
         let good = |k: &str| search::score(q, k).is_some_and(|s| s >= 340);
         let (mut a, mut b) = (Vec::new(), Vec::new());
         for w in &self.windows {
-            if good(&w.name) {
+            // a title that only ends like a program is none ("… - Paint It, Black")
+            let its = || !w.name.is_empty() && w.tail.contains(&w.name) || self.apps.iter().any(|a| a.key == w.tail);
+            if good(&w.name) || good(&w.tail) && its() {
                 a.push(w.clone());
             } else if good(&w.key) {
                 b.push(w.clone());
@@ -910,11 +922,14 @@ impl App {
         }
         let cmd = search::command(&text);
         let sure = apps.first().is_some_and(|a| a.0 >= 600);
+        // the program itself is meant: first of all; only words of a title: after the programs
+        let (mut mine, other) = self.windows_for(&q);
+        if cmd.as_ref().is_some_and(|c| c.1.is_empty()) {
+            self.push_windows(std::mem::take(&mut mine), row);
+        }
         if let (Some((file, args)), false) = (&cmd, sure) {
             self.push_row(0, What::Hit(Hit::Command(file.clone(), args.clone())), text.trim().to_string(), tr("Ausführen", "Run").into(), row.max(42.0));
         }
-        // the program itself is meant: first of all; only words of a title: after the programs
-        let (mine, other) = self.windows_for(&q);
         self.push_windows(mine, row);
         if !apps.is_empty() {
             self.push_head(0, tr("Programme", "Programs"), What::Nothing);
@@ -1921,7 +1936,11 @@ impl App {
     pub fn menu_swipe(&mut self, d: f32, x: f32, y: f32, begin: bool) {
         if begin {
             // what the finger touched first is not meant as a click any more
-            (self.menu.down, self.menu.drag, self.menu.active) = (None, None, None);
+            (self.menu.down, self.menu.drag) = (None, None);
+            // Enter still starts what was found
+            if !self.searching() {
+                self.menu.active = None;
+            }
             self.menu.swipe = (0..3).find(|p| self.menu.panes[*p].r.has(x, y)).filter(|p| self.menu.panes[*p].max() > 0.0).unwrap_or(0);
         }
         let k = &mut self.menu.panes[self.menu.swipe];

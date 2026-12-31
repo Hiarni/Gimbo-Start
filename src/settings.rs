@@ -2406,7 +2406,6 @@ fn idle_secs() -> u32 {
 /// The updater reports news.
 pub fn update_changed() {
     let placed = app::with(|a| {
-        let mut fit = false;
         a.set.stale = true;
         a.repaint_set();
         let (placed, at, found) = {
@@ -2430,14 +2429,10 @@ pub fn update_changed() {
         if a.menu.shown && (a.menu.update.w > 0.0) != a.new_version().is_some() {
             a.build();
             a.repaint_menu();
-            fit = true;
         }
-        (placed, fit)
+        placed
     });
-    if placed.is_some_and(|p| p.1) {
-        app::fit_menu();
-    }
-    if placed.is_some_and(|p| p.0) {
+    if placed == Some(true) {
         restart();
     }
 }

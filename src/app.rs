@@ -122,6 +122,8 @@ pub enum Fx {
     Power(PowerDo, bool),
     PopupShow,
     PopupHide,
+    /// the window of the menu takes its new size
+    Fit,
     Settings(usize),
     Do(crate::settings::Do),
     Quit,
@@ -136,6 +138,8 @@ pub struct User {
 }
 
 type Scanned = (Vec<apps::App>, bool);
+/// Screen, its free part, start button with its taskbar, and whether that is centred.
+pub type Stand = (RECT, RECT, Option<(RECT, RECT)>, bool);
 /// A picture on its way from a worker: for which key, and what came of it.
 type Coming = Arc<Mutex<Option<(String, Option<Img>)>>>;
 
@@ -339,12 +343,16 @@ impl App {
         let apps = &self.apps;
         let taken: std::collections::HashSet<String> = self.cfg.all_pins().map(|p| p.target.to_lowercase()).collect();
         let mut any = false;
+        let keys = &mut self.cfg.hotkeys;
         let pins = self.cfg.pins.iter_mut().flat_map(|g| &mut g.items).flat_map(|p| if p.is_folder() { p.items.iter_mut() } else { std::slice::from_mut(p).iter_mut() });
         for p in pins.filter(|p| copy(&p.target)) {
             let key = util::fold(&std::path::Path::new(&p.target).file_stem().unwrap_or_default().to_string_lossy());
             let mut fit = apps.iter().filter(|a| a.key == key);
             if let (Some(a), None) = (fit.next(), fit.next()) {
                 if !taken.contains(&a.target.to_lowercase()) {
+                    for k in keys.iter_mut().filter(|k| k.target.eq_ignore_ascii_case(&p.target)) {
+                        k.target = a.target.clone();
+                    }
                     p.target = a.target.clone();
                     any = true;
                 }
@@ -917,6 +925,7 @@ fn exec(x: Fx) {
         }
         Fx::PopupShow => popup_show(),
         Fx::PopupHide => popup_hide(),
+        Fx::Fit => fit_menu(),
         Fx::Settings(p) => crate::settings::open(p),
         Fx::Do(d) => crate::settings::perform(d),
         Fx::Quit => unsafe {
@@ -1112,6 +1121,8 @@ pub fn show(tray: Option<isize>, view: View) {
             let (x, y) = placement(&a.cfg, &mon, &work, b, w, h, k, centered);
             a.menu.mouse = ((p.x - x) as f32 / k, (p.y - y) as f32 / k);
             a.menu.shown = true;
+            a.menu.spot = Some((mon, work, b, centered));
+            a.menu.sized = Some((a.menu.w, a.menu.hgt));
             a.menu.surface = None;
             a.active = false;
             a.tries = 0;
@@ -1150,9 +1161,9 @@ pub fn show(tray: Option<isize>, view: View) {
 /// Another song, or none any more: the open menu makes room for it or closes the gap. The edge
 /// at the taskbar stays where it is.
 fn song_changed() {
-    let r = with(|a| {
+    with(|a| {
         if !a.menu.shown || !a.cfg.widgets().contains(&Widget::Music) {
-            return None;
+            return;
         }
         let on = match a.menu.active {
             Some(crate::menu::Spot::Cell(i)) => a.menu.cells.get(i).map(|c| c.what.clone()),
@@ -1162,15 +1173,11 @@ fn song_changed() {
         if let Some(w) = on {
             a.menu.active = a.menu.cells.iter().position(|c| c.what == w).map(crate::menu::Spot::Cell);
         }
-        Some(())
     });
-    if r == Some(Some(())) {
-        fit_menu();
-    }
 }
 /// The open menu needs more or less room than it has: the edge at the taskbar stays, and all of it
-/// stays on the screen.
-pub fn fit_menu() {
+/// stays on the screen. A new width places it anew.
+fn fit_menu() {
     let r = peek(|a| {
         let mut r = RECT::default();
         if !a.menu.shown {
@@ -1178,22 +1185,30 @@ pub fn fit_menu() {
         }
         unsafe { GetWindowRect(a.menu.h, &mut r) }.ok()?;
         let (w, h) = a.menu_px();
-        let d = r.bottom - r.top - h;
-        if d == 0 && r.right - r.left == w {
+        let (d, wide) = (r.bottom - r.top - h, r.right - r.left != w);
+        if d == 0 && !wide {
             return None;
         }
-        let (_, work) = ui::monitor_info(unsafe { MonitorFromWindow(a.menu.h, MONITOR_DEFAULTTONEAREST) });
         let from = a.slide.as_ref().map_or(r.top, |s| s.2);
-        let up = moved(from, d, a.menu.hangs, h, (work.top, work.bottom));
+        let (x, y) = match &a.menu.spot {
+            Some((mon, work, button, centered)) if wide => placement(&a.cfg, mon, work, *button, w, h, a.menu.scale, *centered),
+            _ => {
+                let (_, work) = ui::monitor_info(unsafe { MonitorFromWindow(a.menu.h, MONITOR_DEFAULTTONEAREST) });
+                (r.left, from + moved(from, d, a.menu.hangs, h, (work.top, work.bottom)))
+            }
+        };
+        let (right, down) = (x - r.left, y - from);
         if let Some(s) = &mut a.slide {
-            s.2 += up;
+            (s.1, s.2) = (x, y);
         }
-        a.menu.mouse.1 -= up as f32 / a.menu.scale;
-        Some((a.menu.h, r.left, r.top + up, w, h))
+        a.menu.mouse.0 -= right as f32 / a.menu.scale;
+        a.menu.mouse.1 -= down as f32 / a.menu.scale;
+        Some((a.menu.h, x, r.top + down, w, h))
     });
     if let Some(Some((h, x, y, w, hh))) = r {
         unsafe {
             let _ = SetWindowPos(h, None, x, y, w, hh, SWP_NOACTIVATE | SWP_NOZORDER);
+            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(h), None, false);
         }
     }
 }
@@ -1999,10 +2014,13 @@ mod tests {
         let old = r"C:\Q\User Pinned\StartMenu\Firefox.lnk";
         a.cfg.pin(old);
         a.cfg.pin(r"C:\Q\User Pinned\StartMenu\Alt.lnk");
+        a.cfg.give_hotkey(old, "Ctrl+Alt+F".into());
         a.kept = keep_of(&a.cfg);
         *a.scanned.lock().unwrap() = Some((vec![store("Firefox", "", r"P\Firefox.lnk"), store("Rechner", "", "Fam_1!App")], true));
         a.scan_done();
         assert!(a.cfg.is_pinned(r"P\Firefox.lnk") && !a.cfg.is_pinned(old) && a.cfg.all_pins().count() == 2 && a.undo.is_empty());
+        // its shortcut comes along
+        assert!(a.hotkey_of(r"P\Firefox.lnk") == Some("Ctrl+Alt+F") && a.hotkey_of(old).is_none());
         // what a packaged app is called is known from the moment it is pinned
         a.do_act(Act::Pin("Fam_1!App".into()));
         assert_eq!(a.usage.names.get("Fam_1!App").map(String::as_str), Some("Rechner"));
@@ -2340,11 +2358,18 @@ mod tests {
         assert_eq!(hits(&mut a, "notep"), ["11"]);
         // a word in a title does not push itself before a program
         assert_eq!(hits(&mut a, "aud"), ["Audacity.lnk", "12"]);
-        // Enter takes the first one
-        a.menu.q = Field::with("edi");
-        a.build();
-        a.menu_key(VK_RETURN);
-        assert!(a.fx.iter().any(|x| matches!(x, Fx::Go(Go::Front(11, 1)))));
+        // Enter takes the first one, even where the text could be run
+        for q in ["edi", "notepad"] {
+            a.menu.q = Field::with(q);
+            a.build();
+            a.fx.clear();
+            a.menu_key(VK_RETURN);
+            assert!(a.fx.iter().any(|x| matches!(x, Fx::Go(Go::Front(11, 1)))), "{q}");
+        }
+        // a song is no program, whatever it is called
+        a.windows.push(crate::opened::window(13, 3, "The Band - Audacity Blues".into(), "s.exe".into(), r"C:\Spotify.exe"));
+        assert_eq!(hits(&mut a, "audac"), ["Audacity.lnk", "13"]);
+        assert_eq!(hits(&mut a, "spoti"), ["13"]);
         a.cfg.find_windows = false;
         assert_eq!(hits(&mut a, "edi"), ["Editor.lnk"]);
         assert!(hits(&mut a, "5 km in mm").is_empty() && a.menu.cells.iter().any(|c| matches!(&c.what, What::Hit(Hit::Sum(s)) if s == "5000000")));
@@ -2581,5 +2606,36 @@ mod tests {
         // in the middle of the screen there may be no room above
         assert_eq!(22 + moved(22, -34, false, 1020, (0, 1040)), 0);
         assert_eq!(moved(100, -900, true, 1000, (0, 1040)), -60);
+    }
+    #[test]
+    fn the_window_follows_every_new_size() {
+        let mut a = demo(12);
+        a.cfg.layout = Layout::Hub;
+        a.build();
+        a.menu.shown = true;
+        a.menu.sized = Some((a.menu.w, a.menu.hgt));
+        let fits = |a: &mut App| std::mem::take(&mut a.fx).iter().filter(|x| matches!(x, Fx::Fit)).count();
+        a.build();
+        assert_eq!(fits(&mut a), 0);
+        // a new page is empty: less room is needed; back to all: more
+        a.do_act(Act::PageNew);
+        a.build();
+        assert!(fits(&mut a) > 0 && a.menu.sized == Some((a.menu.w, a.menu.hgt)));
+        a.do_act(Act::Page(0));
+        assert_eq!(fits(&mut a), 1);
+        a.cfg.layout = Layout::Slim;
+        a.build();
+        assert_eq!(fits(&mut a), 1);
+    }
+    #[test]
+    fn a_finger_leaves_the_hit_chosen() {
+        let mut a = demo(0);
+        a.apps = (0..30).map(|n| apps::App { target: format!("{n}.lnk"), name: format!("Editor {n}"), key: format!("editor {n}"), folder: String::new(), aumid: String::new() }).collect();
+        a.menu.q = Field::with("edi");
+        a.build();
+        let r = a.menu.panes[0].r;
+        a.menu_swipe(0.0, r.x + 9.0, r.y + 9.0, true);
+        a.menu_key(VK_RETURN);
+        assert!(a.fx.iter().any(|x| matches!(x, Fx::Go(_))));
     }
 }

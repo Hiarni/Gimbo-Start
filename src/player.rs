@@ -88,6 +88,9 @@ impl Player {
                     match s {
                         Some(Say::Close) => {
                             (on, missed) = (false, false);
+                            // the next time it may be something else, or nothing
+                            last = None;
+                            data.0.lock().unwrap().song = None;
                             continue;
                         }
                         Some(Say::Open(once)) => on = !once,

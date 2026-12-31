@@ -236,6 +236,15 @@ pub fn high_contrast() -> bool {
     }
 }
 
+/// The colour behind everything in a contrast theme, 0xRRGGBB.
+pub fn contrast_ground() -> u32 {
+    if CONTRAST.load(Relaxed) == 2 {
+        return 0;
+    }
+    let c = unsafe { GetSysColor(COLOR_WINDOW) };
+    (c & 0xFF) << 16 | (c & 0xFF00) | (c >> 16 & 0xFF)
+}
+
 /// A finger sliding over a window: where it is, and how far it went since the last message.
 /// Up and down belongs to scrolling; a finger that starts sideways drags like a mouse, a short tap
 /// is a click and a long one the right button, all of which Windows does by itself.

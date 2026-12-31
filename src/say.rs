@@ -148,7 +148,7 @@ impl App {
     fn popup_nodes(&self) -> Vec<Node> {
         // the same words in the choices of another program are something else
         let r = self.popup_rects();
-        self.popup.items.iter().zip(r).enumerate().map(|(i, (it, r))| Node { key: format!("{} {}", self.popup.asked, it.label), name: it.label.clone(), role: Role::Item, r, on: it.on, is: Is::At(i), off: r.bottom() <= 0.0 || r.y >= self.popup.hgt, ..Default::default() }).collect()
+        self.popup.items.iter().zip(r).enumerate().map(|(i, (it, r))| Node { key: format!("{} {}", self.popup.filled, it.label), name: it.label.clone(), role: Role::Item, r, on: it.on, is: Is::At(i), off: r.bottom() <= 0.0 || r.y >= self.popup.hgt, ..Default::default() }).collect()
     }
     fn focused(&self, w: Win, v: &[Node]) -> Option<usize> {
         let is = match w {
@@ -689,9 +689,9 @@ mod tests {
         assert!(a.nodes(Win::Settings).iter().any(|m| m.id == n.id && m.more != n.more));
         let field = |a: &App| a.nodes(Win::Settings).into_iter().find(|n| n.role == Role::Edit).unwrap();
         let old = field(&a);
-        a.type_find("Uhr");
+        a.type_find(tr("Uhr", "Clock"));
         let new = field(&a);
-        assert_eq!((old.id, old.name, new.value.as_deref()), (new.id, new.name, Some("Uhr")));
+        assert_eq!((old.id, old.name, new.value.as_deref()), (new.id, new.name, Some(tr("Uhr", "Clock"))));
         // the focus goes to a switch: what is typed no longer lands in the field
         let v = a.nodes(Win::Settings);
         let Is::At(i) = v.iter().find(|n| n.role == Role::Check).unwrap().is else { panic!() };

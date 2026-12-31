@@ -93,9 +93,9 @@ fn work(r: Receiver<String>, got: Arc<Mutex<(String, Vec<Pack>)>>, asked: Arc<Mu
             // it is let finish whatever is typed meanwhile: stopped while fetching its list, it
             // would begin again every time
             let mut newer = None;
-            loop {
+            let end = loop {
                 match c.try_wait() {
-                    Ok(Some(_)) => break,
+                    Ok(Some(s)) => break s.code(),
                     Ok(None) if t.elapsed() < LONGEST => {}
                     _ => {
                         util::log("winget: no answer");
@@ -111,9 +111,16 @@ fn work(r: Receiver<String>, got: Arc<Mutex<(String, Vec<Pack>)>>, asked: Arc<Mu
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(_) => return,
                 }
-            }
+            };
             if let Some(n) = newer.filter(|n| *n != text) {
                 text = n;
+                continue;
+            }
+            // offline without a list, say: that is not "there is none"
+            if !answered(end) {
+                util::log(&format!("winget: {:08X}", end.unwrap_or_default()));
+                failed(&text);
+                text.clear();
                 continue;
             }
             let mut b = Vec::new();
@@ -125,6 +132,10 @@ fn work(r: Receiver<String>, got: Arc<Mutex<(String, Vec<Pack>)>>, asked: Arc<Mu
         }
         text.clear();
     }
+}
+/// Found some, or no program of that name.
+fn answered(code: Option<i32>) -> bool {
+    matches!(code.map(|c| c as u32), Some(0 | 0x8A15_0014))
 }
 fn start(text: &str) -> Option<Child> {
     // only the list winget brings: the Store would be asked over the internet for every text
@@ -207,5 +218,10 @@ mod tests {
         }
         s.put("abc", vec![Pack::default()]);
         assert!(s.found(" abc ").len() == 1 && s.found("abcd").is_empty());
+    }
+    #[test]
+    fn a_failure_is_no_answer() {
+        assert!(answered(Some(0)) && answered(Some(0x8A15_0014u32 as i32)));
+        assert!(!answered(Some(0x8A15_000Fu32 as i32)) && !answered(None));
     }
 }

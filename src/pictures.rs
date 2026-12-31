@@ -475,7 +475,7 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
                     let icon = |n: &str| format!("demo!{n}");
                     a.windows = [(tr("Gimbo Gallery – Sommer am See", "Gimbo Gallery – Summer at the lake"), "Gimbo Gallery"), (tr("Gimbo Gallery – Reise 2026", "Gimbo Gallery – Trip 2026"), "Gimbo Gallery")]
                         .into_iter()
-                        .map(|(t, n)| crate::opened::Window { h: 1, pid: 1, title: t.into(), icon: icon(n), key: util::fold(t), name: n.into() })
+                        .map(|(t, n)| crate::opened::Window { h: 1, pid: 1, title: t.into(), icon: icon(n), key: util::fold(t), name: util::fold(n), tail: String::new() })
                         .collect();
                 }
                 if i == 2 {

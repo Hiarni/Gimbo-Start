@@ -11,19 +11,40 @@ use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::{KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
 use windows::core::{GUID, PCWSTR, PWSTR};
 
+#[cfg(not(test))]
 static GERMAN: AtomicBool = AtomicBool::new(true);
+// tests run side by side, each with its own language
+#[cfg(test)]
+thread_local! {
+    static GERMAN: AtomicBool = const { AtomicBool::new(true) };
+}
 
+#[cfg(not(test))]
 pub fn set_german(on: bool) {
     GERMAN.store(on, Ordering::Relaxed);
 }
+#[cfg(not(test))]
 pub fn german() -> bool {
     GERMAN.load(Ordering::Relaxed)
+}
+#[cfg(test)]
+pub fn set_german(on: bool) {
+    GERMAN.with(|g| g.store(on, Ordering::Relaxed));
+}
+#[cfg(test)]
+pub fn german() -> bool {
+    GERMAN.with(|g| g.load(Ordering::Relaxed))
 }
 /// The text in the language shown.
 pub fn tr(de: &'static str, en: &'static str) -> &'static str {
     if german() { de } else { en }
 }
 pub fn windows_is_german() -> bool {
+    // the tests as on an English Windows
+    #[cfg(test)]
+    if std::env::var_os("GIMBO_START_ENGLISH").is_some() {
+        return false;
+    }
     unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3FF == 0x07 }
 }
 
@@ -262,7 +283,15 @@ pub fn light_apps() -> bool {
     reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme").unwrap_or(1) != 0
 }
 pub fn light_taskbar() -> bool {
+    // a contrast theme has its own colours and leaves the switch as it was
+    if crate::ui::high_contrast() {
+        return bright(crate::ui::contrast_ground());
+    }
     reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme").unwrap_or(0) != 0
+}
+/// Dark signs are seen better on this colour (0xRRGGBB) than light ones.
+fn bright(c: u32) -> bool {
+    (c >> 16 & 255) * 299 + (c >> 8 & 255) * 587 + (c & 255) * 114 > 128_000
 }
 pub fn windows_accent() -> u32 {
     // stored as AABBGGRR
@@ -273,6 +302,11 @@ pub fn windows_accent() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn signs_on_the_contrast_themes() {
+        // the four of Windows: aquatic, desert, dusk, night sky
+        assert_eq!([0x202020, 0xFFFAEF, 0x2D3236, 0x000000].map(bright), [false, true, false, false]);
+    }
     #[test]
     fn folding() {
         assert_eq!(fold("Größe Café"), "grosse cafe");
