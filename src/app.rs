@@ -677,7 +677,7 @@ impl App {
         self.cfg.power_ask && matches!(p, PowerDo::Shutdown | PowerDo::Restart | PowerDo::SignOut)
     }
     /// Shortcuts of programs were deleted: nothing here leads there any more, not even an undo.
-    fn link_gone(&mut self, gone: &[String]) {
+    fn link_gone(&mut self, gone: &[(String, Option<String>)]) {
         if gone.is_empty() {
             return;
         }
@@ -689,18 +689,21 @@ impl App {
             self.fx.push(Fx::PopupHide);
         }
         if self.scanning {
-            self.gone.extend_from_slice(gone);
+            self.gone.extend(gone.iter().map(|g| g.0.clone()));
             self.scan_again = true;
         }
-        let moved = apps::without(&mut self.apps, gone);
-        for t in gone {
-            let to = moved.iter().find(|m| m.0.eq_ignore_ascii_case(t)).map(|m| m.1.as_str());
+        let moved = apps::without(&mut self.apps, &gone.iter().map(|g| g.0.clone()).collect::<Vec<_>>());
+        for (t, left) in gone {
+            let to = left.as_deref().or_else(|| moved.iter().find(|m| m.0.eq_ignore_ascii_case(t)).map(|m| m.1.as_str()));
             crate::cfg::follow(&mut self.cfg.pins, &mut self.cfg.side, &mut self.cfg.hidden, t, to);
             for (pins, side, _, hidden) in &mut self.undo {
                 crate::cfg::follow(pins, side, hidden, t, to);
             }
             match to {
                 Some(to) => {
+                    if self.hotkey_of(to).is_some() {
+                        self.cfg.hotkeys.retain(|h| !h.target.eq_ignore_ascii_case(t));
+                    }
                     self.cfg.hotkeys.iter_mut().filter(|h| h.target.eq_ignore_ascii_case(t)).for_each(|h| h.target = to.into());
                     // not a new program
                     self.usage.seen.entry(to.to_lowercase()).or_insert(0);
@@ -922,7 +925,7 @@ impl App {
             if changed {
                 let now = util::unix_now();
                 // what only comes later is not new
-                if whole && self.usage.note(self.apps.iter().map(|a| a.target.clone()), now) {
+                if whole && self.usage.note(self.apps.iter().flat_map(|a| std::iter::once(&a.target).chain(&a.also)).cloned(), now) {
                     self.fx.push(Fx::SaveUsage);
                 }
                 self.note_names();
@@ -1530,12 +1533,7 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                     // held down, the space bar is still the one that chose
                     a.popup.space &= vk == VK_SPACE && l.0 >> 30 & 1 == 1;
                     let held = l.0 >> 30 & 1 == 1;
-                    match a.popup.shown {
-                        // the key that brought a question must not answer it
-                        true if held && matches!(vk, VK_RETURN | VK_SPACE) => {}
-                        true => a.popup_key(vk),
-                        false => a.menu_key(vk),
-                    }
+                    if a.popup.shown { a.popup_down(vk, held) } else { a.menu_key(vk) }
                 });
             }
             WM_SYSKEYDOWN if w.0 as u16 == VK_F10.0 => {
@@ -2651,13 +2649,24 @@ mod tests {
         assert!(!a.fx.iter().any(|x| matches!(x, Fx::Go(_) | Fx::PopupHide)) && a.popup.items.len() == 2 && matches!(a.popup.items[1].act, Act::Cancel));
         a.popup_act(0);
         assert!(a.fx.iter().any(|x| matches!(x, Fx::Go(Go::Recycle(p, _)) if p.len() == 1 && p[0] == t)) && a.apps.len() == 2);
+        // the one of the same name goes with it; a held key does not answer
+        let twin = d.join("X\\Gibt es nicht.lnk").to_string_lossy().into_owned();
+        a.apps[0].also = vec![twin.clone(), "C:\\weg.exe".into()];
+        a.delete_sure(t.clone());
+        a.popup.active = Some(0);
+        a.fx.clear();
+        a.popup_down(VK_RETURN, true);
+        assert!(!a.fx.iter().any(|x| matches!(x, Fx::Go(_))));
+        a.popup_down(VK_RETURN, false);
+        assert!(a.fx.iter().any(|x| matches!(x, Fx::Go(Go::Recycle(p, _)) if *p == [t.clone(), twin.clone()])));
+        a.apps[0].also.clear();
         // gone for good: nothing leads there any more
         a.cfg.pin(&t);
         a.cfg.side.push(crate::cfg::side(&t.to_uppercase()));
         a.cfg.hidden = vec![t.clone(), "C:\\b.lnk".into()];
         a.cfg.hotkeys.push(crate::keys::Hotkey { target: t.clone(), keys: "Alt+F9".into() });
         let n = a.cfg.side.len();
-        a.link_gone(std::slice::from_ref(&t));
+        a.link_gone(&[(t.clone(), None)]);
         assert!(!a.cfg.is_pinned(&t) && a.cfg.side.len() == n - 1 && a.cfg.hidden == ["C:\\b.lnk"] && a.cfg.hotkeys.is_empty() && a.apps.len() == 1);
     }
     #[test]
@@ -2670,18 +2679,23 @@ mod tests {
         a.apps = ["a.lnk", "b.lnk", "c.lnk"].map(app).to_vec();
         a.kept = keep_of(&a.cfg);
         a.undo.clear();
-        for t in ["a.lnk", "b.lnk"] {
+        for t in ["b.lnk", "a.lnk", "c.lnk"] {
             a.cfg.pin(t);
             a.changed();
         }
         // undo takes back what was before it, and never leads to nothing
-        a.link_gone(&["b.lnk".into()]);
-        assert!(a.cfg.is_pinned("a.lnk") && !a.cfg.is_pinned("b.lnk") && a.undo.len() == 1);
-        a.do_act(Act::Undo);
-        assert!(!a.cfg.is_pinned("a.lnk") && !a.cfg.is_pinned("b.lnk"));
+        a.popup.shown = true;
+        a.link_gone(&[("b.lnk".into(), None)]);
+        assert!(a.fx.iter().any(|x| matches!(x, Fx::PopupHide)));
+        a.popup.shown = false;
+        assert!(a.cfg.is_pinned("a.lnk") && a.cfg.is_pinned("c.lnk") && !a.cfg.is_pinned("b.lnk") && a.undo.len() == 2);
+        for left in [1, 0] {
+            a.do_act(Act::Undo);
+            assert!(!a.cfg.is_pinned("b.lnk") && a.cfg.all_pins().count() == left);
+        }
         // a list read since before then still has it
         a.scanning = true;
-        a.link_gone(&["c.lnk".into()]);
+        a.link_gone(&[("c.lnk".into(), None)]);
         *a.scanned.lock().unwrap() = Some((vec![app("a.lnk"), app("c.lnk")], true));
         a.scan_done();
         assert!(a.find_app("c.lnk").is_none() && a.find_app("a.lnk").is_some());
@@ -2689,20 +2703,31 @@ mod tests {
         a.apps = vec![apps::App { also: vec!["d2.lnk".into()], ..app("d.lnk") }];
         a.cfg.pin("d.lnk");
         a.cfg.hotkeys.push(crate::keys::Hotkey { target: "d.lnk".into(), keys: "Alt+F9".into() });
-        a.link_gone(&["d.lnk".into()]);
+        a.link_gone(&[("d.lnk".into(), None)]);
         assert!(a.cfg.is_pinned("d2.lnk") && !a.cfg.is_pinned("d.lnk") && a.hotkey_of("d2.lnk").is_some() && a.find_app("d2.lnk").is_some());
         assert!(a.usage.seen.contains_key("d2.lnk") && !a.usage.is_new("d2.lnk", util::unix_now()));
+        // the hidden one of two went, the other could not: the question says so, the pin moves over
+        a.apps = vec![apps::App { also: vec!["g2.lnk".into()], ..app("g.lnk") }];
+        a.cfg.pin("g2.lnk");
+        a.cfg.hotkeys.push(crate::keys::Hotkey { target: "g2.lnk".into(), keys: "Alt+F8".into() });
+        assert_eq!(a.delete_choice(vec!["g.lnk".into(), "g2.lnk".into()], false).0, a.delete_choice(vec!["g2.lnk".into(), "g.lnk".into()], false).0);
+        a.link_gone(&[("g2.lnk".into(), Some("g.lnk".into()))]);
+        assert!(a.cfg.is_pinned("g.lnk") && !a.cfg.is_pinned("g2.lnk") && a.hotkey_of("g.lnk").is_some() && a.find_app("g.lnk").is_some());
+        // pinned both: one pin is left
+        a.cfg.pin("g3.lnk");
+        a.link_gone(&[("g3.lnk".into(), Some("g.lnk".into()))]);
+        assert_eq!(a.cfg.all_pins().filter(|p| p.target == "g.lnk").count(), 1);
         // a group being renamed keeps its name when the one before it goes
         a.cfg.pins = vec![crate::cfg::Group::default(), crate::cfg::Group::default()];
         for (g, t) in a.cfg.pins.iter_mut().zip(["d2.lnk", "e.lnk"]) {
             g.items.push(crate::cfg::Pin { target: t.into(), ..Default::default() });
         }
         a.menu.rename = Some((crate::menu::What::Group(1), crate::ui::Field::with("Spiele")));
-        a.link_gone(&["d2.lnk".into()]);
+        a.link_gone(&[("d2.lnk".into(), None)]);
         assert!(a.cfg.pins.len() == 1 && a.cfg.pins[0].name == "Spiele" && a.menu.rename.is_none());
         // the update waits for what is not written yet
         a.dirty.0 = true;
-        assert!(!a.may_restart());
+        assert!(!a.may_restart() && !a.quiet(500));
     }
     #[test]
     fn the_question_before_deleting_fits() {

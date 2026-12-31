@@ -718,7 +718,12 @@ fn drop_empty(pins: &mut Vec<Group>) {
 }
 /// A shortcut is gone: what leads there goes too, or leads to the one that is left.
 pub fn follow(pins: &mut Vec<Group>, side: &mut Vec<Side>, hidden: &mut Vec<String>, t: &str, to: Option<&str>) {
-    let keep = |x: &mut String| {
+    let same = |a: &str, b: Option<&str>| b.is_some_and(|b| a.eq_ignore_ascii_case(b));
+    // one that is there already is not wanted twice
+    let pin = to.filter(|_| !pins.iter().flat_map(|g| &g.items).any(|p| same(&p.target, to) || p.items.iter().any(|q| same(&q.target, to))));
+    let bar = to.filter(|_| !side.iter().any(|s| same(&s.target, to)));
+    let out = to.filter(|_| !hidden.iter().any(|h| same(h, to)));
+    let keep = |x: &mut String, to: Option<&str>| {
         let is = x.eq_ignore_ascii_case(t);
         if let Some(to) = to.filter(|_| is) {
             *x = to.into();
@@ -726,12 +731,12 @@ pub fn follow(pins: &mut Vec<Group>, side: &mut Vec<Side>, hidden: &mut Vec<Stri
         !is || to.is_some()
     };
     for g in pins.iter_mut() {
-        g.items.iter_mut().for_each(|p| p.items.retain_mut(|q| keep(&mut q.target)));
-        g.items.retain_mut(|p| p.is_folder() || keep(&mut p.target));
+        g.items.iter_mut().for_each(|p| p.items.retain_mut(|q| keep(&mut q.target, pin)));
+        g.items.retain_mut(|p| p.is_folder() || keep(&mut p.target, pin));
     }
     drop_empty(pins);
-    side.retain_mut(|s| keep(&mut s.target));
-    hidden.retain_mut(keep);
+    side.retain_mut(|s| keep(&mut s.target, bar));
+    hidden.retain_mut(|h| keep(h, out));
 }
 
 pub fn load() -> Loaded {
@@ -740,7 +745,12 @@ pub fn load() -> Loaded {
 
 /// The drive or share is not there (yet): that a file is missing says nothing then.
 fn away(p: &std::path::Path) -> bool {
-    p.is_absolute() && p.ancestors().last().is_some_and(|r| std::fs::metadata(r).is_err())
+    away_by(p, |a| std::fs::metadata(a).map(|_| ()))
+}
+fn away_by(p: &std::path::Path, look: impl Fn(&std::path::Path) -> std::io::Result<()>) -> bool {
+    // (of a share often only the own folder may be read)
+    let there = |r: std::io::Result<()>| r.map_or_else(|e| e.kind() == std::io::ErrorKind::PermissionDenied, |()| true);
+    p.is_absolute() && !p.ancestors().skip(1).any(|a| there(look(a)))
 }
 /// Another program may hold it for a moment.
 fn read_patiently(p: &std::path::Path) -> std::io::Result<Vec<u8>> {
@@ -922,6 +932,15 @@ mod tests {
         c.pins.iter().map(|g| g.items.iter().map(one).collect::<String>()).collect::<Vec<_>>().join("|")
     }
 
+    #[test]
+    fn a_share_whose_root_may_not_be_read_is_there() {
+        use std::io::{Error, ErrorKind};
+        let p = std::path::Path::new(r"\\server\users$\anna\AppData\GimboStart\config.json");
+        let own = |a: &std::path::Path| a.ends_with("AppData").then_some(()).ok_or(Error::from(ErrorKind::NotFound));
+        assert!(!away_by(p, own));
+        assert!(!away_by(p, |_| Err(ErrorKind::PermissionDenied.into())));
+        assert!(away_by(p, |_| Err(ErrorKind::NotFound.into())));
+    }
     #[test]
     fn a_drive_that_is_away_is_no_first_start() {
         let free = (b'D'..=b'Z').rev().map(|c| format!("{}:\\", c as char)).find(|r| std::fs::metadata(r).is_err()).unwrap();

@@ -105,8 +105,8 @@ fn id_to_show(p: &str) -> Option<*mut windows::Win32::UI::Shell::Common::ITEMIDL
     apps::resolve(p).map(|t| id(&t)).filter(|i| !i.is_null()).or_else(|| Some(id(p)).filter(|i| !i.is_null()))
 }
 
-/// Shortcuts that were deleted, until the window takes note.
-pub static GONE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// Shortcuts that were deleted, each with one of the same name that is left, until the window takes note.
+pub static GONE: std::sync::Mutex<Vec<(String, Option<String>)>> = std::sync::Mutex::new(Vec::new());
 
 /// Whether what is deleted there is gone at once: many have switched the recycle bin off.
 pub fn no_bin(p: &str) -> bool {
@@ -196,7 +196,8 @@ fn run(g: &Go) -> windows::core::Result<()> {
             let r = if left.is_empty() { Ok(()) } else { recycle(&left) };
             let went: Vec<String> = v.iter().filter(|p| gone(p, &d)).cloned().collect();
             if !went.is_empty() {
-                GONE.lock().unwrap().extend(went);
+                let left = v.iter().find(|p| !went.contains(p)).cloned();
+                GONE.lock().unwrap().extend(went.into_iter().map(|p| (p, left.clone())));
                 crate::app::post(*h, crate::app::WM_GONE, 0);
             }
             r
@@ -438,7 +439,7 @@ mod tests {
         let d = apps::menu_folders();
         let p = d[0].join("Gibt es nicht 4711.lnk").to_string_lossy().into_owned();
         run(&Go::Recycle(vec![p.clone()], 0)).unwrap();
-        assert!(GONE.lock().unwrap().contains(&p) && !window_open());
+        assert!(GONE.lock().unwrap().contains(&(p.clone(), None)) && !window_open());
         // elsewhere nothing is touched, and a folder that is away says nothing
         assert!(run(&Go::Recycle(vec![p.clone(), "C:\\x.lnk".into()], 0)).is_err());
         assert!(!gone("Q:\\menu\\a.lnk", &["Q:\\menu".into()]));

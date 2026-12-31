@@ -2872,6 +2872,10 @@ fn tell_taskbar() {
 }
 
 impl App {
+    /// Nobody would notice if the program started anew now, and nothing would be lost.
+    pub fn quiet(&self, idle: u32) -> bool {
+        !self.menu.shown && self.set.h.is_invalid() && idle > 120 && self.may_restart()
+    }
     /// The place of an entry of the side bar may have changed: its name is no longer being typed.
     pub fn end_side_name(&mut self) {
         if matches!(self.set.edit, Some((Txt::Side(_), _))) {
@@ -2900,7 +2904,7 @@ pub fn update_tick() {
                 a.update.lock().unwrap().status = Status::Idle;
                 update::fetch(&a.update, r, a.main, app::WM_UPDATE, false);
             }
-            (Updates::Auto, Status::Staged(..)) => return !a.menu.shown && a.set.h.is_invalid() && idle_secs() > 120 && a.may_restart() && update::place_staged(&a.update),
+            (Updates::Auto, Status::Staged(..)) => return a.quiet(idle_secs()) && update::place_staged(&a.update),
             // (a time to come: the clock was wrong once)
             (_, Status::Idle | Status::Current | Status::Failed(_) | Status::Available(_)) if now.abs_diff(a.usage.update_checked) > if known { 900 } else { 86_400 } => {
                 // once a day, whatever comes of it: no storm of requests while offline
@@ -3031,6 +3035,16 @@ mod tests {
         std::fs::write(&d, "").unwrap();
         assert!(keep_in(&d, "x", &Config::default()).is_err());
         std::fs::remove_file(&d).unwrap();
+    }
+    #[test]
+    fn a_name_being_typed_ends_when_places_change() {
+        let (mut a, _) = window(720.0, 720.0);
+        a.set.edit = Some((Txt::Side(1), Field::with("x")));
+        a.end_side_name();
+        assert!(a.set.edit.is_none());
+        a.set.edit = Some((Txt::Find, Field::with("x")));
+        a.end_side_name();
+        assert!(a.set.edit.is_some());
     }
     fn window(w: f32, h: f32) -> (App, Surface) {
         let mut a = App::new(HWND::default(), crate::cfg::Loaded { cfg: Config::default(), locked: true, fresh: false }).unwrap();

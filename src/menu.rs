@@ -1553,8 +1553,7 @@ impl App {
         self.next_choice(v, title);
     }
     pub fn delete_choice(&self, v: Vec<String>, no_bin: bool) -> (&'static str, Vec<Item>) {
-        let t = &v[0];
-        let kept = self.cfg.is_pinned(t) || self.cfg.side.iter().any(|s| s.target.eq_ignore_ascii_case(t));
+        let kept = v.iter().any(|t| self.cfg.is_pinned(t) || self.cfg.side.iter().any(|s| s.target.eq_ignore_ascii_case(t)));
         let title = match (kept, v.len() > 1) {
             (false, false) => tr("Verknüpfung löschen? Das Programm bleibt.", "Delete the shortcut? The program stays."),
             (true, false) => tr("Samt Anheftung löschen? Das Programm bleibt.", "Delete it and its pin? The program stays."),

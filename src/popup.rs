@@ -277,6 +277,12 @@ impl App {
         self.popup.at = self.popup.at.max(0.0);
     }
 
+    /// The key that brought a question must not answer it while it is held.
+    pub fn popup_down(&mut self, vk: VIRTUAL_KEY, held: bool) {
+        if !(held && matches!(vk, VK_RETURN | VK_SPACE)) {
+            self.popup_key(vk);
+        }
+    }
     pub fn popup_key(&mut self, vk: VIRTUAL_KEY) {
         let n = self.popup.items.len();
         let ok = |s: &App, i: usize| !matches!(s.popup.items[i].act, Act::Nothing);
