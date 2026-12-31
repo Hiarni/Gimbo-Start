@@ -629,14 +629,8 @@ unsafe extern "system" fn control(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         s.listen();
                         s.follow();
                         s.draw_all();
-                        // a taskbar without our button: it may have been late. A minute long, then
-                        // only when one more is there
                         let n = if !s.now.on { 0 } else if s.now.all { trays().len() } else { 1 };
-                        if n != s.bars.0 {
-                            s.bars = (n, 0);
-                        }
-                        if s.v.is_empty() && n > 0 || s.v.len() < n && s.bars.1 < 12 {
-                            s.bars.1 += 1;
+                        if look_again(&mut s.bars, n, s.v.len()) {
                             let _ = s.ask.send(());
                         }
                     });
@@ -744,9 +738,30 @@ pub fn report() -> String {
     s
 }
 
+/// A taskbar without our button may have been late: ask for a minute, then only when something
+/// changed. Without any button at all, always.
+fn look_again(bars: &mut (usize, u32), want: usize, have: usize) -> bool {
+    if want != bars.0 || have >= want {
+        *bars = (want, 0);
+    }
+    if have == 0 || have >= want {
+        return have < want;
+    }
+    bars.1 += 1;
+    bars.1 <= 12
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_late_taskbar_gets_its_button() {
+        let mut b = (0, 0);
+        assert!((0..50).all(|_| look_again(&mut b, 2, 0)));
+        assert_eq!((0..50).filter(|_| look_again(&mut b, 2, 1)).count(), 12);
+        assert!(!look_again(&mut b, 2, 2) && look_again(&mut b, 2, 1));
+        assert!(!look_again(&mut b, 0, 0) && look_again(&mut b, 3, 1));
+    }
     fn r(l: i32, t: i32, rr: i32, b: i32) -> RECT {
         RECT { left: l, top: t, right: rr, bottom: b }
     }

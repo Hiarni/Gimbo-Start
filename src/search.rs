@@ -88,6 +88,11 @@ pub fn calc(s: &str) -> Option<f64> {
     if date || t.starts_with(&['0', 'x']) || !t.iter().any(|c| c.is_ascii_digit()) || !t.iter().skip(1).any(|c| "+-*/^x×÷:%−".contains(*c)) || t.len() > 200 {
         return None;
     }
+    // an address of the network, also where every part has three digits
+    let head: String = t.iter().take_while(|c| c.is_ascii_digit() || **c == '.').collect();
+    if head.split('.').count() == 4 && head.split('.').all(|g| g.parse::<u8>().is_ok()) && matches!(t.get(head.len()), None | Some('/' | ':')) {
+        return None;
+    }
     let mut p = Calc { t, i: 0, deep: 0 };
     let v = p.sum()?;
     (p.i == p.t.len() && v.is_finite()).then_some(v)
@@ -829,9 +834,10 @@ mod tests {
         for (s, de, en) in [("1,000", Some(1.0), Some(1000.0)), ("1.000", Some(1000.0), Some(1.0)), ("0,125", Some(0.125), Some(0.125)), ("1.5", Some(1.5), Some(1.5)), ("1.234.567", Some(1_234_567.0), Some(1_234_567.0)), ("1.234,5", Some(1234.5), Some(1234.5)), ("192.168.1.1", None, None), ("1.2.3", None, None), ("030", None, None), ("0", Some(0.0), Some(0.0)), ("12,5", Some(12.5), Some(12.5))] {
             assert_eq!((number(s, true), number(s, false)), (de, en), "{s}");
         }
-        for s in ["0x80070005", "2026-12-31", "030-1234567", "192.168.1.1/24"] {
+        for s in ["0x80070005", "2026-12-31", "030-1234567", "192.168.1.1/24", "192.168.178.100/24", "192.168.178.100:8080"] {
             assert_eq!(calc(s), None, "{s}");
         }
+        assert_eq!(calc("1.234.567.890*2"), Some(2_469_135_780.0));
         assert_eq!((calc("3x4"), calc("2026-12"), calc("0*3")), (Some(12.0), Some(2014.0), Some(0.0)));
     }
     #[test]

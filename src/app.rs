@@ -541,7 +541,7 @@ impl App {
             hook::SHIFT_NATIVE.store(self.cfg.shift_native, Relaxed);
             self.load_button();
             // while its picture is on the way the button stays as it is
-            if let Some(b) = self.bar.as_ref().filter(|_| !self.asked_button) {
+            if let Some(b) = self.bar.as_ref().filter(|_| !self.button_waits()) {
                 b.set_look(self.look());
             }
         }
@@ -560,24 +560,26 @@ impl App {
         } else if self.cfg.picture.is_empty() {
             String::new()
         } else {
-            format!("{:?}|0|{}", self.cfg.effect, self.cfg.picture)
+            format!("{:?}|{}|{}", self.cfg.effect, stamp(&self.cfg.picture), self.cfg.picture)
         }
     }
     /// The start button as it is to look now.
     pub fn look(&self) -> Look {
         let mut l = Look::from(&self.cfg, self.button.clone());
         // Windows' own rather than a symbol nobody chose, for the moment until the picture is there
-        l.on &= !(self.asked_button && self.button.is_none());
+        l.on &= !(self.button_waits() && self.button.is_none());
         l
+    }
+    /// A picture is on its way, and still wanted.
+    fn button_waits(&self) -> bool {
+        self.asked_button && self.cfg.button && !self.button_key().is_empty()
     }
     fn button_key(&self) -> String {
         let p = &self.cfg.button_picture;
         if self.cfg.button_style != crate::symbol::Style::Image || p.is_empty() {
             return String::new();
         }
-        let file = util::expand(p);
-        let changed = if util::is_remote(&file) { None } else { std::fs::metadata(&file).and_then(|m| m.modified()).ok() };
-        format!("{changed:?}|{p}")
+        format!("{}|{p}", stamp(p))
     }
     /// Reads the picture of the start button once, on a worker: it may be large or far away.
     pub fn load_button(&mut self) {
@@ -614,7 +616,7 @@ impl App {
             self.button = i.map(Arc::new);
             self.button_of = key;
         }
-        if let Some(b) = self.bar.as_ref().filter(|_| !self.asked_button) {
+        if let Some(b) = self.bar.as_ref().filter(|_| !self.button_waits()) {
             b.set_look(self.look());
         }
         self.repaint_set();
@@ -665,7 +667,11 @@ impl App {
             self.repaint_menu();
         } else if !self.cfg.wallpaper {
             // not the one chosen before
-            self.texture = None;
+            if self.texture.take().is_some() {
+                self.set.stale = true;
+                self.repaint_set();
+                self.repaint_menu();
+            }
         }
     }
 
@@ -713,8 +719,8 @@ impl App {
             unsafe { SetTimer(Some(self.main), T_SCAN, 1500 << self.short_scans, None) };
         }
         self.ready |= !again || !v.is_empty();
-        // a list with holes never takes the place of a good one
-        if !v.is_empty() && (whole || self.apps.is_empty()) {
+        // a list with holes takes the place of a good one only when it stays that way
+        if !v.is_empty() && (whole || self.apps.is_empty() || !again) {
             let changed = v != self.apps;
             self.apps = v;
             if changed {
@@ -1625,6 +1631,15 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
     }
 }
 
+/// When a picture was last changed; on the network nobody asks, that may take long.
+fn stamp(p: &str) -> u128 {
+    let f = util::expand(p);
+    if util::is_remote(&f) {
+        return 0;
+    }
+    std::fs::metadata(&f).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1704,6 +1719,80 @@ mod tests {
         a.menu.q = ui::Field::with("qqqqzz");
         a.typed();
         assert!(a.menu.cells.iter().any(|c| c.pane == 0 && c.kind == crate::menu::Kind::Hint));
+    }
+    #[test]
+    fn a_drag_stays_with_its_entry() {
+        use crate::menu::{Drag, Spot};
+        let mut a = demo(4);
+        a.build();
+        let at = |a: &App, t: &str| a.menu.cells.iter().position(|c| matches!(&c.what, What::App(u, Some(_)) if u == t));
+        let i = at(&a, "demo!2").unwrap();
+        let What::App(_, Some(from)) = a.menu.cells[i].what.clone() else { panic!() };
+        a.menu.drag = Some(Drag { from, cell: i, x: 0.0, y: 0.0, to: None, mark: Default::default() });
+        a.menu.down = Some((Spot::Cell(i), 0.0, 0.0));
+        a.cfg.unpin("demo!0");
+        a.build();
+        let i = at(&a, "demo!2").unwrap();
+        let d = a.menu.drag.as_ref().unwrap();
+        assert!(d.cell == i && matches!(&a.menu.cells[i].what, What::App(_, Some(x)) if *x == d.from) && a.menu.down.unwrap().0 == Spot::Cell(i));
+        // the dragged one itself is gone
+        a.cfg.unpin("demo!2");
+        a.build();
+        assert!(a.menu.drag.is_none() && a.menu.down.is_none());
+    }
+    #[test]
+    fn a_choice_that_is_gone_stays_among_the_hits() {
+        let mut a = demo(3);
+        a.cfg.add_page("Seite").unwrap();
+        a.cfg.layout = crate::cfg::Layout::Tiles;
+        (a.menu.shown, a.cfg.find_settings) = (true, false);
+        a.menu.q.insert("rechnung");
+        a.typed();
+        let add = |a: &mut App, way: &str| {
+            for i in 0..12 {
+                a.finder.files.lock().unwrap().list.push(search::File { path: format!("C:\\{way}{i:02}.txt").into(), key: format!("{way}{i:02}.txt").into(), dir: false, size: 1, changed: 1 });
+            }
+            a.more_files();
+        };
+        add(&mut a, "x-rechnung");
+        let last = a.menu.cells.iter().rposition(|c| matches!(&c.what, What::Hit(crate::menu::Hit::File(..)))).unwrap();
+        let old = a.menu.cells[last].what.clone();
+        a.menu.active = Some(crate::menu::Spot::Cell(last));
+        add(&mut a, "rechnung");
+        assert!(!a.menu.cells.iter().any(|c| c.what == old));
+        assert_eq!(a.active_cell().unwrap().pane, 0);
+    }
+    #[test]
+    fn an_own_picture_is_read_again_when_it_changed() {
+        let p = std::env::temp_dir().join(format!("gimbo-start-own-{}.png", std::process::id()));
+        std::fs::write(&p, "a").unwrap();
+        let mut a = demo(0);
+        a.cfg.picture = p.to_string_lossy().into();
+        let was = a.picture_key();
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap();
+        assert_ne!(a.picture_key(), was);
+        assert_eq!(a.picture_key().splitn(3, '|').nth(2), Some(a.cfg.picture.as_str()));
+        std::fs::remove_file(&p).unwrap();
+        // gone for good: the old one goes too, and only once
+        a.texture = Some(Arc::new(crate::symbol::Img::new(1, 1, vec![0])));
+        for want in [true, false] {
+            a.set.stale = false;
+            *a.got_texture.lock().unwrap() = Some((a.picture_key(), None));
+            a.texture_came();
+            assert!(a.texture.is_none() && a.set.stale == want);
+        }
+    }
+    #[test]
+    fn a_slow_button_picture_holds_nothing_up() {
+        let mut a = demo(0);
+        (a.cfg.button, a.cfg.button_style, a.cfg.button_picture) = (true, crate::symbol::Style::Image, r"\\nas\x.png".into());
+        a.asked_button = true;
+        assert!(a.button_waits() && !a.look().on);
+        a.cfg.button_style = Config::default().button_style;
+        assert!(!a.button_waits() && a.look().on);
+        a.cfg.button_style = crate::symbol::Style::Image;
+        a.cfg.button = false;
+        assert!(!a.button_waits() && !a.look().on);
     }
     #[test]
     fn a_file_found_later_takes_the_place_of_the_web_search() {
@@ -2001,6 +2090,15 @@ mod tests {
             say(&mut a, vec![], false);
         }
         assert!(a.short_scans > 5 && a.apps.len() == 2);
+        say(&mut a, vec![app("paint")], false);
+        assert!(a.apps.len() == 1 && a.apps[0].name == "paint");
+        // the same on the very first start: something gets pinned in the end
+        let mut a = demo(0);
+        (a.usage, a.fresh) = (Default::default(), true);
+        for _ in 0..6 {
+            say(&mut a, vec![app("paint")], false);
+        }
+        assert!(!a.fresh && a.cfg.is_pinned("paint.lnk"));
     }
     #[test]
     fn taking_back_leaves_quiet_changes() {

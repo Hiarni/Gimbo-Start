@@ -478,7 +478,12 @@ impl App {
         let drag = m.drag.as_ref().map(|d| now(d.cell));
         (m.active, m.down) = (active, down);
         match (drag, &mut m.drag) {
-            (Some(Some(i)), Some(d)) => d.cell = i,
+            (Some(Some(i)), Some(d)) => {
+                d.cell = i;
+                if let What::App(_, Some(at)) = &m.cells[i].what {
+                    d.from = *at;
+                }
+            }
             (Some(None), _) => m.drag = None,
             _ => {}
         }
@@ -886,7 +891,7 @@ impl App {
         if stopgap {
             self.menu.active = first(self);
         } else if let Some(w) = old {
-            self.menu.active = self.menu.cells.iter().position(|c| c.what == w).or_else(|| self.menu.cells.iter().position(selectable)).map(Spot::Cell);
+            self.menu.active = self.menu.cells.iter().position(|c| c.what == w).map(Spot::Cell).or_else(|| first(self));
         } else if self.menu.active.is_none() {
             self.menu.active = first(self);
         }

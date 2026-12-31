@@ -666,7 +666,7 @@ mod tests {
     }
     #[test]
     fn unpacks_below_any_name() {
-        let d = dir("zip").with_file_name(format!("gimbo-\u{65e5}\u{672c}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("gimbo-\u{65e5}\u{672c}-{}", std::process::id()));
         std::fs::create_dir_all(d.join("neu")).unwrap();
         std::fs::write(d.join(EXE), "x").unwrap();
         let tar = util::expand(r"%windir%\System32\tar.exe");
