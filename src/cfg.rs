@@ -21,7 +21,7 @@ macro_rules! choice {
 
 choice!(Layout { Slim, Columns, Grid, Tiles, Compact, Hub } Slim);
 choice!(Effect { Plain, Blur, Vignette, Gray, Dim } Plain);
-choice!(Widget { Clock, System, Drives, Calendar, Countdown, Note } Clock);
+choice!(Widget { Clock, System, Battery, Music, Drives, Calendar, Countdown, Note } Clock);
 choice!(When { Never, Morning, Work, Evening, Night, Weekend } Never);
 choice!(Mode { Auto, Light, Warm, Dark } Auto);
 choice!(Glass { Acrylic, Clear, Solid } Acrylic);
@@ -231,7 +231,7 @@ impl Default for Config {
             pins: Vec::new(),
             pages: Vec::new(),
             widgets: Vec::new(),
-            hub: Widget::ALL.iter().copied().filter(|w| *w != Widget::Countdown).collect(),
+            hub: Widget::ALL.iter().copied().filter(|w| !matches!(w, Widget::Countdown | Widget::Music | Widget::Battery)).collect(),
             note: String::new(),
             countdown: String::new(),
             side: ["known:documents", "known:downloads", "known:pictures", "-", "known:explorer", "known:terminal", "known:control", "known:settings"].map(side).to_vec(),

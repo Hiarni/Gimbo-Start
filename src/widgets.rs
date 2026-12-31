@@ -16,6 +16,7 @@ use crate::app::App;
 use crate::cfg::Widget;
 use crate::gfx::{Al, Rect, f, hex, rc};
 use crate::menu::{Cell, Kind, WIDGETS, What};
+use crate::player::{Battery, Key, Song};
 use crate::ui::Theme;
 use crate::util::{self, tr};
 
@@ -320,7 +321,8 @@ fn height(k: Widget, drives: usize) -> f32 {
         Widget::System => 70.0,
         Widget::Drives => 14.0 + drives.max(1) as f32 * 24.0,
         Widget::Calendar => 178.0,
-        Widget::Countdown => 38.0,
+        Widget::Countdown | Widget::Battery => 38.0,
+        Widget::Music => 60.0,
         Widget::Note => 40.0,
     }
 }
@@ -379,6 +381,13 @@ impl App {
         if self.demo { Now { date: Date { y: 2027, m: 3, d: 16 }, hour: 10, time: "10:24".into() } } else { now() }
     }
 
+    pub fn song(&self) -> Option<Song> {
+        if self.demo { Some(Song { title: tr("Abendlicht", "Evening light").into(), artist: "Demo-Band".into(), playing: true, back: true, next: true }) } else { self.player.song() }
+    }
+    pub fn battery(&self) -> Option<Battery> {
+        if self.demo { Some(Battery { percent: 73, mains: false, charging: false, left: Some(15000) }) } else { crate::player::battery() }
+    }
+
     /// Cells for the widgets, from (x, y) on.
     pub fn put_widgets(&mut self, v: Vec<(Widget, Rect)>, x: f32, y: f32) {
         let cell = |r: Rect, kind: Kind, what: What| Cell { r, pane: WIDGETS, kind, what, ..Default::default() };
@@ -389,6 +398,14 @@ impl App {
                 Widget::Calendar => {
                     self.menu.cells.push(cell(rc(r.right() - 64.0, r.y + 6.0, 28.0, 24.0), Kind::Sign, What::Month(-1)));
                     self.menu.cells.push(cell(rc(r.right() - 34.0, r.y + 6.0, 28.0, 24.0), Kind::Sign, What::Month(1)));
+                }
+                Widget::Music => {
+                    let Some(s) = self.song() else { continue };
+                    for (i, (k, on)) in [(Key::Back, s.back), (Key::Toggle, true), (Key::Next, s.next)].into_iter().enumerate() {
+                        if on {
+                            self.menu.cells.push(cell(rc(r.right() - 106.0 + i as f32 * 33.0, r.y + r.h / 2.0 - 17.0, 33.0, 34.0), Kind::Sign, What::Music(k)));
+                        }
+                    }
                 }
                 Widget::Drives => {
                     let roots = if self.demo { vec!["C:\\".into(), "D:\\".into()] } else { self.menu.roots.clone() };
@@ -441,6 +458,37 @@ impl App {
                 }
             }
             Widget::Drives => {}
+            Widget::Music => {
+                let Some(s) = self.song() else { return };
+                let b = rc(r.x + 8.0, r.y + r.h / 2.0 - 22.0, 44.0, 44.0);
+                self.gfx.round(b, rad.min(6.0), t.accent);
+                self.gfx.glyph('\u{E8D6}', b, 20.0, t.on_accent);
+                let (x, w) = (b.right() + 10.0, r.w - 62.0 - 110.0);
+                let m = r.y + r.h / 2.0;
+                if s.artist.is_empty() || s.title.is_empty() {
+                    let one = if s.title.is_empty() { s.artist } else { s.title };
+                    self.gfx.text(&one, rc(x, m - 10.0, w, 20.0), f(13.0), t.text, Al::L);
+                } else {
+                    self.gfx.text(&s.title, rc(x, m - 19.0, w, 20.0), f(13.0), t.text, Al::L);
+                    self.gfx.text(&s.artist, rc(x, m + 1.0, w, 17.0), f(11.5), t.text2, Al::L);
+                }
+            }
+            Widget::Battery => {
+                let Some(b) = self.battery() else { return };
+                self.gfx.glyph(if b.mains { '\u{E83E}' } else { '\u{E83F}' }, rc(r.x + 8.0, r.y, 24.0, r.h), 16.0, t.text2);
+                let name = tr("Akku", "Battery");
+                self.gfx.text(name, rc(r.x + 40.0, r.y, 60.0, r.h), f(12.5), t.text, Al::L);
+                let s = battery_text(&b);
+                let sw = self.gfx.width(&s, f(12.0)).ceil() + 4.0;
+                self.gfx.text(&s, rc(r.right() - 10.0 - sw, r.y, sw, r.h), f(12.0), t.text2, Al::R);
+                let x = r.x + 40.0 + self.gfx.width(name, f(12.5)).ceil() + 12.0;
+                let bar = rc(x, r.y + r.h / 2.0 - 2.5, r.right() - 10.0 - sw - 10.0 - x, 5.0);
+                if bar.w > 12.0 {
+                    self.gfx.round(bar, 2.5, t.text.a(0.16));
+                    let c = if b.percent <= 15 && !b.mains { t.danger } else { t.link };
+                    self.gfx.round(rc(bar.x, bar.y, (bar.w * b.percent as f32 / 100.0).max(5.0), bar.h), 2.5, c);
+                }
+            }
             Widget::Calendar => self.draw_calendar(r, t),
             Widget::Countdown => {
                 let s = self.cfg.countdown.clone();
@@ -524,6 +572,17 @@ impl App {
 }
 
 /// "271 GB", "1,1 TB" as the Explorer counts.
+/// "73 % · 4 h 10", "40 % · lädt"
+pub fn battery_text(b: &Battery) -> String {
+    let more = match b.left {
+        Some(s) if s >= 3600 => format!(" · {} h {:02}", s / 3600, s % 3600 / 60),
+        Some(s) => format!(" · {} min", s / 60),
+        None if b.charging => format!(" · {}", tr("lädt", "charging")),
+        None if b.mains => format!(" · {}", tr("am Netz", "plugged in")),
+        None => String::new(),
+    };
+    format!("{} %{more}", b.percent)
+}
 pub fn size(b: u64) -> String {
     let (mut v, mut u) = (b as f64, 0);
     while v >= 1000.0 && u < 5 {
@@ -567,7 +626,7 @@ mod tests {
     }
     #[test]
     fn nothing_overlaps() {
-        for bits in 0..64u32 {
+        for bits in 0..256u32 {
             let l: Vec<Widget> = Widget::ALL.iter().enumerate().filter(|(i, _)| bits >> i & 1 == 1).map(|x| *x.1).collect();
             for w in [262.0, 300.0, 440.0, 580.0] {
                 let (v, h) = arrange(&l, w, 3);
@@ -587,6 +646,8 @@ mod tests {
         util::set_german(false);
         assert_eq!((size(0), size(999), size(1536), size(271 << 30), size(1130 << 30)), ("0 B".into(), "999 B".into(), "1.5 KB".into(), "271 GB".into(), "1.1 TB".into()));
         assert_eq!((busy((0, 0), (50, 200)), busy((5, 5), (5, 5))), (Some(75.0), None));
+        let b = |percent, mains, charging, left| battery_text(&Battery { percent, mains, charging, left });
+        assert_eq!((b(73, false, false, Some(15000)), b(9, false, false, Some(540)), b(40, true, true, None), b(100, true, false, None), b(50, false, false, None)), ("73 % · 4 h 10".into(), "9 % · 9 min".into(), "40 % · charging".into(), "100 % · plugged in".into(), "50 %".into()));
         assert!(memory().is_some_and(|m| m > 0.0 && m <= 100.0) && !roots().is_empty());
         assert!(space(&roots()[0]).is_some_and(|d| d.total > d.free));
     }

@@ -10,6 +10,7 @@ use crate::app::{Act, App, Fx};
 use crate::cfg::*;
 use crate::gfx::{Al, Rect, Surface, f, hex, rc};
 use crate::launch::Go;
+use crate::player::Key;
 use crate::popup::Item;
 use crate::ui::{self, Field, Theme};
 use crate::util::{self, tr};
@@ -57,6 +58,8 @@ pub enum What {
     Month(i32),
     /// a drive
     Place(String),
+    /// a button of what is playing
+    Music(crate::player::Key),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -159,6 +162,8 @@ pub struct Menu {
     pub month: i32,
     /// the time shown last
     pub minute: String,
+    /// below a taskbar at the top: it grows downwards
+    pub hangs: bool,
     /// the drives of this PC
     pub roots: Vec<String>,
     pub search: Rect,
@@ -250,6 +255,12 @@ impl App {
     fn plan_widgets(&self, w: f32, room: f32) -> (Vec<(Widget, Rect)>, f32) {
         // the layout "Hub" has its clock at the top
         let mut v: Vec<Widget> = self.cfg.widgets().iter().copied().filter(|k| self.cfg.layout != Layout::Hub || *k != Widget::Clock).collect();
+        // shown only while there is something to show
+        v.retain(|k| match k {
+            Widget::Music => self.song().is_some(),
+            Widget::Battery => self.battery().is_some(),
+            _ => true,
+        });
         let drives = if self.demo { 2 } else { self.menu.roots.len() };
         loop {
             let r = crate::widgets::arrange(&v, w, drives);
@@ -1166,11 +1177,20 @@ impl App {
             What::Page(p) => self.do_act(Act::Page(p)),
             What::NewPage => self.do_act(Act::PageNew),
             What::Month(d) => self.turn_month(d),
+            What::Music(k) => {
+                if !self.demo {
+                    self.player.press(k, self.main.0 as isize, crate::app::WM_STATS);
+                }
+            }
             What::Place(p) => {
                 self.fx.push(Fx::Hide);
                 self.fx.push(Fx::Go(Go::Open(p)));
             }
             What::Widget(Widget::System) => self.start("known:taskmgr", Go::Open("known:taskmgr".into())),
+            What::Widget(Widget::Battery) => {
+                self.fx.push(Fx::Hide);
+                self.fx.push(Fx::Go(Go::Run("ms-settings:powersleep".into(), String::new())));
+            }
             What::Widget(w @ (Widget::Note | Widget::Countdown)) => {
                 let s = Field::with(if w == Widget::Note { &self.cfg.note } else { &self.cfg.countdown });
                 self.menu.rename = Some((What::Widget(w), s));
@@ -2128,9 +2148,13 @@ impl App {
                 let g = match c.what {
                     What::Month(d) if d < 0 => '\u{E76B}',
                     What::Month(_) => '\u{E76C}',
+                    What::Music(Key::Back) => '\u{E892}',
+                    What::Music(Key::Next) => '\u{E893}',
+                    What::Music(Key::Toggle) => if self.song().is_some_and(|s| s.playing) { '\u{E769}' } else { '\u{E768}' },
                     _ => '\u{E710}',
                 };
-                self.gfx.glyph(g, r, 10.0, t.text2);
+                let (size, ink) = if matches!(c.what, What::Music(_)) { (15.0, t.text) } else { (10.0, t.text2) };
+                self.gfx.glyph(g, r, size, ink);
             }
             Kind::Card => {
                 if let What::Widget(w) = c.what {
@@ -2471,7 +2495,7 @@ fn selectable(c: &Cell) -> bool {
     match c.kind {
         Kind::Head => !c.sub.is_empty(),
         Kind::Line | Kind::Hint | Kind::Frame => false,
-        Kind::Card => matches!(c.what, What::Widget(Widget::System | Widget::Note | Widget::Countdown)),
+        Kind::Card => matches!(c.what, What::Widget(Widget::System | Widget::Battery | Widget::Note | Widget::Countdown)),
         _ => true,
     }
 }

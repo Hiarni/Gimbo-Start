@@ -16,6 +16,7 @@ mod net;
 mod opened;
 mod peek;
 mod pictures;
+mod player;
 mod popup;
 mod search;
 mod settings;

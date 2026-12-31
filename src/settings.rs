@@ -118,6 +118,8 @@ pub struct Set {
     samples: (u32, Vec<Arc<Img>>),
     /// load and drives as last measured for the preview
     measured: (bool, bool),
+    /// what is playing was asked for the preview
+    asked_song: bool,
 }
 
 enum Ctl {
@@ -295,6 +297,8 @@ impl App {
                 let names = [
                     (Widget::Clock, '\u{E823}', tr("Uhr und Datum", "Clock and date"), ""),
                     (Widget::System, '\u{E9D9}', tr("Auslastung", "Load"), tr("CPU, RAM und Grafikkarte. Misst nur, solange das Menü offen ist.", "CPU, RAM and graphics card. Measures only while the menu is open.")),
+                    (Widget::Battery, '\u{E83F}', tr("Akku", "Battery"), if self.battery().is_some() { tr("Stand und Restzeit. Ein Klick öffnet die Einstellungen dazu.", "Level and time left. A click opens its settings.") } else { tr("Dieser PC hat keinen Akku, die Anzeige bleibt weg", "This PC has no battery, the display stays away") }),
+                    (Widget::Music, '\u{E8D6}', tr("Musik", "Music"), tr("Titel, zurück, Pause, weiter. Nur da, solange etwas läuft oder pausiert ist.", "Title, back, pause, next. Only there while something plays or is paused.")),
                     (Widget::Drives, '\u{EDA2}', tr("Laufwerke", "Drives"), tr("Freier Platz. Ein Klick öffnet das Laufwerk.", "Free space. A click opens the drive.")),
                     (Widget::Calendar, '\u{E787}', tr("Kalender", "Calendar"), tr("Der Monat, mit dem Mausrad weiter und zurück", "The month; the mouse wheel moves on and back")),
                     (Widget::Countdown, '\u{E916}', "Countdown", ""),
@@ -802,6 +806,9 @@ impl App {
         let (system, drives) = (w_.contains(&Widget::System), w_.contains(&Widget::Drives));
         if !self.demo && (system || drives) && std::mem::replace(&mut self.set.measured, (system, drives)) != (system, drives) {
             self.meter.start(system, drives, self.main.0 as isize, app::WM_STATS, true);
+        }
+        if !self.demo && w_.contains(&Widget::Music) && !std::mem::replace(&mut self.set.asked_song, true) {
+            self.player.open(self.main.0 as isize, app::WM_STATS, true);
         }
         self.build();
         let z = (w / self.menu.w).min(h / self.menu.hgt).min(1.0);

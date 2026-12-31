@@ -172,6 +172,7 @@ pub struct App {
     /// the look before the last design
     pub old_look: Option<Box<Config>>,
     pub meter: crate::widgets::Meter,
+    pub player: crate::player::Player,
     pub peek: crate::peek::Peek,
     texture_of: String,
     got_texture: Coming,
@@ -253,6 +254,7 @@ impl App {
             vignette: None,
             old_look: None,
             meter: Default::default(),
+            player: Default::default(),
             peek: Default::default(),
             texture_of: String::new(),
             got_texture: Default::default(),
@@ -1077,6 +1079,9 @@ pub fn show(tray: Option<isize>, view: View) {
             let w = a.cfg.widgets();
             let (system, drives) = (w.contains(&Widget::System), w.contains(&Widget::Drives));
             a.meter.start(system, drives, a.main.0 as isize, WM_STATS, false);
+            if w.contains(&Widget::Music) {
+                a.player.open(a.main.0 as isize, WM_STATS, false);
+            }
             a.menu.panes = Default::default();
             // where the pointer is now does not choose anything
             let mut p = POINT::default();
@@ -1103,6 +1108,7 @@ pub fn show(tray: Option<isize>, view: View) {
             a.tries = 0;
             // it slides in from the taskbar's side
             let dir = if b.is_some_and(|b| b.1.top + b.1.bottom < mon.top + mon.bottom && b.1.right - b.1.left > b.1.bottom - b.1.top) { -1 } else { 1 };
+            a.menu.hangs = dir == -1;
             let off = if ui::motion(a.cfg.motion) { (14.0 * k) as i32 * dir } else { 0 };
             a.slide = (off != 0).then(|| (Instant::now(), x, y, off, 0));
             if let Some(b) = &a.bar {
@@ -1132,6 +1138,42 @@ pub fn show(tray: Option<isize>, view: View) {
     }
 }
 
+/// Another song, or none any more: the open menu makes room for it or closes the gap. The edge
+/// at the taskbar stays where it is.
+fn song_changed() {
+    let r = with(|a| {
+        if !a.menu.shown || !a.cfg.widgets().contains(&Widget::Music) {
+            return None;
+        }
+        let on = match a.menu.active {
+            Some(crate::menu::Spot::Cell(i)) => a.menu.cells.get(i).map(|c| c.what.clone()),
+            _ => None,
+        };
+        a.build();
+        if let Some(w) = on {
+            a.menu.active = a.menu.cells.iter().position(|c| c.what == w).map(crate::menu::Spot::Cell);
+        }
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(a.menu.h, &mut r) }.ok()?;
+        let (w, h) = a.menu_px();
+        let d = r.bottom - r.top - h;
+        if d == 0 && r.right - r.left == w {
+            return None;
+        }
+        let up = if a.menu.hangs { 0 } else { d };
+        if let Some(s) = &mut a.slide {
+            s.2 += up;
+        }
+        a.menu.mouse.1 -= up as f32 / a.menu.scale;
+        Some((a.menu.h, r.left, r.top + up, w, h))
+    });
+    if let Some(Some((h, x, y, w, hh))) = r {
+        unsafe {
+            let _ = SetWindowPos(h, None, x, y, w, hh, SWP_NOACTIVATE | SWP_NOZORDER);
+        }
+    }
+}
+
 /// Windows gives the focus only to the program of the last input; an empty one counts.
 pub fn front(h: HWND) {
     unsafe {
@@ -1150,6 +1192,7 @@ pub fn hide() {
         a.finish_rename(true);
         a.menu.shown = false;
         a.meter.stop();
+        a.player.close();
         if let Some(b) = &a.bar {
             b.set_open(false);
         }
@@ -1474,6 +1517,9 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 });
             }
             WM_STATS => {
+                if w.0 == 1 {
+                    song_changed();
+                }
                 with(|a| {
                     a.repaint_menu();
                     // the preview in the settings shows the values too
