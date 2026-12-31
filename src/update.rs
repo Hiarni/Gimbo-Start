@@ -471,12 +471,14 @@ fn swap(new: &Path, exe: &Path) -> Result<PathBuf, String> {
         old = with(&format!(".{k}.old"));
         k += 1;
     }
-    if let Err(e) = std::fs::rename(exe, &old) {
+    if let Err(e) = util::rename(exe, &old) {
         let _ = std::fs::remove_file(&fresh);
         return Err(e.to_string());
     }
-    if let Err(e) = std::fs::rename(&fresh, exe) {
-        let _ = std::fs::rename(&old, exe);
+    if let Err(e) = util::rename(&fresh, exe) {
+        if let Err(e) = util::rename(&old, exe) {
+            util::log(&format!("the present version could not be put back: {e}"));
+        }
         let _ = std::fs::remove_file(&fresh);
         return Err(e.to_string());
     }

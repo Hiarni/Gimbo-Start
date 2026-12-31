@@ -2833,11 +2833,15 @@ fn keep_before(c: &Config) -> bool {
 fn keep_in(dir: &std::path::Path, stamp: &str, c: &Config) -> Result<(), String> {
     const NAME: &str = "config.vorher-";
     let new = dir.join(format!("{NAME}{stamp}.json"));
-    let mut v: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(NAME)).map(|e| e.path()).collect();
-    // going through the backups one by one costs none of them
-    let now = serde_json::to_value(c).map_err(|e| e.to_string())?;
-    let same = |p: &std::path::PathBuf| std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).is_some_and(|v| v["config"] == now);
-    if v.iter().any(same) {
+    let mut v: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(NAME) && e.path().extension().is_some_and(|x| x == "json")).map(|e| e.path()).collect();
+    // going through the backups one by one costs none of them, those of older versions too
+    let mut now = c.clone();
+    now.tidy();
+    if let Some(p) = v.iter().find(|p| std::fs::read(p).ok().and_then(|b| read_backup(&b)).is_some_and(|(x, whole)| whole && x == now)) {
+        // the state before this step again: not the next one to go
+        if new > *p && !new.exists() {
+            let _ = std::fs::rename(p, &new);
+        }
         return Ok(());
     }
     write_backup(&new, c)?;
@@ -2867,6 +2871,15 @@ fn tell_taskbar() {
     });
 }
 
+impl App {
+    /// The place of an entry of the side bar may have changed: its name is no longer being typed.
+    pub fn end_side_name(&mut self) {
+        if matches!(self.set.edit, Some((Txt::Side(_), _))) {
+            self.set.edit = None;
+        }
+    }
+}
+
 // ---------------------------------------------------------------- updates
 
 /// Every minute: is it time to look, is there a quiet moment to install?
@@ -2887,7 +2900,7 @@ pub fn update_tick() {
                 a.update.lock().unwrap().status = Status::Idle;
                 update::fetch(&a.update, r, a.main, app::WM_UPDATE, false);
             }
-            (Updates::Auto, Status::Staged(..)) => return !a.menu.shown && a.set.h.is_invalid() && idle_secs() > 120 && update::place_staged(&a.update),
+            (Updates::Auto, Status::Staged(..)) => return !a.menu.shown && a.set.h.is_invalid() && idle_secs() > 120 && a.may_restart() && update::place_staged(&a.update),
             // (a time to come: the clock was wrong once)
             (_, Status::Idle | Status::Current | Status::Failed(_) | Status::Available(_)) if now.abs_diff(a.usage.update_checked) > if known { 900 } else { 86_400 } => {
                 // once a day, whatever comes of it: no storm of requests while offline
@@ -2986,9 +2999,30 @@ mod tests {
         v.sort();
         assert_eq!(v.len(), 5);
         assert_eq!(read_backup(&std::fs::read(&v[4]).unwrap()).unwrap().0.rows, 11);
-        // one that is there already: nothing is written, nothing goes
-        keep_in(&d, "20270102-000000", &Config { rows: 11, ..Default::default() }).unwrap();
-        assert!(v.iter().all(|p| p.exists()) && std::fs::read_dir(&d).unwrap().count() == 5);
+        // one that is there already: none goes, and it is the newest now
+        let rows = |d: &std::path::Path| {
+            let mut v: Vec<_> = std::fs::read_dir(d).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+            v.sort();
+            v.iter().map(|p| read_backup(&std::fs::read(p).unwrap()).unwrap().0.rows).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&d), [7, 8, 9, 10, 11]);
+        keep_in(&d, "20270102-000000", &Config { rows: 7, ..Default::default() }).unwrap();
+        assert_eq!(rows(&d), [8, 9, 10, 11, 7]);
+        // the same from an older version, whose file has other names in it
+        let old = std::fs::read_to_string(d.join("config.vorher-20270102-000000.json")).unwrap();
+        assert!(old.contains("search_hidden"));
+        std::fs::write(d.join("config.vorher-20270102-000000.json"), old.replace("\"search_hidden\": false", "\"find_hidden\": true")).unwrap();
+        keep_in(&d, "20270103-000000", &Config { rows: 7, ..Default::default() }).unwrap();
+        assert_eq!(rows(&d), [8, 9, 10, 11, 7]);
+        // what a full disk left behind is no backup
+        for i in 0..4 {
+            std::fs::write(d.join(format!("config.vorher-20270104-00000{i}.json.gimbo-tmp")), "{").unwrap();
+        }
+        keep_in(&d, "20270105-000000", &Config { rows: 12, ..Default::default() }).unwrap();
+        assert_eq!(rows(&d), [9, 10, 11, 7, 12]);
+        for i in 0..4 {
+            std::fs::remove_file(d.join(format!("config.vorher-20270104-00000{i}.json.gimbo-tmp"))).unwrap();
+        }
         // a clock that was ahead: the new one stays all the same
         keep_in(&d, "20200101-000000", &Config { rows: 20, ..Default::default() }).unwrap();
         assert!(d.join("config.vorher-20200101-000000.json").exists() && std::fs::read_dir(&d).unwrap().count() == 5);

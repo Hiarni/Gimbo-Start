@@ -477,10 +477,7 @@ impl Config {
         self.drop_empty();
     }
     fn drop_empty(&mut self) {
-        for g in &mut self.pins {
-            g.items.retain(|p| !p.is_folder() || !p.items.is_empty());
-        }
-        self.pins.retain(|g| !g.items.is_empty());
+        drop_empty(&mut self.pins);
     }
     pub fn at(&self, a: At) -> Option<&Pin> {
         let p = self.pins.get(a.g)?.items.get(a.i)?;
@@ -713,8 +710,47 @@ fn mend(v: Value, ok: &dyn Fn(&Value) -> bool) -> Option<Value> {
     ok(&v).then_some(v)
 }
 
+fn drop_empty(pins: &mut Vec<Group>) {
+    for g in pins.iter_mut() {
+        g.items.retain(|p| !p.is_folder() || !p.items.is_empty());
+    }
+    pins.retain(|g| !g.items.is_empty());
+}
+/// A shortcut is gone: what leads there goes too, or leads to the one that is left.
+pub fn follow(pins: &mut Vec<Group>, side: &mut Vec<Side>, hidden: &mut Vec<String>, t: &str, to: Option<&str>) {
+    let keep = |x: &mut String| {
+        let is = x.eq_ignore_ascii_case(t);
+        if let Some(to) = to.filter(|_| is) {
+            *x = to.into();
+        }
+        !is || to.is_some()
+    };
+    for g in pins.iter_mut() {
+        g.items.iter_mut().for_each(|p| p.items.retain_mut(|q| keep(&mut q.target)));
+        g.items.retain_mut(|p| p.is_folder() || keep(&mut p.target));
+    }
+    drop_empty(pins);
+    side.retain_mut(|s| keep(&mut s.target));
+    hidden.retain_mut(keep);
+}
+
 pub fn load() -> Loaded {
     load_from(&path())
+}
+
+/// The drive or share is not there (yet): that a file is missing says nothing then.
+fn away(p: &std::path::Path) -> bool {
+    p.is_absolute() && p.ancestors().last().is_some_and(|r| std::fs::metadata(r).is_err())
+}
+/// Another program may hold it for a moment.
+fn read_patiently(p: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    for i in 0..5 {
+        match std::fs::read(p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(std::time::Duration::from_millis(60 << i)),
+            r => return r,
+        }
+    }
+    std::fs::read(p)
 }
 
 pub fn load_from(p: &std::path::Path) -> Loaded {
@@ -733,12 +769,18 @@ pub fn load_from(p: &std::path::Path) -> Loaded {
                 // damaged: kept beside, the last good one takes its place
                 util::log("config.json damaged, using the last good copy");
                 let _ = std::fs::copy(p, p.with_extension("bad.json"));
-                if let Some((cfg, _)) = std::fs::read(&bak).ok().and_then(|b| parse(&b)) {
-                    return Loaded { cfg, locked: false, fresh: false };
-                }
-                return Loaded { cfg: Config::default(), locked: false, fresh: true };
+                return match read_patiently(&bak) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        util::log(&format!("config.bak.json cannot be read ({e}), nothing will be saved"));
+                        Loaded { cfg: Config::default(), locked: true, fresh: false }
+                    }
+                    r => match r.ok().and_then(|b| parse(&b)) {
+                        Some((cfg, _)) => Loaded { cfg, locked: false, fresh: false },
+                        None => Loaded { cfg: Config::default(), locked: false, fresh: true },
+                    },
+                };
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !away(p) => {
                 return Loaded { cfg: Config::default(), locked: false, fresh: true };
             }
             Err(e) => err = Some(e),
@@ -807,7 +849,7 @@ impl Usage {
         for i in 0..4 {
             match std::fs::read(p) {
                 Ok(b) => return serde_json::from_slice(&b).ok().and_then(read).map_or_else(Usage::default, |u| u.0),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Usage::default(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !away(p) => return Usage::default(),
                 Err(e) if i == 3 => util::log(&format!("state.json cannot be read: {e}")),
                 Err(_) => std::thread::sleep(std::time::Duration::from_millis(60 << i)),
             }
@@ -880,6 +922,22 @@ mod tests {
         c.pins.iter().map(|g| g.items.iter().map(one).collect::<String>()).collect::<Vec<_>>().join("|")
     }
 
+    #[test]
+    fn a_drive_that_is_away_is_no_first_start() {
+        let free = (b'D'..=b'Z').rev().map(|c| format!("{}:\\", c as char)).find(|r| std::fs::metadata(r).is_err()).unwrap();
+        let p = std::path::PathBuf::from(free).join("AppData").join("config.json");
+        let l = load_from(&p);
+        assert!(l.locked && !l.fresh && Usage::load_from(&p).locked);
+        // only the folder is missing: the first start
+        let d = std::env::temp_dir().join(format!("gimbo-start-away-{}", std::process::id()));
+        assert!(load_from(&d.join("config.json")).fresh && !Usage::load_from(&d.join("config.json")).locked);
+        // damaged, and the good copy cannot be read just now
+        std::fs::create_dir_all(d.join("config.bak.json")).unwrap();
+        std::fs::write(d.join("config.json"), "{ half").unwrap();
+        let l = load_from(&d.join("config.json"));
+        assert!(l.locked && !l.fresh);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
     #[test]
     fn moving_pins() {
         for (from, to, want) in [((0, 0), (0, 3), "bca|xy"), ((0, 2), (0, 0), "cab|xy"), ((0, 1), (1, 0), "ac|bxy"), ((1, 1), (0, 1), "aybc|x"), ((0, 0), (0, 1), "abc|xy")] {

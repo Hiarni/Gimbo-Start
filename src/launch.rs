@@ -28,8 +28,8 @@ pub enum Go {
     /// the Explorer with the file marked
     Show(String),
     Properties(String),
-    /// a shortcut of the Start menu into the recycle bin; the window that hears when it is gone
-    Recycle(String, isize),
+    /// shortcuts of the Start menu into the recycle bin; the window that hears when they are gone
+    Recycle(Vec<String>, isize),
     Copy(String),
     /// an open window and the process it belongs to
     Front(isize, u32),
@@ -126,18 +126,37 @@ pub fn no_bin(p: &str) -> bool {
     let Some(id) = n.find('{').and_then(|i| n[i..].split('}').next()) else { return false };
     util::reg_u32(HKEY_CURRENT_USER, &format!(r"{KEY}Explorer\BitBucket\Volume\{id}}}"), "NukeOnDelete") == Some(1)
 }
-/// Really not there any more; one that cannot be read just now still is.
-fn gone(p: &str) -> bool {
-    matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+/// Windows that belong to this process and would close with it.
+static OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+struct Opened;
+impl Opened {
+    fn new() -> Opened {
+        OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Opened
+    }
+}
+impl Drop for Opened {
+    fn drop(&mut self) {
+        OPEN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+pub fn window_open() -> bool {
+    OPEN.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+/// Really not there any more; one that cannot be read just now, or whose drive is away, still is.
+fn gone(p: &str, folders: &[std::path::PathBuf]) -> bool {
+    matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound) && folders.iter().any(|d| d.is_dir() && apps::link_in(p, std::slice::from_ref(d)))
 }
 /// Windows asks for administrator rights itself if they are needed, and says so if it does not work.
-fn recycle(p: &str) -> windows::core::Result<()> {
+fn recycle(v: &[&String]) -> windows::core::Result<()> {
     unsafe {
         let op: IFileOperation = windows::Win32::System::Com::CoCreateInstance(&FileOperation, None, windows::Win32::System::Com::CLSCTX_ALL)?;
         // we have asked already; Windows asks once more only if it could not be brought back
         op.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD | FOFX_SHOWELEVATIONPROMPT)?;
-        let i: IShellItem = SHCreateItemFromParsingName(PCWSTR(util::wide(p).as_ptr()), None)?;
-        op.DeleteItem(&i, None)?;
+        for p in v {
+            let i: IShellItem = SHCreateItemFromParsingName(PCWSTR(util::wide(p).as_ptr()), None)?;
+            op.DeleteItem(&i, None)?;
+        }
         op.PerformOperations()
     }
 }
@@ -166,19 +185,24 @@ fn run(g: &Go) -> windows::core::Result<()> {
             ILFree(Some(id));
             r
         },
-        Go::Recycle(p, h) => {
-            // the question may have stood there for a while
-            if !apps::is_link(p) {
+        Go::Recycle(v, h) => {
+            let _open = Opened::new();
+            let d = apps::menu_folders();
+            if !v.iter().all(|p| apps::link_in(p, &d)) {
                 return Err(ERROR_ACCESS_DENIED.into());
             }
-            recycle(p)?;
-            if gone(p) {
-                GONE.lock().unwrap().push(p.clone());
+            // the question may have stood there for a while: an uninstaller can have been faster
+            let left: Vec<&String> = v.iter().filter(|p| !gone(p, &d)).collect();
+            let r = if left.is_empty() { Ok(()) } else { recycle(&left) };
+            let went: Vec<String> = v.iter().filter(|p| gone(p, &d)).cloned().collect();
+            if !went.is_empty() {
+                GONE.lock().unwrap().extend(went);
                 crate::app::post(*h, crate::app::WM_GONE, 0);
             }
-            Ok(())
+            r
         }
         Go::Properties(p) => {
+            let _open = Opened::new();
             exec("properties", &apps::shell_name(p), "", false)?;
             // the property window lives in this process: keep the thread's messages going while it is open
             unsafe {
@@ -407,6 +431,20 @@ mod tests {
         unsafe { ILFree(id.map(|i| i as *const _)) };
         let _ = std::fs::remove_dir_all(&d);
         assert!(id.is_some());
+    }
+    #[test]
+    fn a_shortcut_that_is_gone_already_counts() {
+        use super::*;
+        let d = apps::menu_folders();
+        let p = d[0].join("Gibt es nicht 4711.lnk").to_string_lossy().into_owned();
+        run(&Go::Recycle(vec![p.clone()], 0)).unwrap();
+        assert!(GONE.lock().unwrap().contains(&p) && !window_open());
+        // elsewhere nothing is touched, and a folder that is away says nothing
+        assert!(run(&Go::Recycle(vec![p.clone(), "C:\\x.lnk".into()], 0)).is_err());
+        assert!(!gone("Q:\\menu\\a.lnk", &["Q:\\menu".into()]));
+        let o = Opened::new();
+        assert!(window_open());
+        drop(o);
     }
     #[test]
     fn only_the_last_way_complains() {

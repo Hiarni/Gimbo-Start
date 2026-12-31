@@ -25,6 +25,8 @@ pub struct App {
     pub folder: String,
     /// Windows' app id, for the recent documents
     pub aumid: String,
+    /// shortcuts of the same name in the same folder, which the list leaves out
+    pub also: Vec<String>,
 }
 
 /// A packaged app is told from a path by its id "Family!App".
@@ -73,7 +75,7 @@ pub fn menu_folders() -> Vec<PathBuf> {
 pub fn is_link(path: &str) -> bool {
     link_in(path, &menu_folders())
 }
-fn link_in(path: &str, folders: &[PathBuf]) -> bool {
+pub fn link_in(path: &str, folders: &[PathBuf]) -> bool {
     let p = Path::new(path);
     let inside = |d: &PathBuf| {
         let d = format!("{}\\", d.to_string_lossy().trim_end_matches('\\')).to_lowercase();
@@ -117,7 +119,7 @@ fn walk(dir: &Path, folder: &str, depth: u32, out: &mut Vec<App>) {
             let name = name.trim_end_matches(".lnk").to_string();
             let web = p.extension().is_some_and(|x| x.eq_ignore_ascii_case("url")) && web_page(&s);
             if !name.is_empty() && !web && !clutter(&name, &s) {
-                out.push(App { key: util::fold(&name), name, target: s, folder: folder.into(), aumid: String::new() });
+                out.push(App { key: util::fold(&name), name, target: s, folder: folder.into(), aumid: String::new(), also: Vec::new() });
             }
         }
     }
@@ -139,7 +141,7 @@ pub fn scan() -> (Vec<App>, bool) {
                 return;
             }
             if is_packaged(&id) {
-                packaged.push(App { key: util::fold(&n), name: n, target: id.clone(), folder: String::new(), aumid: id });
+                packaged.push(App { key: util::fold(&n), name: n, target: id.clone(), folder: String::new(), aumid: id, also: Vec::new() });
             } else {
                 ids.insert(n, id);
             }
@@ -164,8 +166,18 @@ pub fn scan() -> (Vec<App>, bool) {
 /// Sorted by name; the same program from both Start menu folders appears once.
 fn tidy(v: &mut Vec<App>) {
     v.sort_by(|a, b| a.key.cmp(&b.key).then_with(|| a.target.len().cmp(&b.target.len())));
-    let mut seen = HashSet::new();
-    v.retain(|a| seen.insert((a.key.clone(), a.folder.clone())));
+    let mut one: Vec<App> = Vec::with_capacity(v.len());
+    let mut at: HashMap<(String, String), usize> = HashMap::new();
+    for a in v.drain(..) {
+        match at.entry((a.key.clone(), a.folder.clone())) {
+            std::collections::hash_map::Entry::Occupied(e) => one[*e.get()].also.push(a.target),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(one.len());
+                one.push(a);
+            }
+        }
+    }
+    *v = one;
     // alone in its folder: no folder needed, unless another program has the same name
     let mut count: HashMap<String, usize> = HashMap::new();
     let mut names: HashMap<String, usize> = HashMap::new();
@@ -178,6 +190,25 @@ fn tidy(v: &mut Vec<App>) {
             a.folder.clear();
         }
     }
+}
+
+/// Takes deleted shortcuts out. Where one of the same name is left, that takes its place: (old, new).
+pub fn without(v: &mut Vec<App>, gone: &[String]) -> Vec<(String, String)> {
+    let is = |t: &str| gone.iter().any(|g| g.eq_ignore_ascii_case(t));
+    let mut moved = Vec::new();
+    v.retain_mut(|a| {
+        a.also.retain(|t| !is(t));
+        if !is(&a.target) {
+            return true;
+        }
+        if a.also.is_empty() {
+            return false;
+        }
+        let new = a.also.remove(0);
+        moved.push((std::mem::replace(&mut a.target, new.clone()), new));
+        true
+    });
+    moved
 }
 
 /// Icons Windows' own Start menu has pinned as files, in the order they were pinned.
@@ -254,7 +285,20 @@ pub fn aumid_of(target: &str) -> String {
 mod tests {
     use super::*;
     fn a(n: &str, f: &str, t: &str) -> App {
-        App { target: t.into(), name: n.into(), key: util::fold(n), folder: f.into(), aumid: String::new() }
+        App { target: t.into(), name: n.into(), key: util::fold(n), folder: f.into(), aumid: String::new(), also: Vec::new() }
+    }
+    #[test]
+    fn a_second_shortcut_takes_the_place_of_a_deleted_one() {
+        let app = |t: &str, d: &str| App { target: t.into(), name: "Foo".into(), key: "foo".into(), folder: d.into(), aumid: String::new(), also: Vec::new() };
+        let mut v = vec![app("C:\\lang\\foo.lnk", ""), app("C:\\foo.lnk", ""), app("C:\\x\\foo.lnk", "X")];
+        tidy(&mut v);
+        let i = v.iter().position(|a| a.target == "C:\\foo.lnk").unwrap();
+        assert!(v.len() == 2 && v[i].also == ["C:\\lang\\foo.lnk"]);
+        let mut w = v.clone();
+        assert_eq!(without(&mut w, &["c:\\FOO.lnk".into()]), [("C:\\foo.lnk".to_string(), "C:\\lang\\foo.lnk".to_string())]);
+        assert!(w.len() == 2 && w[i].target == "C:\\lang\\foo.lnk" && w[i].also.is_empty());
+        // both gone: so is the entry
+        assert!(without(&mut v, &["C:\\foo.lnk".into(), "C:\\lang\\foo.lnk".into()]).is_empty() && v.len() == 1);
     }
     #[test]
     fn only_shortcuts_of_the_start_menu_can_be_deleted() {

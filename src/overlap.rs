@@ -132,7 +132,7 @@ mod tests {
     }
     fn full(l: Layout) -> App {
         let mut a = start();
-        let app = |n: &str, d: &str| apps::App { target: format!("{n}.lnk"), name: n.into(), key: util::fold(n), folder: d.into(), aumid: String::new() };
+        let app = |n: &str, d: &str| apps::App { target: format!("{n}.lnk"), name: n.into(), key: util::fold(n), folder: d.into(), aumid: String::new(), also: Vec::new() };
         a.apps = (0..30).map(|i| app(&format!("Demo {i}"), if i % 7 == 3 { "Ordner" } else { "" })).collect();
         a.apps.push(app("Demo mit einem wirklich sehr langen Namen, der nirgends ganz hineinpasst", ""));
         a.ready = true;

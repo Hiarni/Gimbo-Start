@@ -147,24 +147,25 @@ pub fn write_safe(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".gimbo-tmp");
     let tmp = std::path::PathBuf::from(tmp);
-    {
+    let write = || {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(data)?;
-        f.sync_all()?;
-    }
-    // a virus scanner or backup may hold the file for a moment
-    let mut last = None;
+        f.sync_all()
+    };
+    // half of it (a full disk) is of no use to anybody
+    write().and_then(|()| rename(&tmp, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+/// A virus scanner or backup may hold the file for a moment.
+pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     for i in 0..6 {
-        match std::fs::rename(&tmp, path) {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                last = Some(e);
-                std::thread::sleep(std::time::Duration::from_millis(15 << i));
-            }
+        if std::fs::rename(from, to).is_ok() {
+            return Ok(());
         }
+        std::thread::sleep(std::time::Duration::from_millis(15 << i));
     }
-    let _ = std::fs::remove_file(&tmp);
-    Err(last.unwrap())
+    std::fs::rename(from, to)
 }
 
 // ---------------------------------------------------------------- registry
@@ -308,6 +309,26 @@ pub fn windows_accent() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_file_held_for_a_moment_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("gimbo-start-held-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("folder")).unwrap();
+        std::fs::write(d.join("a"), "new").unwrap();
+        // (1: others may read, not rename)
+        let f = std::fs::OpenOptions::new().read(true).share_mode(1).open(d.join("a")).unwrap();
+        assert!(std::fs::rename(d.join("a"), d.join("b")).is_err());
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(f);
+        });
+        rename(&d.join("a"), &d.join("b")).unwrap();
+        t.join().unwrap();
+        // nothing half is left beside it
+        assert!(write_safe(&d.join("folder"), b"x").is_err());
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
     #[test]
     fn signs_on_the_contrast_themes() {
         // the four of Windows: aquatic, desert, dusk, night sky

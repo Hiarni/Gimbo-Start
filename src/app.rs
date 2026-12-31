@@ -224,6 +224,8 @@ pub struct App {
     got_tasks: Arc<Mutex<Option<Vec<search::Task>>>>,
     scanning: bool,
     scan_again: bool,
+    /// deleted while the list is being read
+    gone: Vec<String>,
     /// lists in a row that were not whole
     short_scans: u32,
     dirty: (bool, bool),
@@ -309,6 +311,7 @@ impl App {
             got_tasks: Default::default(),
             scanning: false,
             scan_again: false,
+            gone: Vec::new(),
             dirty: (false, false),
             slide: None,
             active: false,
@@ -673,16 +676,49 @@ impl App {
     pub fn asks_first(&self, p: PowerDo) -> bool {
         self.cfg.power_ask && matches!(p, PowerDo::Shutdown | PowerDo::Restart | PowerDo::SignOut)
     }
-    /// The shortcut of a program was deleted: nothing here leads there any more.
-    fn link_gone(&mut self, t: &str) {
-        let is = |x: &String| x.eq_ignore_ascii_case(t);
-        self.apps.retain(|a| !is(&a.target));
+    /// Shortcuts of programs were deleted: nothing here leads there any more, not even an undo.
+    fn link_gone(&mut self, gone: &[String]) {
+        if gone.is_empty() {
+            return;
+        }
+        // these know their target by its place, and places change now
+        self.finish_rename(true);
+        self.end_side_name();
         self.menu.stack = None;
-        self.cfg.unpin(t);
-        self.cfg.side.retain(|s| !is(&s.target));
-        self.cfg.hidden.retain(|h| !is(h));
-        self.cfg.hotkeys.retain(|h| !is(&h.target));
+        if self.popup.shown {
+            self.fx.push(Fx::PopupHide);
+        }
+        if self.scanning {
+            self.gone.extend_from_slice(gone);
+            self.scan_again = true;
+        }
+        let moved = apps::without(&mut self.apps, gone);
+        for t in gone {
+            let to = moved.iter().find(|m| m.0.eq_ignore_ascii_case(t)).map(|m| m.1.as_str());
+            crate::cfg::follow(&mut self.cfg.pins, &mut self.cfg.side, &mut self.cfg.hidden, t, to);
+            for (pins, side, _, hidden) in &mut self.undo {
+                crate::cfg::follow(pins, side, hidden, t, to);
+            }
+            match to {
+                Some(to) => {
+                    self.cfg.hotkeys.iter_mut().filter(|h| h.target.eq_ignore_ascii_case(t)).for_each(|h| h.target = to.into());
+                    // not a new program
+                    self.usage.seen.entry(to.to_lowercase()).or_insert(0);
+                    self.fx.push(Fx::SaveUsage);
+                }
+                None => self.cfg.hotkeys.retain(|h| !h.target.eq_ignore_ascii_case(t)),
+            }
+        }
+        self.kept = keep_of(&self.cfg);
+        self.undo.dedup();
+        while self.undo.last() == Some(&self.kept) {
+            self.undo.pop();
+        }
         self.changed();
+    }
+    /// Nothing would be lost if the program started anew now.
+    pub fn may_restart(&self) -> bool {
+        !self.dirty.0 && !crate::launch::window_open()
     }
     /// Takes the settings over into everything that runs.
     pub fn apply(&mut self) {
@@ -868,7 +904,9 @@ impl App {
     }
     fn scan_done(&mut self) {
         self.scanning = false;
-        let Some((v, whole)) = self.scanned.lock().unwrap().take() else { return };
+        let gone = std::mem::take(&mut self.gone);
+        let Some((mut v, whole)) = self.scanned.lock().unwrap().take() else { return };
+        apps::without(&mut v, &gone);
         let first = !self.ready;
         // right after signing in the shell may have little to tell: ask again, a few times
         self.short_scans = if whole { 0 } else { self.short_scans + 1 };
@@ -1491,7 +1529,13 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 with(|a| {
                     // held down, the space bar is still the one that chose
                     a.popup.space &= vk == VK_SPACE && l.0 >> 30 & 1 == 1;
-                    if a.popup.shown { a.popup_key(vk) } else { a.menu_key(vk) }
+                    let held = l.0 >> 30 & 1 == 1;
+                    match a.popup.shown {
+                        // the key that brought a question must not answer it
+                        true if held && matches!(vk, VK_RETURN | VK_SPACE) => {}
+                        true => a.popup_key(vk),
+                        false => a.menu_key(vk),
+                    }
                 });
             }
             WM_SYSKEYDOWN if w.0 as u16 == VK_F10.0 => {
@@ -1700,7 +1744,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             }
             WM_GONE => {
                 let v = std::mem::take(&mut *crate::launch::GONE.lock().unwrap());
-                with(|a| v.iter().for_each(|t| a.link_gone(t)));
+                with(|a| a.link_gone(&v));
             }
             WM_STATS => {
                 if w.0 == 1 {
@@ -2007,7 +2051,7 @@ mod tests {
         a.menu_key(VK_ESCAPE);
         assert_eq!(a.active_cell().unwrap().what, What::Stack(at(0, 1)));
         // a program installed meanwhile stands before it
-        let app = |n: &str| apps::App { key: n.into(), name: n.into(), target: format!("{n}.lnk"), folder: String::new(), aumid: String::new() };
+        let app = |n: &str| apps::App { key: n.into(), name: n.into(), target: format!("{n}.lnk"), folder: String::new(), aumid: String::new(), also: Vec::new() };
         a.apps = vec![app("bbb"), app("ccc")];
         a.menu.view = View::All;
         a.build();
@@ -2049,7 +2093,7 @@ mod tests {
         assert!(a.menu.cells.iter().any(|c| c.pane == 0 && c.kind == crate::menu::Kind::Hint));
     }
     fn store(n: &str, folder: &str, target: &str) -> apps::App {
-        apps::App { key: util::fold(n), name: n.into(), target: target.into(), folder: folder.into(), aumid: String::new() }
+        apps::App { key: util::fold(n), name: n.into(), target: target.into(), folder: folder.into(), aumid: String::new(), also: Vec::new() }
     }
     #[test]
     fn the_space_that_chooses_is_no_text() {
@@ -2439,7 +2483,7 @@ mod tests {
     }
     #[test]
     fn a_hidden_program_shows_up_nowhere_but_in_the_search() {
-        let app = |n: &str, d: &str| apps::App { target: format!("{n}.lnk"), name: n.into(), key: util::fold(n), folder: d.into(), aumid: String::new() };
+        let app = |n: &str, d: &str| apps::App { target: format!("{n}.lnk"), name: n.into(), key: util::fold(n), folder: d.into(), aumid: String::new(), also: Vec::new() };
         let mut a = demo(0);
         a.apps = vec![app("Editor", ""), app("Edelstein", ""), app("Hilfe", "Spiel"), app("Start", "Spiel")];
         a.cfg.find_files = false;
@@ -2541,7 +2585,7 @@ mod tests {
         a.cfg.pins = vec![Default::default()];
         a.changed();
         a.undo.clear();
-        a.apps = vec![crate::apps::App { target: "C:\\paint.lnk".into(), name: "Paint".into(), key: "paint".into(), folder: String::new(), aumid: String::new() }];
+        a.apps = vec![crate::apps::App { target: "C:\\paint.lnk".into(), name: "Paint".into(), key: "paint".into(), folder: String::new(), aumid: String::new(), also: Vec::new() }];
         let t = a.apps[0].target.clone();
         // changed while the programs were still being read
         a.cfg.side.pop();
@@ -2589,7 +2633,7 @@ mod tests {
         let mut a = demo(0);
         let d = apps::menu_folders().remove(0);
         let t = d.join("Gibt es nicht.lnk").to_string_lossy().into_owned();
-        let app = |t: &str| apps::App { target: t.into(), name: "Weg".into(), key: "weg".into(), folder: String::new(), aumid: String::new() };
+        let app = |t: &str| apps::App { target: t.into(), name: "Weg".into(), key: "weg".into(), folder: String::new(), aumid: String::new(), also: Vec::new() };
         a.apps = vec![app(&t), app("C:\\weg.exe")];
         a.build();
         let offered = |a: &mut App, t: &str| {
@@ -2606,15 +2650,81 @@ mod tests {
         // only a question so far, in the same window
         assert!(!a.fx.iter().any(|x| matches!(x, Fx::Go(_) | Fx::PopupHide)) && a.popup.items.len() == 2 && matches!(a.popup.items[1].act, Act::Cancel));
         a.popup_act(0);
-        assert!(a.fx.iter().any(|x| matches!(x, Fx::Go(Go::Recycle(p, _)) if *p == t)) && a.apps.len() == 2);
+        assert!(a.fx.iter().any(|x| matches!(x, Fx::Go(Go::Recycle(p, _)) if p.len() == 1 && p[0] == t)) && a.apps.len() == 2);
         // gone for good: nothing leads there any more
         a.cfg.pin(&t);
         a.cfg.side.push(crate::cfg::side(&t.to_uppercase()));
         a.cfg.hidden = vec![t.clone(), "C:\\b.lnk".into()];
         a.cfg.hotkeys.push(crate::keys::Hotkey { target: t.clone(), keys: "Alt+F9".into() });
         let n = a.cfg.side.len();
-        a.link_gone(&t);
+        a.link_gone(std::slice::from_ref(&t));
         assert!(!a.cfg.is_pinned(&t) && a.cfg.side.len() == n - 1 && a.cfg.hidden == ["C:\\b.lnk"] && a.cfg.hotkeys.is_empty() && a.apps.len() == 1);
+    }
+    #[test]
+    fn a_deleted_shortcut_stays_away() {
+        let app = |t: &str| apps::App { target: t.into(), name: t.into(), key: t.into(), folder: String::new(), aumid: String::new(), also: Vec::new() };
+        let mut a = demo(0);
+        a.cfg.pins.clear();
+        a.cfg.side.clear();
+        a.cfg.hotkeys.clear();
+        a.apps = ["a.lnk", "b.lnk", "c.lnk"].map(app).to_vec();
+        a.kept = keep_of(&a.cfg);
+        a.undo.clear();
+        for t in ["a.lnk", "b.lnk"] {
+            a.cfg.pin(t);
+            a.changed();
+        }
+        // undo takes back what was before it, and never leads to nothing
+        a.link_gone(&["b.lnk".into()]);
+        assert!(a.cfg.is_pinned("a.lnk") && !a.cfg.is_pinned("b.lnk") && a.undo.len() == 1);
+        a.do_act(Act::Undo);
+        assert!(!a.cfg.is_pinned("a.lnk") && !a.cfg.is_pinned("b.lnk"));
+        // a list read since before then still has it
+        a.scanning = true;
+        a.link_gone(&["c.lnk".into()]);
+        *a.scanned.lock().unwrap() = Some((vec![app("a.lnk"), app("c.lnk")], true));
+        a.scan_done();
+        assert!(a.find_app("c.lnk").is_none() && a.find_app("a.lnk").is_some());
+        // one of the same name is left: pin and keys lead there, and it is not new
+        a.apps = vec![apps::App { also: vec!["d2.lnk".into()], ..app("d.lnk") }];
+        a.cfg.pin("d.lnk");
+        a.cfg.hotkeys.push(crate::keys::Hotkey { target: "d.lnk".into(), keys: "Alt+F9".into() });
+        a.link_gone(&["d.lnk".into()]);
+        assert!(a.cfg.is_pinned("d2.lnk") && !a.cfg.is_pinned("d.lnk") && a.hotkey_of("d2.lnk").is_some() && a.find_app("d2.lnk").is_some());
+        assert!(a.usage.seen.contains_key("d2.lnk") && !a.usage.is_new("d2.lnk", util::unix_now()));
+        // a group being renamed keeps its name when the one before it goes
+        a.cfg.pins = vec![crate::cfg::Group::default(), crate::cfg::Group::default()];
+        for (g, t) in a.cfg.pins.iter_mut().zip(["d2.lnk", "e.lnk"]) {
+            g.items.push(crate::cfg::Pin { target: t.into(), ..Default::default() });
+        }
+        a.menu.rename = Some((crate::menu::What::Group(1), crate::ui::Field::with("Spiele")));
+        a.link_gone(&["d2.lnk".into()]);
+        assert!(a.cfg.pins.len() == 1 && a.cfg.pins[0].name == "Spiele" && a.menu.rename.is_none());
+        // the update waits for what is not written yet
+        a.dirty.0 = true;
+        assert!(!a.may_restart());
+    }
+    #[test]
+    fn the_question_before_deleting_fits() {
+        let mut a = demo(0);
+        for de in [true, false] {
+            util::set_german(de);
+            for pinned in [false, true] {
+                for n in [1, 2] {
+                    if pinned {
+                        a.cfg.pin("x.lnk");
+                    } else {
+                        a.cfg.unpin("x.lnk");
+                    }
+                    for no_bin in [false, true] {
+                        let (title, items) = a.delete_choice(vec!["x.lnk".to_string(); n], no_bin);
+                        a.next_choice(items, title);
+                        let w = a.gfx.width(title, crate::gfx::f(12.0).semi());
+                        assert!(w + 34.0 <= 380.0, "{title}: {w}");
+                    }
+                }
+            }
+        }
     }
     #[test]
     fn ending_programs_asks_if_wanted() {
@@ -2779,7 +2889,7 @@ mod tests {
     fn the_chosen_hit_stays_in_sight() {
         let mut a = demo(0);
         a.menu.shown = true;
-        a.apps = (0..6).map(|i| apps::App { target: format!("f{i}.lnk"), name: format!("Feuer {i}"), key: format!("feuer {i}"), folder: String::new(), aumid: String::new() }).collect();
+        a.apps = (0..6).map(|i| apps::App { target: format!("f{i}.lnk"), name: format!("Feuer {i}"), key: format!("feuer {i}"), folder: String::new(), aumid: String::new(), also: Vec::new() }).collect();
         a.cfg.find_order = vec![Part::Settings, Part::Files, Part::Apps, Part::Install, Part::Web];
         (a.cfg.find_settings, a.cfg.find_web) = (false, false);
         a.menu.q = Field::with("feuer");
@@ -2805,7 +2915,7 @@ mod tests {
     #[test]
     fn hits_in_the_wanted_order_and_number() {
         let mut a = demo(0);
-        a.apps = (0..20).map(|i| apps::App { target: format!("e{i}.lnk"), name: format!("Einstellung {i}"), key: format!("einstellung {i}"), folder: String::new(), aumid: String::new() }).collect();
+        a.apps = (0..20).map(|i| apps::App { target: format!("e{i}.lnk"), name: format!("Einstellung {i}"), key: format!("einstellung {i}"), folder: String::new(), aumid: String::new(), also: Vec::new() }).collect();
         a.cfg.find_files = false;
         a.cfg.find_web = true;
         a.menu.q = Field::with("einstellung");
@@ -2870,7 +2980,7 @@ mod tests {
     fn installing_asks_first() {
         use crate::menu::Hit;
         let mut a = demo(0);
-        a.apps = vec![apps::App { target: "Editor.lnk".into(), name: "Editor".into(), key: "editor".into(), folder: String::new(), aumid: String::new() }];
+        a.apps = vec![apps::App { target: "Editor.lnk".into(), name: "Editor".into(), key: "editor".into(), folder: String::new(), aumid: String::new(), also: Vec::new() }];
         a.cfg.find_files = false;
         let pack = |n: &str| vec![crate::winget::Pack { name: n.into(), id: "A.B".into() }];
         let at = |a: &App| a.menu.cells.iter().position(|c| matches!(c.what, What::Hit(Hit::Install(..))));
@@ -2924,7 +3034,7 @@ mod tests {
     fn a_running_program_is_gone_back_to() {
         use crate::menu::Hit;
         let mut a = demo(0);
-        a.apps = ["Editor", "Audacity", "Microsoft Edge"].map(|n| apps::App { target: format!("{n}.lnk"), name: n.into(), key: util::fold(n), folder: String::new(), aumid: String::new() }).to_vec();
+        a.apps = ["Editor", "Audacity", "Microsoft Edge"].map(|n| apps::App { target: format!("{n}.lnk"), name: n.into(), key: util::fold(n), folder: String::new(), aumid: String::new(), also: Vec::new() }).to_vec();
         a.windows = vec![
             crate::opened::window(11, 1, "Brief - Editor".into(), "n.exe".into(), r"C:\notepad.exe"),
             crate::opened::window(14, 4, util::tidy("Seite - Microsoft\u{200b} Edge"), "e.exe".into(), r"C:\msedge.exe"),
@@ -3145,7 +3255,7 @@ mod tests {
     #[test]
     fn a_list_with_holes() {
         let mut a = demo(0);
-        let app = |n: &str| apps::App { key: n.into(), name: n.into(), target: format!("{n}.lnk"), folder: String::new(), aumid: String::new() };
+        let app = |n: &str| apps::App { key: n.into(), name: n.into(), target: format!("{n}.lnk"), folder: String::new(), aumid: String::new(), also: Vec::new() };
         let say = |a: &mut App, v: Vec<apps::App>, whole| {
             *a.scanned.lock().unwrap() = Some((v, whole));
             a.scan_done();
@@ -3224,7 +3334,7 @@ mod tests {
     #[test]
     fn a_finger_leaves_the_hit_chosen() {
         let mut a = demo(0);
-        a.apps = (0..30).map(|n| apps::App { target: format!("{n}.lnk"), name: format!("Editor {n}"), key: format!("editor {n}"), folder: String::new(), aumid: String::new() }).collect();
+        a.apps = (0..30).map(|n| apps::App { target: format!("{n}.lnk"), name: format!("Editor {n}"), key: format!("editor {n}"), folder: String::new(), aumid: String::new(), also: Vec::new() }).collect();
         a.menu.q = Field::with("edi");
         a.build();
         let r = a.menu.panes[0].r;

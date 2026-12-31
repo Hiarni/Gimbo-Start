@@ -1545,14 +1545,24 @@ impl App {
     }
     /// Asks before a shortcut goes into the recycle bin.
     pub fn delete_sure(&mut self, t: String) {
-        let (title, v) = self.delete_choice(&t, crate::launch::no_bin(&t));
+        // one of the same name would only take its place in the list
+        let also = self.find_app(&t).map(|a| a.also.clone()).unwrap_or_default();
+        let v: Vec<String> = std::iter::once(t).chain(also.into_iter().filter(|p| crate::apps::is_link(p))).collect();
+        let no_bin = v.iter().any(|t| crate::launch::no_bin(t));
+        let (title, v) = self.delete_choice(v, no_bin);
         self.next_choice(v, title);
     }
-    pub fn delete_choice(&self, t: &str, no_bin: bool) -> (&'static str, Vec<Item>) {
+    pub fn delete_choice(&self, v: Vec<String>, no_bin: bool) -> (&'static str, Vec<Item>) {
+        let t = &v[0];
         let kept = self.cfg.is_pinned(t) || self.cfg.side.iter().any(|s| s.target.eq_ignore_ascii_case(t));
-        let title = if kept { tr("Verknüpfung löschen, auch die angeheftete? Das Programm bleibt.", "Delete the shortcut, the pinned one too? The program stays.") } else { tr("Verknüpfung löschen? Das Programm bleibt.", "Delete the shortcut? The program stays.") };
+        let title = match (kept, v.len() > 1) {
+            (false, false) => tr("Verknüpfung löschen? Das Programm bleibt.", "Delete the shortcut? The program stays."),
+            (true, false) => tr("Samt Anheftung löschen? Das Programm bleibt.", "Delete it and its pin? The program stays."),
+            (false, true) => tr("Alle Verknüpfungen löschen? Das Programm bleibt.", "Delete all its shortcuts? The program stays."),
+            (true, true) => tr("Alle samt Anheftung löschen? Das Programm bleibt.", "Delete all and the pin? The program stays."),
+        };
         let yes = if no_bin { tr("Ja, endgültig löschen (Papierkorb ist aus)", "Yes, delete for good (recycle bin is off)") } else { tr("Ja, in den Papierkorb", "Yes, to the recycle bin") };
-        let v = vec![Item::new('\u{E74D}', yes, Act::Go(Go::Recycle(t.into(), self.main.0 as isize))), Item::new('\u{E711}', tr("Abbrechen", "Cancel"), Act::Cancel)];
+        let v = vec![Item::new('\u{E74D}', yes, Act::Go(Go::Recycle(v.clone(), self.main.0 as isize))), Item::new('\u{E711}', tr("Abbrechen", "Cancel"), Act::Cancel)];
         (title, v)
     }
     /// The choices of the power button, from the menu of the right mouse button.

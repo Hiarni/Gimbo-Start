@@ -191,7 +191,7 @@ fn demo(icons: &Path) -> Result<App, String> {
                 a.icons.put(&target, px, i);
             }
         }
-        a.apps.push(apps::App { key: util::fold(&name), name, target: target.clone(), folder: String::new(), aumid: String::new() });
+        a.apps.push(apps::App { key: util::fold(&name), name, target: target.clone(), folder: String::new(), aumid: String::new(), also: Vec::new() });
         a.cfg.pin(&target);
     }
     if a.apps.len() < 12 {
@@ -334,7 +334,7 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
                 Item::new('\u{ECC9}', tr("Aus dem Startmenü löschen …", "Delete from Start menu …"), Act::Back),
                 Item::new('\u{E74D}', tr("Deinstallieren …", "Uninstall …"), Act::Back).line(),
             ];
-            let (title, sure) = a.delete_choice("demo", false);
+            let (title, sure) = a.delete_choice(vec!["demo".into()], false);
             x += a.menu.w - 4.0;
             for (items, title, on) in [(items, label.as_str(), 5), (sure, title, 0)] {
                 a.open_popup(items, r, title);
