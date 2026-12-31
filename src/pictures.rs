@@ -523,7 +523,7 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
         if want("stile") {
             let mut a = fresh()?;
             let (w, h) = (1240.0, 500.0);
-            let mut s = wall(&mut a, w, h, 3)?;
+            let mut s = wall(&mut a, w, h, 0)?;
             let z = 0.62;
             let mut x = 20.0;
             for i in 0..5 {
@@ -606,7 +606,7 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
         }
 
         // further down in the settings
-        for (n, page, label) in [("knoepfe", 0, tr("Knopf „Alle Programme“", "Button “All programs”")), ("treffer", 4, tr("Höchstens so viele Programme", "At most this many programs")), ("einaus", 5, tr("Mausrad ändert die Lautstärke", "The mouse wheel changes the volume"))] {
+        for (n, page, label) in [("knoepfe", 0, tr("Knopf „Alle Programme“", "Button “All programs”")), ("treffer", 4, tr("Höchstens so viele Programme", "At most this many programs")), ("einaus", 5, tr("Mausrad ändert die Lautstärke", "The wheel changes the volume"))] {
             if want(n) {
                 let mut a = fresh()?;
                 a.cfg.pins[0].items.truncate(12);
@@ -616,7 +616,7 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
                 a.mtheme = ui::Theme::menu(&a.cfg);
                 a.theme = ui::Theme::from(&a.cfg);
                 a.picture_of_page(page, 1064.0, 721.0, Z).ok_or("page")?;
-                a.scroll_to(label);
+                a.scroll_to(label).ok_or(label)?;
                 let mut s = a.picture_again().ok_or("page")?;
                 let (w, h) = (s.w as u32, s.h as u32);
                 save_png(&name(n), w, h, s.px()).map_err(|e| e.to_string())?;

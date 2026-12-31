@@ -259,6 +259,7 @@ pub fn layouts() -> Vec<(Layout, char, &'static str)> {
     ]
 }
 /// Ready looks of the side bar: how the icons stand there, and in what colour.
+const RAILS: [(Form, SideTone); 6] = [(Form::Plain, SideTone::Text), (Form::Plain, SideTone::Accent), (Form::Plain, SideTone::Colourful), (Form::Tint, SideTone::Colourful), (Form::Tile, SideTone::Colourful), (Form::Circle, SideTone::Colourful)];
 /// They are about the plain signs, so those are switched on with them.
 fn rail_act(x: (Form, SideTone)) -> Act {
     Act::set(move |c| (c.side_form, c.side_tone, c.mono_icons) = (x.0, x.1, true))
@@ -266,7 +267,6 @@ fn rail_act(x: (Form, SideTone)) -> Act {
 fn rail_on(c: &Config, x: (Form, SideTone)) -> bool {
     c.mono_icons && (c.side_form, c.side_tone) == x
 }
-const RAILS: [(Form, SideTone); 6] = [(Form::Plain, SideTone::Text), (Form::Plain, SideTone::Accent), (Form::Plain, SideTone::Colourful), (Form::Tint, SideTone::Colourful), (Form::Tile, SideTone::Colourful), (Form::Circle, SideTone::Colourful)];
 fn rail_name(i: usize) -> &'static str {
     [tr("Fein", "Fine"), tr("Akzent", "Accent"), tr("Bunt", "Colourful"), tr("Hauch", "Tinted"), tr("Kacheln", "Tiles"), tr("Kreise", "Circles")][i]
 }
@@ -445,7 +445,7 @@ impl App {
                     (
                         tr("Knöpfe und Teile", "Buttons and parts").into(),
                         vec![
-                            row('\u{E71D}', tr("Knopf „Alle Programme“", "Button “All programs”"), tr("Ohne ihn bleiben Suche und Anheftungen. Die Liste gibt es dann per Rechtsklick im Menü.", "Without it, search and pins remain. The list is then behind a right click on a free spot."), toggle(c.all_button, |c, v| c.all_button = v)),
+                            row('\u{E71D}', tr("Knopf „Alle Programme“", "Button “All programs”"), tr("Ohne ihn bleiben Suche und Anheftungen. Die Liste gibt es dann per Rechtsklick im Menü.", "Without it, search and pins remain. The list is then behind a right click in the menu."), toggle(c.all_button, |c, v| c.all_button = v)),
                             row('\u{E7E8}', tr("Knopf „Ein/Aus“", "Button “Power”"), tr("Ohne ihn per Rechtsklick im Menü", "Without it, by right-clicking in the menu"), toggle(c.power_button, |c, v| c.power_button = v)),
                             row('\u{E77B}', tr("Konto zeigen", "Show account"), tr("Bei „Zwei Spalten“, „Raster“ und „Zentrale“", "With “Two columns”, “Grid” and “Hub”"), toggle(c.show_user, |c, v| c.show_user = v)),
                             row('\u{E8A9}', tr("Symbolleiste", "Side bar"), tr("Die Einträge bleiben gemerkt", "Its entries are kept"), toggle(c.side_bar, |c, v| c.side_bar = v)),
@@ -2167,12 +2167,14 @@ impl App {
         self.set.page = 3;
         self.set.open = self.cfg.side.get(i).map(|s| s.target.clone()).unwrap_or_default();
         self.set.seek = Some(i as i32);
+        self.set.sign.clear();
+        self.set.opened = Some(std::time::Instant::now());
     }
     /// Scrolls the page so that this one stands at the top.
-    pub fn scroll_to(&mut self, label: &str) {
-        if let Some(i) = self.set.names.iter().position(|n| n.name == label) {
-            self.set.at = (self.set.hot[i].0.y + self.set.at - 76.0).max(0.0);
-        }
+    pub fn scroll_to(&mut self, label: &str) -> Option<()> {
+        let i = self.set.names.iter().position(|n| n.name == label)?;
+        self.set.at = (self.set.hot[i].0.y + self.set.at - 76.0).max(0.0);
+        Some(())
     }
     /// The same page once more, where it has scrolled to.
     pub fn picture_again(&mut self) -> Option<Surface> {
@@ -3064,17 +3066,21 @@ mod tests {
         a.do_act(rail_act(RAILS[4]));
         assert!(a.cfg.mono_icons && rail_on(&a.cfg, RAILS[4]) && !rail_on(&a.cfg, RAILS[3]));
         // where something can be added is in sight
+        a.set.hgt = 500.0;
         a.set.seek = Some(-1);
         a.draw_set(&s);
         a.draw_set(&s);
+        a.set.hgt = 721.0;
         let add = a.set.hot.iter().find(|h| matches!(h.1, Hot::Act(Act::Do(Do::AddFile)))).unwrap().0;
-        assert!(add.y > 60.0 && add.bottom() < 721.0, "{add:?}");
+        // (its row stands at 110, the button in the middle of it)
+        assert!(add.y >= 110.0 && add.y < 180.0, "{add:?}");
         // found by the search of the settings: on its own page, and the second click of a double one is none
         a.set.find = "leiste".into();
         a.set.page = 0;
+        a.set.sign = "musik".into();
+        assert!(!a.moved_away());
         a.open_entry(1);
-        assert!(a.set.find.is_empty() && a.set.page == 3 && a.set.open == a.cfg.side[1].target);
-        a.set.opened = Some(std::time::Instant::now());
+        assert!(a.set.find.is_empty() && a.set.sign.is_empty() && a.set.page == 3 && a.set.open == a.cfg.side[1].target);
         assert!(a.moved_away());
         a.set.opened = None;
         assert!(!a.moved_away());

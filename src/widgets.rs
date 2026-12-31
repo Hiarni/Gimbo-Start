@@ -332,7 +332,8 @@ pub fn arrange(list: &[Widget], w: f32, drives: usize) -> (Vec<(Widget, Rect)>, 
     let mut out = Vec::new();
     if w < 440.0 {
         let mut y = 0.0;
-        let pair = has(Widget::Clock) && has(Widget::System);
+        // side by side only where the time stays readable
+        let pair = has(Widget::Clock) && has(Widget::System) && w >= 240.0;
         if pair {
             let right = 140.0;
             out.push((Widget::Clock, rc(0.0, 0.0, w - right, 66.0)));
@@ -656,9 +657,10 @@ mod tests {
     fn nothing_overlaps() {
         for bits in 0..256u32 {
             let l: Vec<Widget> = Widget::ALL.iter().enumerate().filter(|(i, _)| bits >> i & 1 == 1).map(|x| *x.1).collect();
-            for w in [262.0, 300.0, 440.0, 580.0] {
+            for w in [170.0, 262.0, 300.0, 440.0, 580.0] {
                 let (v, h) = arrange(&l, w, 3);
                 assert_eq!(v.len(), l.len());
+                assert!(v.iter().all(|x| x.1.w >= 100.0), "{l:?} {w}");
                 assert_eq!(h == 0.0, l.is_empty());
                 for (i, (_, a)) in v.iter().enumerate() {
                     assert!(a.x >= 0.0 && a.right() <= w + 0.1 && a.bottom() <= h, "{l:?} {w}");

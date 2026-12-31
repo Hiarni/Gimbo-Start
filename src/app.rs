@@ -350,10 +350,25 @@ impl App {
             self.fx.push(Fx::SaveUsage);
         }
     }
+    /// The page the menu is on, or the one it will open with.
+    fn page_ahead(&self) -> u32 {
+        if self.menu.shown { self.page() } else { crate::menu::landing(&self.cfg, self.usage.page) }
+    }
+    /// The page to open with next time. (One that came by the hour was not chosen.)
+    fn page_left(&self) -> u32 {
+        if self.menu.meant == Some(self.menu.page) || self.cfg.layout == Layout::Compact { self.usage.page } else { self.page() }
+    }
+    /// Whether all programs were open. (List and tiles have no such view.)
+    fn all_left(&self) -> bool {
+        if self.cfg.layout == Layout::Tiles { self.usage.all } else { self.menu.view == View::All }
+    }
+    /// The menu opened by itself a moment ago: a click or key on its way then is not meant to close it.
+    fn just_opened(&self) -> bool {
+        self.menu.shown && self.hovered.is_some_and(|t| t.elapsed().as_millis() < 700)
+    }
     /// Pins what the Explorer sent; true when there was something new.
     fn pin_waiting(&mut self) -> bool {
-        // where the menu is, or where it will open
-        let p = if self.menu.shown { self.page() } else { crate::menu::landing(&self.cfg, self.usage.page) };
+        let p = self.page_ahead();
         let new = crate::shellmenu::take(&mut self.cfg, p);
         if new {
             self.changed();
@@ -1296,9 +1311,7 @@ pub fn hide() {
         a.finish_rename(true);
         a.menu.shown = false;
         a.hovered = None;
-        // (a page that came by the hour was not chosen)
-        let page = if a.menu.meant == Some(a.menu.page) || a.cfg.layout == Layout::Compact { a.usage.page } else { a.page() };
-        let left = (page, a.menu.view == View::All);
+        let left = (a.page_left(), a.all_left());
         if (a.usage.page, a.usage.all) != left {
             (a.usage.page, a.usage.all) = left;
             a.fx.push(Fx::SaveUsage);
@@ -1595,7 +1608,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
     unsafe {
         match m {
             WM_TOGGLE => {
-                if !just_opened() {
+                if peek(|a| a.just_opened()) != Some(true) {
                     toggle(None);
                 }
             }
@@ -1764,15 +1777,11 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
 }
 static EXPLORER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// The menu opened by itself a moment ago: a click or key on its way then is not meant to close it.
-fn just_opened() -> bool {
-    peek(|a| a.menu.shown && a.hovered.is_some_and(|t| t.elapsed().as_millis() < 700)).unwrap_or(false)
-}
 /// A click on the start button.
 fn click(kind: usize, tray: isize) {
     match kind {
         1 => {
-            if !just_opened() {
+            if peek(|a| a.just_opened()) != Some(true) {
                 toggle(Some(tray));
             }
         }
@@ -2512,6 +2521,38 @@ mod tests {
         assert_eq!(crate::menu::landing(&c, w), 0);
     }
     #[test]
+    fn the_page_left_open() {
+        let mut a = demo(2);
+        (a.cfg.add_page("Abend"), a.cfg.add_page("Arbeit"));
+        let (e, w) = (a.cfg.pages[0].id, a.cfg.pages[1].id);
+        (a.usage.page, a.menu.shown, a.cfg.last_page) = (w, true, true);
+        // came by the hour, chosen by hand, gone, none in the search bar
+        (a.menu.page, a.menu.meant) = (e, Some(e));
+        assert_eq!((a.page_left(), a.page_ahead()), (w, e));
+        (a.menu.page, a.menu.meant) = (0, Some(e));
+        assert_eq!(a.page_left(), 0);
+        (a.menu.page, a.menu.meant) = (99, None);
+        assert_eq!(a.page_left(), 0);
+        a.cfg.layout = Layout::Compact;
+        assert_eq!(a.page_left(), w);
+        // closed: what the Explorer sends goes where the menu will open
+        (a.cfg.layout, a.menu.shown, a.menu.page) = (Layout::Slim, false, e);
+        assert_eq!(a.page_ahead(), w);
+    }
+    #[test]
+    fn a_key_on_its_way_does_not_close() {
+        let mut a = demo(1);
+        a.menu.shown = true;
+        assert!(!a.just_opened());
+        a.hovered = Some(Instant::now());
+        assert!(a.just_opened());
+        a.menu.shown = false;
+        assert!(!a.just_opened());
+        a.menu.shown = true;
+        a.hovered = Instant::now().checked_sub(std::time::Duration::from_millis(800));
+        assert!(!a.just_opened());
+    }
+    #[test]
     fn hiding_can_be_taken_back() {
         let mut a = demo(2);
         a.do_act(Act::Pin("demo!9".into()));
@@ -2528,6 +2569,12 @@ mod tests {
         (a.cfg.layout, a.menu.view, a.menu.shown) = (Layout::Tiles, View::All, true);
         a.build();
         assert!(a.menu.view == View::Home);
+        // what another layout left open is not forgotten here
+        a.usage.all = true;
+        assert!(a.all_left());
+        a.cfg.layout = Layout::Slim;
+        assert!(!a.all_left());
+        a.cfg.layout = Layout::Tiles;
         a.menu_key(VK_ESCAPE);
         assert!(a.fx.iter().any(|f| matches!(f, Fx::Hide)));
     }
@@ -2589,6 +2636,7 @@ mod tests {
         assert_eq!(what(&a), was);
         let (r, p) = (a.spot_rect(a.menu.active.unwrap()), a.menu.panes[0].r);
         assert!(r.y > p.y - 1.0 && r.bottom() < p.bottom() + 1.0 && a.menu.panes[0].at > 0.0, "{r:?} {p:?}");
+        assert!(r.y > p.y + 80.0, "what came in above is seen as well: {r:?}");
         // scrolled a little: nothing new came, nothing moves
         let at = a.menu.panes[0].at - (p.bottom() - r.h / 2.0 - r.y);
         assert!(at > 0.0 && at < a.menu.panes[0].max());
@@ -2668,6 +2716,18 @@ mod tests {
         a.cfg.find_files = false;
         let pack = |n: &str| vec![crate::winget::Pack { name: n.into(), id: "A.B".into() }];
         let at = |a: &App| a.menu.cells.iter().position(|c| matches!(c.what, What::Hit(Hit::Install(..))));
+        // one that is there but hidden from the search too is not offered
+        a.store.put("editor", pack("Editor"));
+        (a.cfg.find_install, a.cfg.find_hidden, a.menu.q) = (true, false, Field::with("editor"));
+        for hidden in [true, false] {
+            a.apps[0].target = if hidden { "Editor.lnk" } else { "Other.lnk" }.into();
+            a.cfg.hidden = vec!["Editor.lnk".into()];
+            a.build();
+            assert!(at(&a).is_none(), "{hidden}");
+        }
+        (a.cfg.find_install, a.cfg.find_hidden) = (false, true);
+        a.apps[0].target = "Editor.lnk".into();
+        a.cfg.hidden.clear();
         a.store.put("zebra", pack("Zebra"));
         a.menu.q = Field::with("zebra");
         a.build();

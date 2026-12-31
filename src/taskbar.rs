@@ -561,6 +561,18 @@ const CALM: u32 = 1000;
 const CLOSE: u32 = 40;
 const LONG: u32 = 150;
 
+/// The hand moved the pointer on the button, none of whose keys is pressed: from here it may rest.
+fn came(aim: &mut Option<(i32, i32)>, p: (i32, i32), pressed: bool) -> bool {
+    if pressed {
+        *aim = None;
+    }
+    let yes = aim.is_some_and(|q| away(q, p));
+    if yes {
+        *aim = Some(p);
+    }
+    yes
+}
+
 /// The colours of the taskbar are likely to change now. `end`: what kept changing them is over.
 fn watch(c: HWND, ms: u64, end: bool) {
     let any = with(|s| {
@@ -1173,12 +1185,7 @@ unsafe extern "system" fn button(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
                 let (p, pressed) = (pointer(), w.0 & 0x13 != 0);
                 let wait = with(|s| {
                     let b = s.v.iter_mut().find(|b| b.h == h)?;
-                    if pressed {
-                        b.aim = None;
-                    }
-                    b.aim.filter(|q| away(*q, p))?;
-                    b.aim = Some(p);
-                    s.now.hover
+                    if came(&mut b.aim, p, pressed) { s.now.hover } else { None }
                 })
                 .flatten();
                 if let Some(ms) = wait {
@@ -1287,6 +1294,9 @@ mod tests {
         assert_eq!([60, 60, 30, -120, 240, -30, -90].map(|d| notches(&mut r, d)), [0, 1, 0, -1, 2, 0, -1]);
         assert_eq!(notches(&mut r, 32767), 10);
         assert!(!away((5, 5), (5, 5)) && !away((5, 5), (7, 3)) && away((5, 5), (8, 5)) && away((5, 5), (5, 1)));
+        // at rest nothing, moved: yes, and again only after more of it; a press ends it
+        let mut aim = Some((5, 5));
+        assert_eq!([((6, 5), false), ((20, 5), false), ((20, 5), false), ((30, 5), false), ((40, 5), true), ((60, 5), false)].map(|(p, d)| came(&mut aim, p, d)), [false, true, false, true, false, false]);
         let (t, s) = (Instant::now(), std::time::Duration::from_secs(1));
         assert_eq!([until(t + 20 * s, t + s, false), until(t, t + s, false), until(t + 20 * s, t + s, true)], [t + 20 * s, t + s, t + s]);
     }

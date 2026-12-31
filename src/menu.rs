@@ -1159,12 +1159,17 @@ impl App {
         } else if self.menu.active.is_none() {
             self.menu.active = first(self);
         }
-        // hits that came in above it do not move it; what was scrolled stays so
+        // hits that came in above it do not push it away; what was scrolled stays so
         match (seen, self.menu.active) {
             (Some(r), Some(s)) if !stopgap && self.active_cell().map(|c| &c.what) == was.as_ref() => {
                 let by = self.spot_rect(s).y - r.y;
                 let p = &mut self.menu.panes[0];
-                p.at = (p.at + by).clamp(0.0, p.max());
+                if p.at == 0.0 && by != 0.0 {
+                    // still at the top: no further down than needed, so what is new is seen as well
+                    self.show_active();
+                } else {
+                    p.at = (p.at + by).clamp(0.0, p.max());
+                }
             }
             (Some(_), _) => self.show_active(),
             _ => {}
