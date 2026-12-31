@@ -62,7 +62,10 @@ pub type Change = Rc<dyn Fn(&mut Config)>;
 
 #[derive(Clone)]
 pub enum Act {
+    /// a line to read, not to choose
     Nothing,
+    /// only closes the choices
+    Cancel,
     Go(Go),
     Launch(String, bool),
     Power(PowerDo, bool),
@@ -379,7 +382,7 @@ impl App {
 
     pub fn do_act(&mut self, a: Act) {
         match a {
-            Act::Nothing => {}
+            Act::Nothing | Act::Cancel => {}
             Act::Go(g) => {
                 self.fx.push(Fx::Hide);
                 self.fx.push(Fx::Go(g));
@@ -2270,6 +2273,12 @@ mod tests {
         // only the question, nothing started
         assert!(!a.fx.iter().any(|x| matches!(x, Fx::Go(_))));
         assert_eq!(a.popup.items.len(), 2);
+        // the second choice leaves it at that
+        a.popup_key(VK_DOWN);
+        a.popup_key(VK_DOWN);
+        a.popup_key(VK_RETURN);
+        assert!(a.fx.iter().any(|x| matches!(x, Fx::PopupHide)) && !a.fx.iter().any(|x| matches!(x, Fx::Go(_))));
+        a.popup.active = None;
         a.popup_key(VK_DOWN);
         a.popup_key(VK_RETURN);
         assert!(a.fx.iter().any(|x| matches!(x, Fx::Go(Go::Run(_, p)) if p.contains("--id A.B --exact"))));

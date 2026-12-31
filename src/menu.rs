@@ -1185,7 +1185,7 @@ impl App {
                     Hit::Install(n, id) => {
                         let v = vec![
                             Item::new('\u{E896}', tr("Installieren", "Install"), Act::Go(Go::Run(crate::winget::path(), crate::winget::install(&id)))),
-                            Item::new('\u{E711}', tr("Abbrechen", "Cancel"), Act::Nothing),
+                            Item::new('\u{E711}', tr("Abbrechen", "Cancel"), Act::Cancel),
                         ];
                         return self.open_popup(v, r, &format!("{n} · {id}"));
                     }

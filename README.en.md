@@ -129,7 +129,7 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 - **Windows is not patched:** Gimbo Start lays its symbol over the Start button and changes neither Explorer nor system files. Quit it and everything is as before.
 - **Light:** No processor time when idle and less than 10 MB of its own memory, usually 12 to 45 MB once the menu has been opened. No service, no search index.
 - **Recovers by itself:** If Explorer restarts, the symbol comes back. If Gimbo Start crashes, Windows starts it again.
-- **Private:** No account, no telemetry. It connects only to GitHub for updates and to the search engine when you choose a web search. If the search for programs to install is switched on, winget asks Microsoft for the name you typed.
+- **Private:** No account, no telemetry. It connects only to GitHub for updates and to the search engine when you choose a web search. If the search for programs to install is switched on, Windows’ winget fetches its list of programs now and then.
 
 ## What it cannot do
 

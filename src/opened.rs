@@ -56,11 +56,11 @@ unsafe fn look(h: HWND) -> Option<Window> {
         }
         let mut b = [0u16; 256];
         let n = GetWindowTextW(h, &mut b).max(0) as usize;
-        let title = String::from_utf16_lossy(&b[..n]);
+        let title = crate::util::tidy(&String::from_utf16_lossy(&b[..n]));
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
         let n = GetClassNameW(h, &mut b).max(0) as usize;
-        if title.trim().is_empty() || pid == GetCurrentProcessId() || matches!(String::from_utf16_lossy(&b[..n]).as_str(), "Progman" | "WorkerW") {
+        if title.is_empty() || pid == GetCurrentProcessId() || matches!(String::from_utf16_lossy(&b[..n]).as_str(), "Progman" | "WorkerW") {
             return None;
         }
         let exe = exe_of(pid).unwrap_or_default();

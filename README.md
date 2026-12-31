@@ -129,7 +129,7 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 - **Kein Eingriff in Windows:** Gimbo Start legt sein Symbol über den Startknopf und verändert weder Explorer noch Systemdateien. Beendest du es, ist sofort alles wie vorher.
 - **Sparsam:** Im Leerlauf keine Prozessorzeit und unter 10 MB eigener Speicher, nach dem Öffnen des Menüs meist 12 bis 45 MB. Kein Dienst, kein Suchindex.
 - **Fängt sich selbst:** Startet der Explorer neu, kommt das Symbol zurück. Stürzt Gimbo Start ab, startet Windows es neu.
-- **Privat:** Kein Konto, keine Telemetrie. Verbindungen gibt es nur zu GitHub für Updates und zur Suchmaschine, wenn du eine Websuche auswählst. Ist die Suche nach Programmen zum Installieren eingeschaltet, fragt winget bei Microsoft nach dem eingetippten Namen.
+- **Privat:** Kein Konto, keine Telemetrie. Verbindungen gibt es nur zu GitHub für Updates und zur Suchmaschine, wenn du eine Websuche auswählst. Ist die Suche nach Programmen zum Installieren eingeschaltet, lädt winget von Windows dafür ab und zu seine Programmliste.
 
 ## Was nicht geht
 

@@ -308,9 +308,13 @@ pub fn convert(s: &str) -> Option<Converted> {
     if !x.is_finite() {
         return None;
     }
-    // seven digits say enough, whole ones all stay
-    let d = 10f64.powi(if x == 0.0 { 0 } else { (6 - x.abs().log10().floor() as i32).clamp(0, 15) });
-    let x = if (x * d).is_finite() { (x * d).round() / d } else { x };
+    let to = |n: i32| {
+        let d = 10f64.powi(if x == 0.0 { 0 } else { (n - x.abs().log10().floor() as i32).clamp(0, 15) });
+        if (x * d).is_finite() { (x * d).round() / d } else { x }
+    };
+    // one that ends soon stays exact; of the others seven digits say enough
+    let (all, short) = (to(11), (x * 1e4).round() / 1e4);
+    let x = if all == short { all } else { to(6) };
     Some(Converted { value: show_number(x), unit: b.2, from: format!("{} {}", show_number(v), a.2), bytes: a.0 == 'b' })
 }
 

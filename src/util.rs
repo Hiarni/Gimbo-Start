@@ -87,6 +87,11 @@ pub fn home_dir() -> PathBuf {
 pub fn exe_path() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
 }
+/// One line, and no longer than anybody reads: other programs can write anything.
+pub fn tidy(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).take(200).collect::<String>().trim().to_string()
+}
+
 /// Nothing leaves the test run: no shutdown, no launching.
 pub fn dry() -> bool {
     std::env::var_os("GIMBO_START_DRY").is_some()

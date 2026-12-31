@@ -3,7 +3,7 @@
 
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Media::Control::*;
 
@@ -27,7 +27,7 @@ enum Say {
     /// the menu opened: ask now and every second; `once`: only now
     Open(bool),
     Close,
-    Press(Key),
+    Press(Key, Instant),
 }
 #[derive(Default)]
 struct Shared {
@@ -61,7 +61,7 @@ impl Player {
         }
     }
     pub fn press(&mut self, k: Key, h: isize, msg: u32) {
-        self.say(Say::Press(k), h, msg);
+        self.say(Say::Press(k, Instant::now()), h, msg);
     }
     fn say(&mut self, s: Say, h: isize, msg: u32) {
         // the thread stays: one that hangs in a player's answer is not joined by more of them
@@ -71,9 +71,10 @@ impl Player {
             util::spawn_com("player", move || {
                 let mut on = false;
                 let mut last = None;
+                let mut missed = false;
                 loop {
-                    let s = if on {
-                        match r.recv_timeout(Duration::from_millis(1000)) {
+                    let s = if on || missed {
+                        match r.recv_timeout(Duration::from_millis(if missed { 300 } else { 1000 })) {
                             Ok(s) => Some(s),
                             Err(RecvTimeoutError::Timeout) => None,
                             Err(_) => return,
@@ -86,11 +87,13 @@ impl Player {
                     };
                     match s {
                         Some(Say::Close) => {
-                            on = false;
+                            (on, missed) = (false, false);
                             continue;
                         }
                         Some(Say::Open(once)) => on = !once,
-                        Some(Say::Press(k)) => {
+                        // pressed while the player gave no answer: too late now
+                        Some(Say::Press(_, t)) if t.elapsed() > LONGEST => continue,
+                        Some(Say::Press(k, _)) => {
                             let _ = press(k);
                             // the player needs a moment until it says something new
                             std::thread::sleep(Duration::from_millis(150));
@@ -98,6 +101,9 @@ impl Player {
                         None => {}
                     }
                     let now = ask().ok().flatten();
+                    // between two tracks some players have none for a moment
+                    missed = now.is_none() && last.is_some() && !missed;
+                    let now = if missed { last.clone() } else { now };
                     {
                         let mut g = data.0.lock().unwrap();
                         g.no = g.no.wrapping_add(1);
@@ -116,8 +122,26 @@ impl Player {
     }
 }
 
+/// No answer counts as none.
+const LONGEST: Duration = Duration::from_secs(2);
+/// Waits for what Windows asks another program, but not for ever.
+macro_rules! wait {
+    ($op:expr) => {{
+        let op = $op;
+        let t = Instant::now();
+        while op.Status()?.0 == 0 {
+            if t.elapsed() > LONGEST {
+                let _ = op.Cancel();
+                return Err(windows::Win32::Foundation::E_ABORT.into());
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        op.GetResults()
+    }};
+}
+
 fn session() -> windows::core::Result<GlobalSystemMediaTransportControlsSession> {
-    GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.join()?.GetCurrentSession()
+    wait!(GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?)?.GetCurrentSession()
 }
 /// None: nothing is playing or paused.
 fn ask() -> windows::core::Result<Option<Song>> {
@@ -129,23 +153,19 @@ fn ask() -> windows::core::Result<Option<Song>> {
         return Ok(None);
     }
     let c = i.Controls()?;
-    let p = s.TryGetMediaPropertiesAsync()?.join()?;
-    let (title, artist) = (tidy(&p.Title()?.to_string_lossy()), tidy(&p.Artist()?.to_string_lossy()));
+    let p = wait!(s.TryGetMediaPropertiesAsync()?)?;
+    let (title, artist) = (util::tidy(&p.Title()?.to_string_lossy()), util::tidy(&p.Artist()?.to_string_lossy()));
     if title.is_empty() && artist.is_empty() {
         return Ok(None);
     }
     Ok(Some(Song { title, artist, playing: st != S::Paused, back: c.IsPreviousEnabled().unwrap_or(false), next: c.IsNextEnabled().unwrap_or(false) }))
 }
-/// One line, and no longer than anybody reads: a web page can write anything here.
-fn tidy(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() { ' ' } else { c }).take(200).collect::<String>().trim().to_string()
-}
 fn press(k: Key) -> windows::core::Result<bool> {
     let s = session()?;
     match k {
-        Key::Back => s.TrySkipPreviousAsync()?.join(),
-        Key::Toggle => s.TryTogglePlayPauseAsync()?.join(),
-        Key::Next => s.TrySkipNextAsync()?.join(),
+        Key::Back => wait!(s.TrySkipPreviousAsync()?),
+        Key::Toggle => wait!(s.TryTogglePlayPauseAsync()?),
+        Key::Next => wait!(s.TrySkipNextAsync()?),
     }
 }
 
@@ -193,7 +213,7 @@ mod tests {
         drop(g);
         assert!(!late.timed_out());
         p.close();
-        assert_eq!(tidy(" a\r\nb "), "a  b");
-        assert_eq!(tidy(&"x".repeat(999)).len(), 200);
+        assert_eq!(util::tidy(" a\r\nb "), "a  b");
+        assert_eq!(util::tidy(&"x".repeat(999)).len(), 200);
     }
 }
