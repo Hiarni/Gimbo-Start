@@ -552,6 +552,9 @@ impl State {
                     }
                 }
                 None => {
+                    if quick(hw(f.tray)).is_some_and(|q| too_early(&f, q.left, false)) {
+                        unsafe { SetTimer(Some(hw(CONTROL.load(Relaxed))), T_MOVE, REST + 50, None) };
+                    }
                     if let Some(h) = make(&f) {
                         let mut b = Button { h, f, back: Vec::new(), odd: Vec::new(), hover: false, down: false, t: if OPEN.load(Relaxed) { 2.0 } else { 0.0 }, drawn: None, glide: None };
                         place(&mut b);

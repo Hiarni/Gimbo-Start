@@ -111,7 +111,7 @@ pub fn exe_path() -> PathBuf {
 /// One line, and no longer than anybody reads: other programs can write anything.
 pub fn tidy(s: &str) -> String {
     // (Edge writes its name with a letter nobody sees)
-    let unseen = |c: &char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}');
+    let unseen = |c: &char| matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{2060}' | '\u{FEFF}');
     s.chars().filter(|c| !unseen(c)).map(|c| if c.is_control() { ' ' } else { c }).take(200).collect::<String>().trim().to_string()
 }
 

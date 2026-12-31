@@ -628,7 +628,7 @@ impl App {
                 tr("Datenschutz", "Privacy").into(),
                 vec![
                     row('\u{E72E}', tr("Nichts über dich geht hinaus", "Nothing about you leaves this PC"), tr("Keine Konten, keine Werbung, keine Messdaten. Zähler für häufig verwendete Programme liegen nur auf diesem PC.", "No accounts, no ads, no telemetry. Counters for most used programs stay on this PC."), Ctl::None),
-                    row('\u{E774}', tr("Verbindungen ins Internet", "Internet connections"), tr("GitHub für Updates (oben abschaltbar). Die Suchmaschine nur, wenn du eine Websuche auswählst.", "GitHub for updates (switch off above). The search engine only when you choose a web search."), Ctl::None),
+                    row('\u{E774}', tr("Verbindungen ins Internet", "Internet connections"), tr("GitHub für Updates (oben abschaltbar), die Suchmaschine bei einer Websuche. winget nur, wenn du es bei der Suche einschaltest.", "GitHub for updates (switch off above), the search engine for a web search. winget only if you switch it on for the search."), Ctl::None),
                 ],
             ),
             ("Info".into(), vec![row('\u{E943}', tr("Quelltext und Hilfe", "Source code and help"), "github.com/Hiarni/Gimbo-Start · GPL-3.0", Ctl::Buttons(vec![(tr("Öffnen", "Open").into(), link(""), false)]))]),
