@@ -146,8 +146,9 @@ impl App {
         v
     }
     fn popup_nodes(&self) -> Vec<Node> {
+        // the same words in the choices of another program are something else
         let r = self.popup_rects();
-        self.popup.items.iter().zip(r).enumerate().map(|(i, (it, r))| Node { key: it.label.clone(), name: it.label.clone(), role: Role::Item, r, on: it.on, is: Is::At(i), off: r.bottom() <= 0.0 || r.y >= self.popup.hgt, ..Default::default() }).collect()
+        self.popup.items.iter().zip(r).enumerate().map(|(i, (it, r))| Node { key: format!("{} {}", self.popup.asked, it.label), name: it.label.clone(), role: Role::Item, r, on: it.on, is: Is::At(i), off: r.bottom() <= 0.0 || r.y >= self.popup.hgt, ..Default::default() }).collect()
     }
     fn focused(&self, w: Win, v: &[Node]) -> Option<usize> {
         let is = match w {
@@ -155,7 +156,7 @@ impl App {
             Win::Popup => Is::At(self.popup.active?),
             Win::Settings => Is::At(self.set_focus()?),
         };
-        v.iter().position(|n| n.is == is).or_else(|| (w == Win::Menu).then_some(0))
+        v.iter().position(|n| n.is == is).or_else(|| (w == Win::Menu && !v.is_empty()).then_some(0))
     }
     /// The keyboard writes there: the window is in front, and no choices lie over it.
     fn in_front(&self, w: Win) -> bool {
@@ -642,6 +643,8 @@ mod tests {
         a.popup.shown = true;
         let p = a.nodes(Win::Popup);
         assert!(p.len() > 3 && a.focused(Win::Popup, &p).is_none());
+        a.choose(Spot::Power, true);
+        assert!(a.nodes(Win::Popup).iter().zip(&p).all(|(n, o)| n.name == o.name && n.id != o.id), "an old one hits nothing in a new one");
     }
     #[test]
     fn everything_in_the_settings_has_a_name() {
@@ -725,7 +728,7 @@ mod tests {
         });
         act(Win::Menu, power, true);
         peek(|a| {
-            assert!(a.fx.is_empty() && a.nodes(Win::Menu).is_empty());
+            assert!(a.fx.is_empty() && a.nodes(Win::Menu).is_empty() && a.focused(Win::Menu, &[]).is_none());
             // what a display says changes, the display stays the same
             a.menu.shown = true;
             a.menu.q.clear();

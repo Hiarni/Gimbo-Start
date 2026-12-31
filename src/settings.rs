@@ -687,7 +687,7 @@ impl App {
             .iter()
             .zip(&self.set.names)
             .enumerate()
-            .map(|(i, ((r, _), w))| Node { key: w.name.clone(), name: w.name.clone(), more: w.more.clone(), role: w.role, r: *r, on: w.on, is: Is::At(i), off: off(i, r), value: w.value.clone(), range: w.range, ..Default::default() })
+            .map(|(i, ((r, _), w))| Node { key: if i < self.set.nav { w.name.clone() } else { format!("{} {}", self.set.page, w.name) }, name: w.name.clone(), more: w.more.clone(), role: w.role, r: *r, on: w.on, is: Is::At(i), off: off(i, r), value: w.value.clone(), range: w.range, ..Default::default() })
             .collect()
     }
     /// What the controls of a row are called, one for each `hot` it gives.
