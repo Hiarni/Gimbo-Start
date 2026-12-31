@@ -8,7 +8,7 @@
 
 **Ein eigenes Startmenü für Windows, mit eigenem Symbol auf der Taskleiste.**
 
-Fünf Layouts · eigener Startknopf · schnelle Suche · Anheften und Gruppen · rund 1 MB groß · greift nicht in Windows ein
+Sechs Layouts · eigener Startknopf · schnelle Suche · Anheften und Gruppen · rund 1,5 MB groß · greift nicht in Windows ein
 
 ![Version](https://img.shields.io/github/v/release/Hiarni/Gimbo-Start?label=Version&color=c8963c)
 ![Windows](https://img.shields.io/badge/Windows-11-0078d4?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCcgZmlsbD0nd2hpdGUnPjxwYXRoIGQ9J00zIDNoMThhMSAxIDAgMCAxIDEgMXYxMmExIDEgMCAwIDEtMSAxaC03djJoM3YySDd2LTJoM3YtMkgzYTEgMSAwIDAgMS0xLTFWNGExIDEgMCAwIDEgMS0xem0xIDJ2MTBoMTZWNXonLz48L3N2Zz4%3D&logoColor=white)
@@ -70,24 +70,32 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 | Bereich | Was es tut |
 |---|---|
 | **Layouts** | Schlank, Zwei Spalten, Raster, Liste und Kacheln, Suchleiste, Zentrale; alle nutzen dieselben Anheftungen |
-| **Anheften** | Per Rechtsklick oder Ziehen, auch Dateien, Ordner und Webseiten; eigenes Symbol je Anheftung; Strg+Z nimmt Änderungen zurück |
+| **Anheften** | Per Rechtsklick oder Ziehen, auch Dateien, Ordner und Webseiten; eigenes Symbol je Anheftung, auch aus einem PNG oder JPG; Strg+Z nimmt Änderungen zurück |
 | **Im Explorer** | Rechtsklick → „An Gimbo Start anheften“ für Programme, Dateien, Ordner und Laufwerke; in den Einstellungen einzuschalten, in Windows 11 unter „Weitere Optionen anzeigen“ |
 | **Gruppen und Ordner** | Mit eigenem Namen, zuklappbar, auf Wunsch alles darin auf einmal starten |
+| **Alle Programme** | Von A bis Z mit ihren Ordnern; auf Wunsch die häufig verwendeten zuerst, neue tragen drei Tage lang einen Punkt |
+| **Rechtsklick** | Als Administrator starten, im Ordner zeigen, zuletzt verwendete Dateien des Programms, Eigenschaften, deinstallieren |
 | **Suche** | Programme, Dateien, Windows-Einstellungen und Systemsteuerung, verzeiht Tippfehler; rechnet auch und startet Befehle; Dateivorschau daneben, wenn eingeschaltet |
 | **Gezielt suchen** | `!yt katzen` sucht direkt auf YouTube, `!` allein zeigt alle Kürzel, eigene kommen in den Einstellungen dazu; bei Dateien `ext:pdf`, `art:bild`, `größe:>10mb`, `geändert:woche` |
 | **Symbolleiste** | Ordner, Werkzeuge und Programme am Rand; Ordner klappen auf Wunsch als Menü auf |
 | **Aussehen** | Hell, Warm, Dunkel oder wie Windows, eigene Farben, Milchglas, durchsichtig oder deckend, Hintergrundbild, Größe 80 bis 200 % |
+| **Platz** | Am Startknopf, links, in der Mitte oder in der Bildschirmmitte, mit wählbarem Abstand; auf Wunsch der Startknopf auf allen Bildschirmen |
 | **Tasten** | Windows-Taste und Strg+Esc, beide abschaltbar; Kürzel wie Win+E bleiben; Alt+1 bis Alt+0 starten im Menü die ersten zehn Anheftungen |
+| **Maus** | Mittlere Taste auf dem Startknopf frei belegbar, rechte Taste zeigt das Schnellmenü von Windows (Win+X); in Vollbildspielen bleibt das Menü auf Wunsch zu |
 | **Windows-Taskleiste** | Ausrichtung, Suche, Gruppieren, Sekunden in der Uhr und mehr an einem Ort |
 | **Ein/Aus** | Herunterfahren, neu starten, Energie sparen, sperren, abmelden |
 | **Einstellungen** | Mit Suchfeld und Vorschau, die jede Änderung sofort zeigt |
-| **Sicherung** | Alle Einstellungen in einer Datei sichern und zurückholen |
+| **Sicherung** | Alle Einstellungen in einer Datei sichern und zurückholen; vor jedem Zurücksetzen und Wiederherstellen hebt Gimbo Start den Stand davor auf |
 | **Updates** | Automatisch, nur Hinweis oder aus; nur signierte Pakete |
 
 <table>
 <tr>
 <td><img src="docs/screenshots/de/suche.png" alt="Suche"></td>
 <td><img src="docs/screenshots/de/einstellungen.png" alt="Einstellungen mit Vorschau"></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/de/allgemein.png" alt="Einstellungen: Autostart, Anheften im Explorer, Sicherung"></td>
+<td><img src="docs/screenshots/de/updates.png" alt="Einstellungen: Updates und Info"></td>
 </tr>
 </table>
 
