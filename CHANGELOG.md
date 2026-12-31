@@ -12,6 +12,30 @@
 
 </div>
 
+## 1.0.0
+
+- **Suche findet mehr:** offene Fenster zum Zurückholen, Umrechnen wie `5 km in mi`, auf Wunsch auch Programme zum Installieren über winget, immer mit Rückfrage
+- **Eigene Tastenkürzel:** Programme und Anheftungen starten überall mit zum Beispiel Strg+Alt+B
+- **Anzeigen für Musik und Akku** im Menü, die Musik mit Tasten für Pause und Titel
+- **„…“ in der Symbolleiste** zeigt, was keinen Platz mehr hat
+- **Hinweis im Menü**, wenn eine neue Version wartet, abschaltbar
+- **Mit dem Finger:** Wischen blättert, langes Drücken öffnet das Rechtsklick-Menü
+- **Vorleseprogramme** wie die Sprachausgabe von Windows lesen Menü und Einstellungen vor und bedienen sie
+- **Kontrastdesigns** von Windows übernimmt das Menü mit deren Farben
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Start@main/docs/badges/fix-de-3.svg" alt="3 Fehlerbehebungen – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Startknopf-F59E0B?style=flat-square" alt="Startknopf"></picture> | Der Startknopf von Windows scheint nicht mehr durch, wenn sich die Taskleiste verschiebt; das eigene Symbol gleitet mit |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-3B82F6?style=flat-square" alt="Menü"></picture> | Das offene Menü passt seine Größe an, wenn du die Seite oder das Layout wechselst; vorher konnten Suchfeld und Ein/Aus außerhalb liegen |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-3B82F6?style=flat-square" alt="Menü"></picture> | Rückt der Startknopf weiter, öffnet sich das Menü immer genau darüber |
+
+</details>
+
 ## 0.1.0
 
 - **Erste Version:** eigenes Startmenü mit sechs Layouts, „Schlank“ ist die Vorgabe

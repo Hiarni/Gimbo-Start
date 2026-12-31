@@ -12,6 +12,30 @@
 
 </div>
 
+## 1.0.0
+
+- **Search finds more:** open windows to go back to, conversions such as `5 km in mi` and, if you like, programs to install through winget, always asking first
+- **Your own keyboard shortcuts:** programs and pins start anywhere with Ctrl+Alt+B, for example
+- **Music and battery widgets** in the menu, music with buttons for pause and tracks
+- **“…” in the side bar** shows what has no room any more
+- **A hint in the menu** when a new version is waiting, can be switched off
+- **By finger:** swiping scrolls, a long press opens the right-click menu
+- **Screen readers** such as Windows Narrator read the menu and the settings aloud and operate them
+- **Contrast themes** of Windows: the menu takes over their colours
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Start@main/docs/badges/fix-en-3.svg" alt="3 bug fixes – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Start_button-F59E0B?style=flat-square" alt="Start button"></picture> | Windows’ Start button no longer shines through when the taskbar shifts; your symbol glides along |
+| <picture><img src="https://img.shields.io/badge/Menu-3B82F6?style=flat-square" alt="Menu"></picture> | The open menu takes its new size when you change the page or the layout; before, the search box and power button could end up outside |
+| <picture><img src="https://img.shields.io/badge/Menu-3B82F6?style=flat-square" alt="Menu"></picture> | When the Start button moves on, the menu always opens right above it |
+
+</details>
+
 ## 0.1.0
 
 - **First version:** your own Start menu with six layouts, “Slim” is the default

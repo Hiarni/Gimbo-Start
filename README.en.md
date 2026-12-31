@@ -59,7 +59,7 @@ Your own pictures work too, as a single picture or with three states on top of e
 
 Out of the box the menu is plain. Each addition has its own switch in the settings:
 
-- **Widgets in the menu:** clock, load of CPU, RAM and graphics card, battery, music being played with its keys, drives, calendar, note and countdown.
+- **Widgets in the menu:** clock, load of CPU, RAM and graphics card, battery, the music now playing with its buttons, drives, calendar, note and countdown.
 - **Windows wallpaper** behind the menu, as frosted glass, darkened, in greyscale or tinted. Eleven ready designs with one click, and your previous look can be brought back.
 - **Install programs:** if the search finds no program of that name, it asks Windows’ winget. Nothing is installed without your yes.
 - **Your own shortcuts:** a program or pin starts from anywhere with, for example, Ctrl+Alt+B.
