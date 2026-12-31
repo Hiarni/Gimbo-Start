@@ -761,6 +761,8 @@ impl State {
                         let mut b = Button::new(h, f);
                         // before it is seen: nothing of its own is in the picture yet
                         sample(&mut b, self.now.symbol(f.r.bottom - f.r.top));
+                        // a pointer that waits here already did not come to it
+                        self.mouse = pointer();
                         place(&mut b);
                         self.v.push(b);
                         unsafe { SetTimer(Some(hw(CONTROL.load(Relaxed))), T_LOOK, CLOSE, None) };
@@ -912,7 +914,7 @@ fn sample(b: &mut Button, symbol: u32) -> bool {
         let above = GetAncestor(WindowFromPoint(POINT { x: r.left + w / 2, y: r.top - 16 }), GA_ROOT);
         if !b.mine.is_empty() && above != hw(b.f.tray) && !above.is_invalid() && GetWindowLongPtrW(above, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 {
             // but one that stays there would hold it up for ever
-            if b.covered.get_or_insert_with(Instant::now).elapsed().as_secs() < 3 {
+            if b.covered.get_or_insert_with(Instant::now).elapsed().as_secs() < 30 {
                 return false;
             }
         } else {
@@ -1032,7 +1034,13 @@ unsafe extern "system" fn control(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 with(|s| s.sync());
             }
             WM_OPEN => {
-                if with(|s| s.animate()) == Some(true) {
+                if with(|s| {
+                    // open already: pointing has nothing left to do, not after closing either
+                    if OPEN.load(Relaxed) {
+                        s.v.iter_mut().for_each(|b| b.aim = None);
+                    }
+                    s.animate()
+                }) == Some(true) {
                     SetTimer(Some(h), T_MOVE + 10, 15, None);
                 }
             }

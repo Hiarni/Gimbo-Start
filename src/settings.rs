@@ -445,8 +445,8 @@ impl App {
                     (
                         tr("Knöpfe und Teile", "Buttons and parts").into(),
                         vec![
-                            row('\u{E71D}', tr("Knopf „Alle Programme“", "Button “All programs”"), tr("Ohne ihn bleiben Suche und Anheftungen. Die Liste gibt es dann per Rechtsklick auf eine freie Stelle.", "Without it, search and pins remain. The list is then behind a right click on a free spot."), toggle(c.all_button, |c, v| c.all_button = v)),
-                            row('\u{E7E8}', tr("Knopf „Ein/Aus“", "Button “Power”"), tr("Ohne ihn per Rechtsklick auf eine freie Stelle", "Without it, by right-clicking a free spot"), toggle(c.power_button, |c, v| c.power_button = v)),
+                            row('\u{E71D}', tr("Knopf „Alle Programme“", "Button “All programs”"), tr("Ohne ihn bleiben Suche und Anheftungen. Die Liste gibt es dann per Rechtsklick im Menü.", "Without it, search and pins remain. The list is then behind a right click on a free spot."), toggle(c.all_button, |c, v| c.all_button = v)),
+                            row('\u{E7E8}', tr("Knopf „Ein/Aus“", "Button “Power”"), tr("Ohne ihn per Rechtsklick im Menü", "Without it, by right-clicking in the menu"), toggle(c.power_button, |c, v| c.power_button = v)),
                             row('\u{E77B}', tr("Konto zeigen", "Show account"), tr("Bei „Zwei Spalten“, „Raster“ und „Zentrale“", "With “Two columns”, “Grid” and “Hub”"), toggle(c.show_user, |c, v| c.show_user = v)),
                             row('\u{E8A9}', tr("Symbolleiste", "Side bar"), tr("Die Einträge bleiben gemerkt", "Its entries are kept"), toggle(c.side_bar, |c, v| c.side_bar = v)),
                             row('\u{E721}', tr("Suchfeld", "Search box"), tr("„Beim Tippen“: Es erscheint mit dem ersten Buchstaben. Bei „Suchleiste“ bleibt es immer.", "“When typing”: it appears with the first letter. With “Search bar” it always stays."), seg(c.search_box, &[(SearchBox::Always, tr("Immer", "Always")), (SearchBox::Typing, tr("Beim Tippen", "When typing"))], |c, v| c.search_box = v)),
@@ -746,7 +746,7 @@ impl App {
                         tr("Daten", "Data").into(),
                         vec![
                             row('\u{E74E}', tr("Einstellungen sichern", "Back up settings"), tr("Eine Datei mit allen Einstellungen und Anheftungen", "One file with all settings and pins"), Ctl::Buttons(vec![button(tr("Sichern …", "Back up …"), Do::Export), button(tr("Wiederherstellen …", "Restore …"), Do::Import)])),
-                            row('\u{E72C}', tr("Auf Anfang", "Start over"), tr("Alle Einstellungen zurücksetzen. Anheftungen, Seiten, Symbolleiste, Ausgeblendetes und eigene Texte bleiben.", "Resets all settings. Pins, pages, side bar, hidden programs and your own texts stay."), Ctl::Buttons(vec![(if self.set.sure.is_some() { tr("Wirklich zurücksetzen", "Really reset") } else { tr("Zurücksetzen", "Reset") }.into(), act(Do::Reset), self.set.sure.is_some())])),
+                            row('\u{E72C}', tr("Auf Anfang", "Start over"), tr("Alle Einstellungen zurücksetzen. Anheftungen, Seiten, Einträge der Symbolleiste, Ausgeblendetes und eigene Texte bleiben.", "Resets all settings. Pins, pages, entries of the side bar, hidden programs and your own texts stay."), Ctl::Buttons(vec![(if self.set.sure.is_some() { tr("Wirklich zurücksetzen", "Really reset") } else { tr("Zurücksetzen", "Reset") }.into(), act(Do::Reset), self.set.sure.is_some())])),
                             row('\u{E838}', tr("Ordner mit den Einstellungen", "Folder with the settings"), &home, Ctl::Buttons(vec![button(tr("Öffnen", "Open"), Do::OpenHome)])),
                         ],
                     ),
@@ -1111,6 +1111,11 @@ impl App {
         let k = self.set.scale;
         self.menu.limit = 900.0;
         self.menu.scale = k;
+        // until the menu was open once nobody knows how wide the screen is
+        if !self.menu.shown && !self.set.h.is_invalid() {
+            let work = ui::monitor_info(unsafe { MonitorFromWindow(self.set.h, MONITOR_DEFAULTTONEAREST) }).1;
+            self.menu.wide = (work.right - work.left) as f32 / (k * self.cfg.scale as f32 / 100.0);
+        }
         self.menu.view = Default::default();
         self.menu.q.clear();
         self.menu.active = None;
@@ -2151,9 +2156,23 @@ impl App {
     pub fn typing(&self) -> bool {
         self.set.edit.is_some()
     }
+    /// An entry of the side bar was just opened or closed, and the page moved with it.
+    fn moved_away(&self) -> bool {
+        let twice = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+        self.set.opened.is_some_and(|o| o.elapsed().as_millis() <= twice as u128)
+    }
     pub fn open_entry(&mut self, i: usize) {
+        // among the hits of the search there is no room for it: on its own page
+        self.set.find.clear();
+        self.set.page = 3;
         self.set.open = self.cfg.side.get(i).map(|s| s.target.clone()).unwrap_or_default();
         self.set.seek = Some(i as i32);
+    }
+    /// Scrolls the page so that this one stands at the top.
+    pub fn scroll_to(&mut self, label: &str) {
+        if let Some(i) = self.set.names.iter().position(|n| n.name == label) {
+            self.set.at = (self.set.hot[i].0.y + self.set.at - 76.0).max(0.0);
+        }
     }
     /// The same page once more, where it has scrolled to.
     pub fn picture_again(&mut self) -> Option<Surface> {
@@ -2365,6 +2384,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
             }
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
+                // the second click of a double one: something else lies there since the first
+                if m == WM_LBUTTONDBLCLK && app::with(|a| a.moved_away()) == Some(true) {
+                    return LRESULT(0);
+                }
                 let m = if m == WM_LBUTTONDBLCLK { WM_LBUTTONDOWN } else { m };
                 match m {
                     WM_LBUTTONDOWN => {
@@ -2632,18 +2655,12 @@ pub fn perform(d: Do) {
         }
         Do::SideOpen(t) => {
             app::with(|a| {
-                let twice = std::time::Duration::from_millis(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u64);
                 if !a.set.find.is_empty() {
-                    // among the hits of the search there is no room for it: on its own page
-                    a.set.find.clear();
-                    a.set.page = 3;
-                    a.set.seek = a.cfg.side.iter().position(|s| s.target == t).map(|i| i as i32);
-                    a.set.open = t;
+                    if let Some(i) = a.cfg.side.iter().position(|s| s.target == t) {
+                        a.open_entry(i);
+                    }
                 } else if a.set.open != t {
                     a.set.open = t;
-                } else if a.set.opened.is_some_and(|o| o.elapsed() < twice) {
-                    // the second click of a double one
-                    return;
                 } else {
                     a.set.open.clear();
                 }
@@ -2703,6 +2720,11 @@ pub fn perform(d: Do) {
                             return;
                         }
                         set(&|c| *c = new.clone());
+                        // the page left open was one of the settings before
+                        app::with(|a| {
+                            a.usage.page = 0;
+                            a.fx.push(Fx::SaveUsage);
+                        });
                         let part = if whole { "" } else { tr(" Einzelne Werte wurden nicht verstanden und stehen auf der Vorgabe.", " Some values were not understood and are back to their defaults.") };
                         note(format!("{}{part} {}", tr("Wiederhergestellt.", "Restored."), tr(KEPT.0, KEPT.1)));
                     }
@@ -3047,6 +3069,15 @@ mod tests {
         a.draw_set(&s);
         let add = a.set.hot.iter().find(|h| matches!(h.1, Hot::Act(Act::Do(Do::AddFile)))).unwrap().0;
         assert!(add.y > 60.0 && add.bottom() < 721.0, "{add:?}");
+        // found by the search of the settings: on its own page, and the second click of a double one is none
+        a.set.find = "leiste".into();
+        a.set.page = 0;
+        a.open_entry(1);
+        assert!(a.set.find.is_empty() && a.set.page == 3 && a.set.open == a.cfg.side[1].target);
+        a.set.opened = Some(std::time::Instant::now());
+        assert!(a.moved_away());
+        a.set.opened = None;
+        assert!(!a.moved_away());
         // a long address in one piece
         a.begin_edit(Txt::Site, "");
         let long = format!("https://a.b/{}", "x".repeat(900));

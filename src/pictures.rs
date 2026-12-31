@@ -605,6 +605,24 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
             save_png(&name("sammlung"), w, h, s.px()).map_err(|e| e.to_string())?;
         }
 
+        // further down in the settings
+        for (n, page, label) in [("knoepfe", 0, tr("Knopf „Alle Programme“", "Button “All programs”")), ("treffer", 4, tr("Höchstens so viele Programme", "At most this many programs")), ("einaus", 5, tr("Mausrad ändert die Lautstärke", "The mouse wheel changes the volume"))] {
+            if want(n) {
+                let mut a = fresh()?;
+                a.cfg.pins[0].items.truncate(12);
+                a.cfg.hidden = a.apps.iter().rev().take(2).map(|p| p.target.clone()).collect();
+                (a.cfg.wheel_volume, a.cfg.hover_open, a.cfg.power_ask) = (true, true, true);
+                a.cfg.power_hide = vec![PowerDo::Hibernate, PowerDo::SignOut];
+                a.mtheme = ui::Theme::menu(&a.cfg);
+                a.theme = ui::Theme::from(&a.cfg);
+                a.picture_of_page(page, 1064.0, 721.0, Z).ok_or("page")?;
+                a.scroll_to(label);
+                let mut s = a.picture_again().ok_or("page")?;
+                let (w, h) = (s.w as u32, s.h as u32);
+                save_png(&name(n), w, h, s.px()).map_err(|e| e.to_string())?;
+            }
+        }
+
         // with one of the contrast themes of Windows
         if want("kontrast") {
             ui::CONTRAST.store(2, std::sync::atomic::Ordering::Relaxed);

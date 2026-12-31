@@ -58,6 +58,11 @@ impl Icons {
         None
     }
 
+    /// There is none: asked for, and nothing came.
+    pub fn missing(&self, target: &str, px: u32) -> bool {
+        self.have.get(&(target.to_string(), px)).is_some_and(|i| i.is_none())
+    }
+
     /// Puts a ready picture in (the README pictures).
     pub fn put(&mut self, target: &str, px: u32, i: Img) {
         self.have.insert((target.to_string(), px), Some(Arc::new(i)));
@@ -239,6 +244,7 @@ mod tests {
         let mut i = Icons::new(HWND::default(), 0);
         i.have.insert(("a".into(), 32), None);
         i.have.insert(("b".into(), 32), Some(Arc::new(Img::new(1, 1, vec![0]))));
+        assert!(i.missing("a", 32) && !i.missing("b", 32) && !i.missing("c", 32));
         i.trim(|_| true);
         assert!(!i.have.contains_key(&("a".into(), 32)) && i.have.contains_key(&("b".into(), 32)));
     }

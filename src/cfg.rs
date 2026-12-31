@@ -809,15 +809,13 @@ impl Usage {
         }
         Usage { locked: true, ..Default::default() }
     }
-    pub fn save(&self) {
-        if self.locked {
-            return;
-        }
-        if let Ok(b) = serde_json::to_vec(self) {
-            if let Err(e) = util::write_safe(&util::home_dir().join("state.json"), &b) {
-                util::log(&format!("state.json not saved: {e}"));
-            }
-        }
+    /// False: to be tried again.
+    pub fn save(&self) -> bool {
+        self.locked || self.save_to(&util::home_dir().join("state.json"))
+    }
+    fn save_to(&self, p: &std::path::Path) -> bool {
+        let Ok(b) = serde_json::to_vec(self) else { return true };
+        util::write_safe(p, &b).inspect_err(|e| util::log(&format!("state.json not saved: {e}"))).is_ok()
     }
     pub fn hit(&mut self, target: &str, now: u64) {
         let e = self.used.entry(target.to_lowercase()).or_default();
@@ -1029,6 +1027,18 @@ mod tests {
         assert_eq!(c.all_pins().map(|p| p.target.as_str()).collect::<Vec<_>>(), ["a.lnk", "b.lnk"]);
         assert!(parse(b"[]").is_none() && parse(b"null").is_none());
         let _ = std::fs::remove_dir_all(d);
+    }
+    #[test]
+    fn what_could_not_be_written_is_tried_again() {
+        let d = std::env::temp_dir().join(format!("gimbo-start-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        // a folder of that name is in the way
+        std::fs::create_dir_all(d.join("state.json/x")).unwrap();
+        let u = Usage { page: 2, ..Default::default() };
+        assert!(!u.save_to(&d.join("state.json")));
+        std::fs::remove_dir_all(d.join("state.json")).unwrap();
+        assert!(u.save_to(&d.join("state.json")) && Usage::load_from(&d.join("state.json")).page == 2);
+        std::fs::remove_dir_all(&d).unwrap();
     }
     #[test]
     fn a_clock_that_was_wrong_once() {

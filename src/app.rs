@@ -158,10 +158,10 @@ pub type Stand = (RECT, RECT, Option<(RECT, RECT)>, bool);
 /// A picture on its way from a worker: for which key, and what came of it.
 type Coming = Arc<Mutex<Option<(String, Option<Img>)>>>;
 
-/// Pins, side bar and pages, as they were.
-pub type Kept = (Vec<Group>, Vec<Side>, Vec<Page>);
+/// Pins, side bar, pages and hidden programs, as they were.
+pub type Kept = (Vec<Group>, Vec<Side>, Vec<Page>, Vec<String>);
 pub fn keep_of(c: &Config) -> Kept {
-    (c.pins.clone(), c.side.clone(), c.pages.clone())
+    (c.pins.clone(), c.side.clone(), c.pages.clone(), c.hidden.clone())
 }
 
 pub struct App {
@@ -320,7 +320,7 @@ impl App {
 
     /// The settings changed: save soon, show at once.
     pub fn changed(&mut self) {
-        if self.kept.0 != self.cfg.pins || self.kept.1 != self.cfg.side || self.kept.2 != self.cfg.pages {
+        if self.kept.0 != self.cfg.pins || self.kept.1 != self.cfg.side || self.kept.2 != self.cfg.pages || self.kept.3 != self.cfg.hidden {
             let old = std::mem::replace(&mut self.kept, keep_of(&self.cfg));
             self.undo.push(old);
             if self.undo.len() > 30 {
@@ -352,7 +352,8 @@ impl App {
     }
     /// Pins what the Explorer sent; true when there was something new.
     fn pin_waiting(&mut self) -> bool {
-        let p = self.page();
+        // where the menu is, or where it will open
+        let p = if self.menu.shown { self.page() } else { crate::menu::landing(&self.cfg, self.usage.page) };
         let new = crate::shellmenu::take(&mut self.cfg, p);
         if new {
             self.changed();
@@ -393,11 +394,11 @@ impl App {
     }
     /// Taking back an earlier change leaves the quiet ones since then alone.
     pub fn keep_quiet(&mut self) {
-        let (_, side, was) = std::mem::replace(&mut self.kept, keep_of(&self.cfg));
+        let (_, side, was, _) = std::mem::replace(&mut self.kept, keep_of(&self.cfg));
         // the same for the name of an entry of the side bar
         for n in self.cfg.side.iter().filter(|n| !n.is_line()) {
             let Some(old) = side.iter().find(|s| s.target == n.target).map(|s| &s.name).filter(|o| **o != n.name) else { continue };
-            for (_, side, _) in self.undo.iter_mut().rev() {
+            for (_, side, _, _) in self.undo.iter_mut().rev() {
                 match side.iter_mut().find(|s| s.target == n.target && s.name == *old) {
                     Some(s) => s.name = n.name.clone(),
                     None => break,
@@ -407,14 +408,14 @@ impl App {
         // a name that was just typed: back to where the page got the one before
         for n in &self.cfg.pages {
             let Some(old) = was.iter().find(|p| p.id == n.id).map(|p| &p.name).filter(|o| **o != n.name) else { continue };
-            for (_, _, pages) in self.undo.iter_mut().rev() {
+            for (_, _, pages, _) in self.undo.iter_mut().rev() {
                 match pages.iter_mut().find(|p| p.id == n.id && p.name == *old) {
                     Some(p) => p.name = n.name.clone(),
                     None => break,
                 }
             }
         }
-        for (pins, _, _) in &mut self.undo {
+        for (pins, ..) in &mut self.undo {
             for (g, n) in pins.iter_mut().zip(&self.cfg.pins).filter(|(g, n)| g.name == n.name) {
                 g.closed = n.closed;
             }
@@ -596,7 +597,7 @@ impl App {
                     self.menu.rename = None;
                     self.menu.stack = None;
                     self.kept = old.clone();
-                    (self.cfg.pins, self.cfg.side, self.cfg.pages) = old;
+                    (self.cfg.pins, self.cfg.side, self.cfg.pages, self.cfg.hidden) = old;
                     self.changed();
                 }
             }
@@ -996,8 +997,10 @@ pub fn save() {
         if std::mem::take(&mut a.dirty.0) && !a.locked && !a.demo {
             save_cfg(a);
         }
-        if std::mem::take(&mut a.dirty.1) && !a.demo {
-            a.usage.save();
+        if std::mem::take(&mut a.dirty.1) && !a.demo && !a.usage.save() {
+            // held by another program: again in a while
+            a.dirty.1 = true;
+            unsafe { SetTimer(Some(a.main), T_SAVE, 30_000, None) };
         }
         new
     });
@@ -1148,9 +1151,7 @@ pub fn show(tray: Option<isize>, view: View) {
             a.menu.month = 0;
             a.menu.roots.clear();
             let n = crate::widgets::now();
-            // the page meant for this hour, else the one used last
-            a.menu.meant = crate::menu::page_for(&a.cfg.pages, n.hour, crate::widgets::weekday(n.date));
-            a.menu.page = a.menu.meant.unwrap_or(if a.cfg.last_page { a.usage.page } else { 0 });
+            (a.menu.meant, a.menu.page) = crate::menu::opening_page(&a.cfg, a.usage.page, n.hour, crate::widgets::weekday(n.date));
             a.menu.minute = n.time;
             let w = a.cfg.widgets();
             let (system, drives) = (w.contains(&Widget::System), w.contains(&Widget::Drives));
@@ -1294,6 +1295,7 @@ pub fn hide() {
         // a name being typed is kept
         a.finish_rename(true);
         a.menu.shown = false;
+        a.hovered = None;
         // (a page that came by the hour was not chosen)
         let page = if a.menu.meant == Some(a.menu.page) || a.cfg.layout == Layout::Compact { a.usage.page } else { a.page() };
         let left = (page, a.menu.view == View::All);
@@ -1592,7 +1594,11 @@ unsafe extern "system" fn popup_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
 unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match m {
-            WM_TOGGLE => toggle(None),
+            WM_TOGGLE => {
+                if !just_opened() {
+                    toggle(None);
+                }
+            }
             WM_CLICK => click(w.0, l.0),
             WM_HOTKEY => {
                 with(|a| a.hotkey_pressed(w.0));
@@ -1758,12 +1764,15 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
 }
 static EXPLORER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// The menu opened by itself a moment ago: a click or key on its way then is not meant to close it.
+fn just_opened() -> bool {
+    peek(|a| a.menu.shown && a.hovered.is_some_and(|t| t.elapsed().as_millis() < 700)).unwrap_or(false)
+}
 /// A click on the start button.
 fn click(kind: usize, tray: isize) {
     match kind {
         1 => {
-            // the click on its way when the menu opened by itself is not meant to close it again
-            if !peek(|a| a.menu.shown && a.hovered.is_some_and(|t| t.elapsed().as_millis() < 700)).unwrap_or(false) {
+            if !just_opened() {
                 toggle(Some(tray));
             }
         }
@@ -2398,6 +2407,10 @@ mod tests {
             a.build();
             assert_eq!(seen(&a).contains("editor.lnk"), there);
         }
+        // pinned or not
+        a.cfg.pin("Editor.lnk");
+        a.build();
+        assert!(!seen(&a).contains("editor.lnk"));
         a.menu.q = Field::default();
         a.do_act(Act::HideApp("Editor.lnk".into(), false));
         a.build();
@@ -2481,6 +2494,44 @@ mod tests {
         }
     }
     #[test]
+    fn the_page_it_opens_with() {
+        use crate::menu::opening_page;
+        let mut c = Config::default();
+        (c.add_page("Abend"), c.add_page("Arbeit"));
+        c.pages[0].when = When::Evening;
+        let (e, w) = (c.pages[0].id, c.pages[1].id);
+        c.last_page = true;
+        assert_eq!([opening_page(&c, w, 12, 1), opening_page(&c, w, 18, 1), opening_page(&c, 0, 12, 1)], [(None, w), (Some(e), e), (None, 0)]);
+        c.last_page = false;
+        assert_eq!(opening_page(&c, w, 12, 1), (None, 0));
+        // what the Explorer sends goes there as well, before the menu was open once
+        c.pages[0].when = When::Never;
+        c.last_page = true;
+        assert_eq!(crate::menu::landing(&c, w), w);
+        c.layout = Layout::Compact;
+        assert_eq!(crate::menu::landing(&c, w), 0);
+    }
+    #[test]
+    fn hiding_can_be_taken_back() {
+        let mut a = demo(2);
+        a.do_act(Act::Pin("demo!9".into()));
+        a.do_act(Act::HideApp("demo!1".into(), true));
+        a.do_act(Act::Undo);
+        assert!(a.cfg.hidden.is_empty() && a.cfg.is_pinned("demo!9"));
+        a.do_act(Act::Undo);
+        assert!(!a.cfg.is_pinned("demo!9"));
+    }
+    #[test]
+    fn list_and_tiles_have_no_view_to_go_back_from() {
+        let mut a = demo(3);
+        a.cfg.add_page("Eins");
+        (a.cfg.layout, a.menu.view, a.menu.shown) = (Layout::Tiles, View::All, true);
+        a.build();
+        assert!(a.menu.view == View::Home);
+        a.menu_key(VK_ESCAPE);
+        assert!(a.fx.iter().any(|f| matches!(f, Fx::Hide)));
+    }
+    #[test]
     fn a_typed_name_survives_taking_back() {
         let mut a = demo(2);
         a.do_act(Act::Pin("demo!9".into()));
@@ -2506,7 +2557,7 @@ mod tests {
     }
     #[test]
     fn tiles_fit_on_the_screen() {
-        for wide in [1024.0, 1280.0, 1920.0] {
+        for wide in [640.0, 768.0, 960.0, 1024.0, 1280.0, 1920.0] {
             for width in [90, 100, 180] {
                 for names in [false, true] {
                     let mut a = demo(30);
@@ -2538,6 +2589,12 @@ mod tests {
         assert_eq!(what(&a), was);
         let (r, p) = (a.spot_rect(a.menu.active.unwrap()), a.menu.panes[0].r);
         assert!(r.y > p.y - 1.0 && r.bottom() < p.bottom() + 1.0 && a.menu.panes[0].at > 0.0, "{r:?} {p:?}");
+        // scrolled a little: nothing new came, nothing moves
+        let at = a.menu.panes[0].at - (p.bottom() - r.h / 2.0 - r.y);
+        assert!(at > 0.0 && at < a.menu.panes[0].max());
+        a.menu.panes[0].at = at;
+        a.more_files();
+        assert_eq!(a.menu.panes[0].at, at);
     }
     #[test]
     fn hits_in_the_wanted_order_and_number() {

@@ -117,6 +117,12 @@ impl App {
         p.theme = Some(if settings { self.theme } else { self.mtheme });
     }
 
+    /// Other choices in the same window: a folder still being read does not take their place.
+    pub fn next_choice(&mut self, items: Vec<Item>, title: &str) {
+        self.popup.asked += 1;
+        self.popup.path.clear();
+        self.fill_popup(items, title);
+    }
     pub fn fill_popup(&mut self, items: Vec<Item>, title: &str) {
         let mut w = self.gfx.width(title, f(12.0).semi()) + 34.0;
         for i in &items {
@@ -462,6 +468,11 @@ mod tests {
             std::mem::take(&mut a.fx).iter().any(|f| matches!(f, Fx::PopupShow))
         };
         assert!(!say(&mut a, 2, &[]));
+        // other choices came up in its place
+        a.power_choices();
+        a.fx.clear();
+        assert!(!say(&mut a, 3, &[]) && a.popup.items.iter().any(|i| matches!(i.act, Act::Power(..))));
+        a.popup.asked = 3;
         a.menu.q.insert("x");
         assert!(!say(&mut a, 3, &[]));
         a.menu.q.clear();

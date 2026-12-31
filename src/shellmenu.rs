@@ -68,7 +68,9 @@ pub fn write(path: &str) -> bool {
         return false;
     }
     l.cfg.is_pinned(&p) || {
-        l.cfg.pin(&p);
+        // on the page the menu will open with
+        let page = crate::menu::landing(&l.cfg, crate::cfg::Usage::load().page);
+        l.cfg.pin_on(&p, page);
         crate::cfg::save(&l.cfg)
     }
 }

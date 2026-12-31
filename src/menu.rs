@@ -247,15 +247,17 @@ impl App {
         let w = 100.0 * self.cfg.width as f32 / 100.0;
         if self.menu.wide > 0.0 { w.min((self.menu.wide - 60.0) / self.cfg.columns as f32).max(60.0) } else { w }
     }
-    /// The same for list and tiles side by side: width of the list, and of a tile.
-    fn list_and_tile(&self) -> (f32, f32) {
+    /// The same for list and tiles side by side: width of the list, of a tile, and how many tiles
+    /// there is room for.
+    fn list_and_tile(&self) -> (f32, f32, f32) {
         let list = 262.0 * self.cfg.width as f32 / 100.0;
         if self.menu.wide <= 0.0 {
-            return (list, 88.0);
+            return (list, 88.0, self.cfg.columns as f32);
         }
         let (rest, n) = (self.menu.wide - 42.0 - if self.side_named() { 160.0 } else { 48.0 }, self.cfg.columns as f32);
         let tile = ((rest - 200.0) / n).clamp(60.0, 88.0);
-        (list.min((rest - n * tile).max(200.0)), tile)
+        let list = list.min((rest - n * tile).max(200.0));
+        (list, tile, ((rest - list) / tile + 0.01).floor().clamp(1.0, n))
     }
     pub fn searching(&self) -> bool {
         !self.menu.q.is_empty()
@@ -334,6 +336,10 @@ impl App {
 
     /// Places everything for the layout chosen; `limit` is the height of the screen.
     pub fn build(&mut self) {
+        // list and tiles always show all programs: there is no other view to go back from
+        if self.cfg.layout == Layout::Tiles {
+            self.menu.view = View::Home;
+        }
         if self.menu.roots.is_empty() && !self.demo && self.cfg.widgets().contains(&Widget::Drives) {
             self.menu.roots = crate::widgets::roots();
         }
@@ -352,11 +358,11 @@ impl App {
         let cell = self.cfg.icon.max(32) as f32 + 58.0;
         let cols = self.cfg.columns as f32;
         let tile = self.tile_w();
-        let (list, small) = self.list_and_tile();
+        let (list, small, across) = self.list_and_tile();
         let (widgets, wh) = match layout {
             Layout::Slim => self.plan_widgets(270.0 * wider, limit - 5.0 * row - 110.0),
             Layout::Columns => self.plan_widgets(300.0 * wider, limit - 5.0 * row - 150.0),
-            Layout::Tiles => self.plan_widgets(cols * small - 10.0, limit - 2.0 * 88.0 - 90.0),
+            Layout::Tiles => self.plan_widgets(across * small - 10.0, limit - 2.0 * 88.0 - 90.0),
             Layout::Grid => self.plan_widgets((cols * tile).max(428.0), limit - 1.5 * cell - 230.0),
             Layout::Hub => self.plan_widgets((cols * tile).max(496.0), limit - 1.3 * cell - 260.0),
             Layout::Compact => (Vec::new(), 0.0),
@@ -514,12 +520,12 @@ impl App {
             }
             Layout::Tiles => {
                 let rail = if !(has_side || c.power_button || room > 0.0) { 0.0 } else if named { 160.0 } else { 48.0 };
-                m.w = rail + 10.0 + list + 14.0 + cols * small + 10.0;
+                m.w = rail + 10.0 + list + 14.0 + across * small + 10.0;
                 m.hgt = (c.rows as f32 * row + 3.0 * PAD + BAR).max(560.0 + (wh + th) * 0.6).min(limit);
                 let x = rail + 10.0;
                 m.search = rc(x, if top { 10.0 } else { m.hgt - 10.0 - BAR }, list, BAR);
                 m.panes[0].r = if away { rc(x, 10.0, list, m.hgt - 20.0) } else { rc(x, if top { 10.0 + BAR + 8.0 } else { 10.0 }, list, m.hgt - 28.0 - BAR) };
-                m.panes[1].r = rc(x + list + 14.0, 10.0, cols * small, m.hgt - 20.0);
+                m.panes[1].r = rc(x + list + 14.0, 10.0, across * small, m.hgt - 20.0);
                 let low = m.hgt - 10.0 - if c.power_button { 38.0 } else { 0.0 };
                 if c.power_button {
                     m.power = rc(5.0, low, rail - 10.0, 38.0);
@@ -936,6 +942,10 @@ impl App {
     /// Nothing found that could be started or worked out.
     fn no_program(&self) -> bool {
         let q = util::fold(self.menu.q.text().trim());
+        // one that is hidden from the search as well is there all the same
+        if !self.cfg.find_hidden && self.apps.iter().any(|a| self.cfg.is_hidden(&a.target) && search::score(&q, &a.key).is_some_and(|s| s >= 200)) {
+            return false;
+        }
         // one found only by a guess at a typing mistake may well be another one
         let sure = |c: &Cell| search::score(&q, &util::fold(&c.label)).is_none_or(|s| s >= 200);
         !self.menu.cells.iter().any(|c| matches!(c.what, What::Hit(Hit::App(_))) && sure(c) || matches!(c.what, What::Hit(Hit::Sum(_) | Hit::Command(..) | Hit::Site(_) | Hit::Fill(_))))
@@ -985,7 +995,7 @@ impl App {
             .filter_map(|a| Some((search::score(&q, &a.key)? + (self.usage.weight(&a.target, now) * 30.0).min(150.0) as i32, a.target.clone(), a.name.clone(), a.folder.clone())))
             .collect();
         // pins may lead to programs outside the Start menu, or carry an own name
-        for p in self.cfg.all_pins() {
+        for p in self.cfg.all_pins().filter(|p| self.cfg.find_hidden || !self.cfg.is_hidden(&p.target)) {
             let n = self.pin_label(p);
             let k = util::fold(&n);
             if !apps.iter().any(|a| util::fold(&a.2) == k) {
@@ -1138,11 +1148,9 @@ impl App {
         }
         let first = |a: &App| a.menu.cells.iter().position(|c| c.pane == 0 && selectable(c)).map(Spot::Cell);
         let old = self.active_cell().map(|c| c.what.clone());
+        let was = old.clone();
         let stopgap = old == Some(What::Hit(Hit::Web)) && self.menu.active == first(self);
-        let seen = self.menu.active.is_some_and(|s| {
-            let (r, p) = (self.spot_rect(s), self.menu.panes[0].r);
-            r.bottom() > p.y && r.y < p.bottom()
-        });
+        let seen = self.menu.active.map(|s| self.spot_rect(s)).filter(|r| r.bottom() > self.menu.panes[0].r.y && r.y < self.menu.panes[0].r.bottom());
         self.build();
         if stopgap {
             self.menu.active = first(self);
@@ -1151,9 +1159,15 @@ impl App {
         } else if self.menu.active.is_none() {
             self.menu.active = first(self);
         }
-        // hits that came in above it must not push it out of sight
-        if seen {
-            self.show_active();
+        // hits that came in above it do not move it; what was scrolled stays so
+        match (seen, self.menu.active) {
+            (Some(r), Some(s)) if !stopgap && self.active_cell().map(|c| &c.what) == was.as_ref() => {
+                let by = self.spot_rect(s).y - r.y;
+                let p = &mut self.menu.panes[0];
+                p.at = (p.at + by).clamp(0.0, p.max());
+            }
+            (Some(_), _) => self.show_active(),
+            _ => {}
         }
         self.repaint_menu();
     }
@@ -1500,7 +1514,7 @@ impl App {
         let v = vec![Item::new(power_glyph(p), &format!("{}: {name}", tr("Ja", "Yes")), Act::PowerNow(p, updates)), Item::new('\u{E711}', tr("Abbrechen", "Cancel"), Act::Cancel)];
         let title = tr("Wirklich? Offene Programme werden beendet.", "Really? Open programs will be closed.");
         if self.popup.shown {
-            self.fill_popup(v, title);
+            self.next_choice(v, title);
         } else {
             let r = self.spot_rect(Spot::Power);
             self.open_popup(v, r, title);
@@ -1509,7 +1523,7 @@ impl App {
     /// The choices of the power button, from the menu of the right mouse button.
     pub fn power_choices(&mut self) {
         let v = power_items(&self.cfg);
-        self.fill_popup(v, "");
+        self.next_choice(v, "");
     }
     fn user_popup(&mut self) {
         let r = self.menu.user;
@@ -2412,8 +2426,14 @@ impl App {
             };
             let px = (size * self.gfx.scale).round().max(1.0) as u32;
             let b = rc(r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0, size, size);
+            // a picture of one's own that is gone: the usual one
+            let mut i = self.icons.get(&target, px);
+            if i.is_none() && !matches!(s.icon.as_str(), "" | crate::cfg::ORIGINAL) && self.icons.missing(&target, px) {
+                let usual = k.map_or(s.target.clone(), known_icon);
+                i = if usual.is_empty() || web { None } else { self.icons.get(&usual, px) };
+            }
             // without a picture (yet) the sign tells what it is
-            return match (self.icons.get(&target, px), k.map(|k| k.glyph).or(web.then_some('\u{E774}'))) {
+            return match (i, k.map(|k| k.glyph).or(web.then_some('\u{E774}'))) {
                 (Some(i), _) => self.gfx.image(&i, b, alpha),
                 (None, Some(g)) => self.gfx.glyph(g, r, (size * 0.8).round().max(15.0), t.text.a(alpha)),
                 (None, None) => self.gfx.round(b.inset(size * 0.12, size * 0.12), size * 0.2, t.text.a(0.08)),
@@ -2637,20 +2657,29 @@ impl App {
         }
     }
 
+    /// The icon somebody chose; if there is none or it is gone, the one of the program.
+    fn draw_own(&mut self, icon: &str, target: &str, r: Rect, size: f32, t: &Theme) {
+        let own = crate::icons::own(icon);
+        if icon.is_empty() || self.icons.missing(&own, (size * self.gfx.scale).round().max(1.0) as u32) {
+            self.draw_icon(target, r, size, t);
+        } else {
+            self.draw_icon(&own, r, size, t);
+        }
+    }
     /// The icon of a pin: its own one, that of its program, or the first four of a folder.
     fn draw_pin(&mut self, c: &Cell, r: Rect, size: f32, t: &Theme) {
         match &c.what {
             What::App(a, _) => {
-                if c.icon.is_empty() { self.draw_icon(a, r, size, t) } else { self.draw_icon(&crate::icons::own(&c.icon), r, size, t) }
+                self.draw_own(&c.icon, a, r, size, t);
             }
             What::Stack(a) => {
                 let b = rc(r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0, size, size);
                 self.gfx.round(b, size * 0.24, t.text.a(0.14));
-                let v: Vec<String> = self.cfg.at(*a).map(|p| p.items.iter().take(4).map(|q| if q.icon.is_empty() { q.target.clone() } else { crate::icons::own(&q.icon) }).collect()).unwrap_or_default();
+                let v: Vec<(String, String)> = self.cfg.at(*a).map(|p| p.items.iter().take(4).map(|q| (q.icon.clone(), q.target.clone())).collect()).unwrap_or_default();
                 let (k, gap) = ((size * 0.36).floor(), size * 0.08);
                 let off = (size - 2.0 * k - gap) / 2.0;
                 for (i, s) in v.iter().enumerate() {
-                    self.draw_icon(s, rc(b.x + off + (i % 2) as f32 * (k + gap), b.y + off + (i / 2) as f32 * (k + gap), k, k), k, t);
+                    self.draw_own(&s.0, &s.1, rc(b.x + off + (i % 2) as f32 * (k + gap), b.y + off + (i / 2) as f32 * (k + gap), k, k), k, t);
                 }
             }
             _ => {}
@@ -2909,7 +2938,7 @@ pub fn when_names() -> [(When, &'static str); 6] {
         (When::Night, tr("22–5 Uhr zuerst", "First 10 pm–5 am")),
     ]
 }
-/// The page meant for this hour. Some(0): there are such pages, but none for now.
+/// The page meant for this hour.
 pub fn page_for(pages: &[Page], hour: u32, weekday: u32) -> Option<u32> {
     let fits = |w: When| match w {
         When::Never => false,
@@ -2919,10 +2948,17 @@ pub fn page_for(pages: &[Page], hour: u32, weekday: u32) -> Option<u32> {
         When::Morning => (5..10).contains(&hour),
         When::Night => !(5..22).contains(&hour),
     };
-    if pages.iter().all(|p| p.when == When::Never) {
-        return None;
-    }
-    Some(pages.iter().find(|p| fits(p.when)).map_or(0, |p| p.id))
+    pages.iter().find(|p| fits(p.when)).map(|p| p.id)
+}
+/// The page the menu opens with: the one meant for this hour (told apart), else the one used last.
+pub fn opening_page(c: &Config, last: u32, hour: u32, weekday: u32) -> (Option<u32>, u32) {
+    let meant = page_for(&c.pages, hour, weekday);
+    (meant, meant.unwrap_or(if c.last_page { last } else { 0 }))
+}
+/// The same for right now; the search bar has no pages.
+pub fn landing(c: &Config, last: u32) -> u32 {
+    let n = crate::widgets::now();
+    if c.layout == Layout::Compact { 0 } else { opening_page(c, last, n.hour, crate::widgets::weekday(n.date)).1 }
 }
 fn has_arrow(c: &Cell) -> bool {
     c.kind == Kind::Row && matches!(c.what, What::App(..) | What::Hit(Hit::App(_) | Hit::File(..)))
