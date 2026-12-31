@@ -209,6 +209,12 @@ pub const TABS: usize = 3;
 pub const WIDGETS: usize = 4;
 const PAD: f32 = 8.0;
 const BAR: f32 = 38.0;
+/// Room for a scroll bar.
+const BAR_W: f32 = 8.0;
+/// Close beside these lists stands something else: their scroll bar takes its room from them.
+fn bar_inside(l: Layout, p: usize) -> bool {
+    p == 2 || matches!(l, Layout::Slim | Layout::Columns)
+}
 
 impl App {
     fn row_h(&self) -> f32 {
@@ -258,6 +264,10 @@ impl App {
         let tile = ((rest - 200.0) / n).clamp(60.0, 88.0);
         let list = list.min((rest - n * tile).max(200.0));
         (list, tile, ((rest - list) / tile + 0.01).floor().clamp(1.0, n))
+    }
+    /// Height of the tiles beside the list: the icon and two lines below it.
+    fn tile_h(&self) -> f32 {
+        (self.cfg.icon as f32 + 52.0).max(88.0)
     }
     pub fn searching(&self) -> bool {
         !self.menu.q.is_empty()
@@ -362,7 +372,7 @@ impl App {
         let (widgets, wh) = match layout {
             Layout::Slim => self.plan_widgets(270.0 * wider, limit - 5.0 * row - 110.0),
             Layout::Columns => self.plan_widgets(300.0 * wider, limit - 5.0 * row - 150.0),
-            Layout::Tiles => self.plan_widgets(across * small - 10.0, limit - 2.0 * 88.0 - 90.0),
+            Layout::Tiles => self.plan_widgets(across * small - 10.0, limit - 2.0 * self.tile_h() - 90.0),
             Layout::Grid => self.plan_widgets((cols * tile).max(428.0), limit - 1.5 * cell - 230.0),
             Layout::Hub => self.plan_widgets((cols * tile).max(496.0), limit - 1.3 * cell - 260.0),
             Layout::Compact => (Vec::new(), 0.0),
@@ -609,6 +619,13 @@ impl App {
             let full = m.cells.iter().filter(|c| c.pane == p).map(|c| c.r.bottom() - m.panes[p].r.y).fold(0.0, f32::max);
             m.panes[p].full = if p < 3 { full } else { 0.0 };
             m.panes[p].at = keep[p].clamp(0.0, m.panes[p].max());
+            let k = m.panes[p];
+            if bar_inside(layout, p) && k.max() > 0.5 && k.r.w >= 60.0 {
+                let end = k.r.right() - BAR_W;
+                for c in m.cells.iter_mut().filter(|c| c.pane == p) {
+                    c.r.w = c.r.w.min(end - c.r.x);
+                }
+            }
         }
         // the same entry may stand elsewhere now, and another one in its place
         let now = |i: usize| {
@@ -756,7 +773,7 @@ impl App {
         let now = util::unix_now();
         let row = self.row_h();
         let mut y = self.end_of(pane);
-        let (cw, ch) = if self.cfg.layout == Layout::Tiles { (self.list_and_tile().1, 88.0) } else { (self.tile_w(), self.cfg.icon.max(32) as f32 + 58.0) };
+        let (cw, ch) = if self.cfg.layout == Layout::Tiles { (self.list_and_tile().1, self.tile_h()) } else { (self.tile_w(), self.cfg.icon.max(32) as f32 + 58.0) };
         let cols = ((w + 1.0) / cw).floor().max(1.0);
         let gx = if tiles { (w - cols * cw) / 2.0 } else { 0.0 };
         let (mut col, mut open) = (0.0, None);
@@ -1951,14 +1968,22 @@ impl App {
 
     // ------------------------------------------------------------ mouse
 
-    fn bar_rect(&self, p: usize) -> Option<(Rect, Rect)> {
+    /// The scroll bar of a list and the part of it to pull. Beside the list where there is room for it;
+    /// else inside, and the rows end before it (`build`).
+    pub fn bar_rect(&self, p: usize) -> Option<(Rect, Rect)> {
         let k = &self.menu.panes[p];
         if k.max() <= 0.5 || k.r.w < 60.0 {
             return None;
         }
-        let track = rc(k.r.right() - 8.0, k.r.y + 2.0, 8.0, k.r.h - 4.0);
+        let x = k.r.right() - if bar_inside(self.cfg.layout, p) { BAR_W } else { 0.0 };
+        let track = rc(x, k.r.y + 2.0, BAR_W, k.r.h - 4.0);
         let h = (track.h * k.r.h / k.full).max(28.0);
-        Some((track, rc(track.x, track.y + (track.h - h) * k.at / k.max(), 8.0, h)))
+        Some((track, rc(track.x, track.y + (track.h - h) * k.at / k.max(), BAR_W, h)))
+    }
+    /// The list below the pointer that scrolls; its bar belongs to it.
+    fn pane_to_scroll(&self, x: f32, y: f32) -> usize {
+        let p = (0..3).find(|p| self.menu.panes[*p].r.has(x, y) || self.bar_rect(*p).is_some_and(|b| b.0.has(x, y)));
+        p.filter(|p| self.menu.panes[*p].max() > 0.0).unwrap_or(0)
     }
 
     pub fn menu_mouse(&mut self, msg: u32, x: f32, y: f32) {
@@ -2129,7 +2154,7 @@ impl App {
             if !self.searching() {
                 self.menu.active = None;
             }
-            self.menu.swipe = (0..3).find(|p| self.menu.panes[*p].r.has(x, y)).filter(|p| self.menu.panes[*p].max() > 0.0).unwrap_or(0);
+            self.menu.swipe = self.pane_to_scroll(x, y);
         }
         let k = &mut self.menu.panes[self.menu.swipe];
         k.at = (k.at - d).clamp(0.0, k.max());
@@ -2139,7 +2164,7 @@ impl App {
         if self.menu.cells.iter().any(|c| c.what == What::Widget(Widget::Calendar) && c.r.has(x, y)) {
             return self.turn_month(if delta > 0.0 { -1 } else { 1 });
         }
-        let p = (0..3).find(|p| self.menu.panes[*p].r.has(x, y)).filter(|p| self.menu.panes[*p].max() > 0.0).unwrap_or(0);
+        let p = self.pane_to_scroll(x, y);
         let k = &mut self.menu.panes[p];
         let old = k.at;
         k.at = (k.at - delta * 72.0).clamp(0.0, k.max());
@@ -2904,6 +2929,10 @@ impl App {
             Spot::All if self.menu.all.w < 60.0 => (if self.menu.view == View::All { tr("Zurück", "Back") } else { tr("Alle Programme", "All programs") }).into(),
             _ => return,
         };
+        #[cfg(test)]
+        {
+            self.gfx.marks.borrow_mut().over = true;
+        }
         let r = self.spot_rect(s);
         let w = (self.gfx.width(&label, f(12.0)) + 20.0).min(self.menu.w - 60.0);
         let h = 26.0;

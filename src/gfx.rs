@@ -171,6 +171,9 @@ pub struct Gfx {
     ui: PCWSTR,
     icons: PCWSTR,
     sharp: bool,
+    /// what was drawn where, for the test that looks for overlaps
+    #[cfg(test)]
+    pub marks: std::cell::RefCell<crate::overlap::Marks>,
 }
 
 fn has_font(dw: &IDWriteFactory, name: PCWSTR) -> bool {
@@ -207,7 +210,7 @@ impl Gfx {
             let (rt, brush) = target(&fac)?;
             let ui = if has_font(&dw, w!("Segoe UI Variable Text")) { w!("Segoe UI Variable Text") } else { w!("Segoe UI") };
             let icons = if has_font(&dw, w!("Segoe Fluent Icons")) { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") };
-            Ok(Gfx { fac, dw, rt, brush, fonts: HashMap::new(), pics: HashMap::new(), frame: 0, scale: 1.0, ui, icons, sharp: false })
+            Ok(Gfx { fac, dw, rt, brush, fonts: HashMap::new(), pics: HashMap::new(), frame: 0, scale: 1.0, ui, icons, sharp: false, #[cfg(test)] marks: Default::default() })
         }
     }
 
@@ -225,6 +228,8 @@ impl Gfx {
             self.scale = scale;
             self.sharp = sharp;
             self.frame += 1;
+            #[cfg(test)]
+            self.marks.borrow_mut().begin();
             self.rt.SetDpi(96.0 * scale, 96.0 * scale);
             self.rt.SetTextAntialiasMode(if sharp { D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE } else { D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE });
             self.rt.BeginDraw();
@@ -276,18 +281,34 @@ impl Gfx {
         1.0 / self.scale
     }
     pub fn fill(&self, r: Rect, c: Color) {
+        #[cfg(test)]
+        if self.marks.borrow_mut().shape(r, c.1) {
+            return;
+        }
         unsafe { self.rt.FillRectangle(&r.d2d(), self.b(c)) }
     }
     pub fn round(&self, r: Rect, rad: f32, c: Color) {
+        #[cfg(test)]
+        if self.marks.borrow_mut().shape(r, c.1) {
+            return;
+        }
         let rad = rad.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
         unsafe { self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: rad, radiusY: rad }, self.b(c)) }
     }
     pub fn frame(&self, r: Rect, rad: f32, c: Color, w: f32) {
+        #[cfg(test)]
+        if self.marks.borrow_mut().shape(r, c.1) {
+            return;
+        }
         let i = r.inset(w / 2.0, w / 2.0);
         let rad = (rad - w / 2.0).min(i.w / 2.0).min(i.h / 2.0).max(0.0);
         unsafe { self.rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: i.d2d(), radiusX: rad, radiusY: rad }, self.b(c), w, None) }
     }
     pub fn dot(&self, x: f32, y: f32, r: f32, c: Color) {
+        #[cfg(test)]
+        if self.marks.borrow_mut().shape(rc(x - r, y - r, 2.0 * r, 2.0 * r), c.1) {
+            return;
+        }
         unsafe { self.rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: r, radiusY: r }, self.b(c)) }
     }
     pub fn circle(&self, x: f32, y: f32, r: f32, c: Color, w: f32) {
@@ -330,9 +351,13 @@ impl Gfx {
         self.fill(rc(x, self.snap(y), w, self.px()), c);
     }
     pub fn clip(&self, r: Rect) {
+        #[cfg(test)]
+        self.marks.borrow_mut().clips.push(r);
         unsafe { self.rt.PushAxisAlignedClip(&r.d2d(), D2D1_ANTIALIAS_MODE_ALIASED) }
     }
     pub fn unclip(&self) {
+        #[cfg(test)]
+        self.marks.borrow_mut().clips.pop();
         unsafe { self.rt.PopAxisAlignedClip() }
     }
 
@@ -378,6 +403,13 @@ impl Gfx {
         if r.w <= 0.0 || s.is_empty() {
             return;
         }
+        #[cfg(test)]
+        {
+            let m = self.measure(s, k, if k.wrap { r.w } else { 10_000.0 });
+            if self.marks.borrow_mut().text(s, r, m, k.wrap, al) {
+                return;
+            }
+        }
         if let Some(t) = self.font(k, al) {
             let u: Vec<u16> = s.encode_utf16().collect();
             unsafe { self.rt.DrawText(&u, &t, &r.d2d(), self.b(c), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL) }
@@ -385,6 +417,10 @@ impl Gfx {
     }
     /// A sign of Windows' icon font in the middle of the rectangle.
     pub fn glyph(&mut self, g: char, r: Rect, size: f32, c: Color) {
+        #[cfg(test)]
+        if self.marks.borrow_mut().sign(g, r, size) {
+            return;
+        }
         let k = Fnt { glyph: true, ..f(size) };
         if let Some(t) = self.font(k, Al::C) {
             let mut b = [0u16; 2];
@@ -432,6 +468,10 @@ impl Gfx {
     /// Draws a picture. At its own size it lands on whole pixels, untouched.
     pub fn image(&mut self, i: &Img, r: Rect, alpha: f32) {
         if i.w == 0 || i.h == 0 || i.px.len() < (i.w * i.h) as usize {
+            return;
+        }
+        #[cfg(test)]
+        if self.marks.borrow_mut().picture(r) {
             return;
         }
         let f = self.frame;

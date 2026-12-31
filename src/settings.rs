@@ -114,8 +114,8 @@ pub struct Set {
     pub w: f32,
     pub hgt: f32,
     pub page: usize,
-    at: f32,
-    full: f32,
+    pub at: f32,
+    pub full: f32,
     hot: Vec<(Rect, Hot)>,
     /// for screen readers: what each of them is called
     names: Vec<Word>,
@@ -138,7 +138,7 @@ pub struct Set {
     ring: (usize, Rect),
     note: String,
     mouse: (f32, f32),
-    find: String,
+    pub find: String,
     /// the next keys pressed become the shortcut of this
     pub grab: Option<String>,
     /// the field being typed in
@@ -152,7 +152,7 @@ pub struct Set {
     /// what is playing was asked for the preview
     pub asked_song: bool,
     /// the entry of the side bar being changed, by its target
-    open: String,
+    pub open: String,
     opened: Option<std::time::Instant>,
     /// what kind of sign is looked for
     sign: String,
@@ -1715,19 +1715,21 @@ impl App {
         let n = crate::taskbar::symbol_px((44.0 * self.gfx.scale) as i32, crate::taskbar::share(look.size), look.picture.as_deref());
         let names = [tr("Normal", "Normal"), tr("Maus darüber", "Pointed at"), tr("Geöffnet", "Open")];
         let step = r.w / 3.0;
+        // a narrow window needs the room for the words
+        let (edge, gap) = if step < 150.0 { (8.0, 8.0) } else { (16.0, 10.0) };
         for (i, name) in names.into_iter().enumerate() {
             let img = match &look.picture {
                 Some(p) if look.style == Style::Image => symbol::from_picture(p, i as u32, n),
                 _ => symbol::render(look.style, i as f32, n, look.color.unwrap_or(ink.0)),
             };
             let d = n as f32 / self.gfx.scale;
-            let x = r.x + step * i as f32 + 16.0;
+            let x = r.x + step * i as f32 + edge;
             let b = rc(x, r.y + 5.0, 34.0, 34.0);
             if i > 0 {
                 self.gfx.round(b, 5.0, ink.a(0.09));
             }
             self.gfx.image(&img, rc(b.x + (34.0 - d) / 2.0, b.y + (34.0 - d) / 2.0, d, d), k);
-            self.gfx.text(name, rc(b.right() + 10.0, r.y, step - 64.0, r.h), f(12.0), ink.a(0.75 * k), Al::L);
+            self.gfx.text(name, rc(b.right() + gap, r.y, step - 38.0 - edge - gap, r.h), f(12.0), ink.a(0.75 * k), Al::L);
         }
     }
 

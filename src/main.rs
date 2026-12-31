@@ -14,6 +14,8 @@ mod looks;
 mod menu;
 mod net;
 mod opened;
+#[cfg(test)]
+mod overlap;
 mod peek;
 mod pictures;
 mod player;
