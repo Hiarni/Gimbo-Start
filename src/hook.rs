@@ -402,6 +402,12 @@ pub fn ours() -> bool {
 pub fn more_to_come() -> bool {
     unsafe { GetTickCount64() }.saturating_sub(HEARD.load(Relaxed)) <= Blind::LONG
 }
+/// What to do with the message that Windows' menu is open. `start`: it is in front. `more`: see
+/// `more_to_come`. `round`: how often it was put off already. None: once more in a moment.
+pub fn follow(start: bool, more: bool, round: isize) -> Option<bool> {
+    // the first time always: the message that knows more may be waiting behind this one
+    if round == 0 || round < 10 && (more || !start) { None } else { Some(start) }
+}
 /// One press of the key can be told twice: when Windows' menu took the focus (`early`) and when it
 /// was open, in any order. `last`: how long ago ours was opened or closed for such a message, and for
 /// which. True: this one is new.
@@ -564,6 +570,16 @@ mod tests {
         // two quick presses, and one much later
         assert_eq!(run(&[(true, 0), (true, 250)]), 2);
         assert_eq!(run(&[(false, 0), (false, 900)]), 2);
+    }
+    #[test]
+    fn late_message_waits_for_the_one_that_knows_more() {
+        assert_eq!(follow(true, false, 0), None);
+        assert_eq!(follow(true, true, 3), None);
+        assert_eq!(follow(false, false, 3), None);
+        assert_eq!(follow(true, false, 1), Some(true));
+        // not for ever
+        assert_eq!(follow(true, true, 10), Some(true));
+        assert_eq!(follow(false, true, 10), Some(false));
     }
     #[test]
     fn our_own_rights_are_not_above_us() {

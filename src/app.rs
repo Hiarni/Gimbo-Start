@@ -1745,19 +1745,22 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 // (or somebody clicked Windows' button on a screen where it was left alone)
                 let meant = peek(|a| a.cfg.button && a.cfg.win_key && (a.cfg.button_all || !crate::taskbar::on_other_bar()));
                 if meant == Some(true) && hook::ours() {
-                    if hook::is_start(&hook::front_program()) && !(hook::more_to_come() && l.0 < 10) {
-                        hook::close_native();
-                        // Windows may have dropped the hook
-                        hook::renew();
-                        if peek(|a| hook::new_press(a.told(), false)) == Some(true) {
-                            toggle(None);
-                            hurry();
-                            peek(|a| a.told = Some((false, Instant::now())));
+                    match hook::follow(hook::is_start(&hook::front_program()), hook::more_to_come(), l.0) {
+                        Some(true) => {
+                            hook::close_native();
+                            // Windows may have dropped the hook
+                            hook::renew();
+                            if peek(|a| hook::new_press(a.told(), false)) == Some(true) {
+                                toggle(None);
+                                hurry();
+                                peek(|a| a.told = Some((false, Instant::now())));
+                            }
                         }
-                    } else if l.0 < 10 {
-                        // it says so before it has the focus
-                        SetTimer(Some(h), T_NATIVE, 20, None);
-                        peek(|a| a.native = l.0 + 1);
+                        None => {
+                            SetTimer(Some(h), T_NATIVE, 20, None);
+                            peek(|a| a.native = l.0 + 1);
+                        }
+                        Some(false) => {}
                     }
                 }
             }
