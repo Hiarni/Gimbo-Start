@@ -327,6 +327,11 @@ impl App {
                 self.undo.remove(0);
             }
         }
+        // a page that is gone was not left open: another one may get its number
+        if self.usage.page != 0 && !self.cfg.pages.iter().any(|p| p.id == self.usage.page) {
+            self.usage.page = 0;
+            self.fx.push(Fx::SaveUsage);
+        }
         self.note_names();
         self.fx.push(Fx::SaveConfig);
         self.fx.push(Fx::Apply);
@@ -388,7 +393,17 @@ impl App {
     }
     /// Taking back an earlier change leaves the quiet ones since then alone.
     pub fn keep_quiet(&mut self) {
-        let was = std::mem::replace(&mut self.kept, keep_of(&self.cfg)).2;
+        let (_, side, was) = std::mem::replace(&mut self.kept, keep_of(&self.cfg));
+        // the same for the name of an entry of the side bar
+        for n in self.cfg.side.iter().filter(|n| !n.is_line()) {
+            let Some(old) = side.iter().find(|s| s.target == n.target).map(|s| &s.name).filter(|o| **o != n.name) else { continue };
+            for (_, side, _) in self.undo.iter_mut().rev() {
+                match side.iter_mut().find(|s| s.target == n.target && s.name == *old) {
+                    Some(s) => s.name = n.name.clone(),
+                    None => break,
+                }
+            }
+        }
         // a name that was just typed: back to where the page got the one before
         for n in &self.cfg.pages {
             let Some(old) = was.iter().find(|p| p.id == n.id).map(|p| &p.name).filter(|o| **o != n.name) else { continue };
@@ -1280,7 +1295,7 @@ pub fn hide() {
         a.finish_rename(true);
         a.menu.shown = false;
         // (a page that came by the hour was not chosen)
-        let page = if a.menu.meant == Some(a.menu.page) { a.usage.page } else { a.menu.page };
+        let page = if a.menu.meant == Some(a.menu.page) || a.cfg.layout == Layout::Compact { a.usage.page } else { a.page() };
         let left = (page, a.menu.view == View::All);
         if (a.usage.page, a.usage.all) != left {
             (a.usage.page, a.usage.all) = left;
@@ -2445,6 +2460,84 @@ mod tests {
         assert!(!has(&a, PowerDo::Shutdown) && has(&a, PowerDo::Restart));
         a.cfg.power_hide = vec![PowerDo::Lock, PowerDo::SignOut, PowerDo::Sleep, PowerDo::Hibernate, PowerDo::Restart, PowerDo::Shutdown];
         assert!(has(&a, PowerDo::Shutdown));
+    }
+    #[test]
+    fn what_is_hidden_is_still_to_be_had() {
+        let mut a = demo(14);
+        a.build();
+        let has = |a: &App, f: fn(&Act) -> bool| a.popup.items.iter().any(|i| f(&i.act));
+        a.menu_key(VK_APPS);
+        assert!(!a.popup.items.is_empty() && !has(&a, |x| matches!(x, Act::AllApps | Act::PowerMenu)), "they have buttons");
+        (a.cfg.all_button, a.cfg.power_button, a.cfg.side_bar, a.cfg.page_button) = (false, false, false, false);
+        a.cfg.add_page("Eins");
+        a.build();
+        for down in [false, true] {
+            // nothing chosen, or a program
+            a.menu.active = a.menu.cells.iter().position(|c| down && matches!(c.what, What::App(..))).map(crate::menu::Spot::Cell);
+            a.menu_key(VK_APPS);
+            assert!(has(&a, |x| matches!(x, Act::AllApps)) && has(&a, |x| matches!(x, Act::PowerMenu)), "{down}");
+            assert!(!has(&a, |x| matches!(x, Act::SideAdd(_))), "the bar is not seen");
+            assert_eq!(has(&a, |x| matches!(x, Act::PageNew)), !down);
+        }
+    }
+    #[test]
+    fn a_typed_name_survives_taking_back() {
+        let mut a = demo(2);
+        a.do_act(Act::Pin("demo!9".into()));
+        a.cfg.side[0].name = "Neu".into();
+        a.keep_quiet();
+        a.changed();
+        a.do_act(Act::Undo);
+        assert!(a.cfg.side[0].name == "Neu" && a.cfg.all_pins().count() == 2);
+    }
+    #[test]
+    fn a_new_page_is_not_the_one_left_open() {
+        let mut a = demo(1);
+        a.cfg.add_page("Eins");
+        let id = a.cfg.pages[0].id;
+        a.usage.page = id;
+        a.changed();
+        assert_eq!(a.usage.page, id);
+        a.do_act(Act::PageRemove(id));
+        assert_eq!(a.usage.page, 0);
+        a.cfg.add_page("Zwei");
+        a.changed();
+        assert!(a.cfg.pages[0].id == id && a.usage.page == 0);
+    }
+    #[test]
+    fn tiles_fit_on_the_screen() {
+        for wide in [1024.0, 1280.0, 1920.0] {
+            for width in [90, 100, 180] {
+                for names in [false, true] {
+                    let mut a = demo(30);
+                    a.menu.wide = wide;
+                    (a.cfg.layout, a.cfg.columns, a.cfg.width, a.cfg.side_names) = (Layout::Tiles, 10, width, names);
+                    a.build();
+                    assert!(a.menu.w <= wide, "{wide} {width} {names}: {}", a.menu.w);
+                    assert!(a.menu.panes[0].r.w >= 199.0);
+                }
+            }
+        }
+    }
+    #[test]
+    fn the_chosen_hit_stays_in_sight() {
+        let mut a = demo(0);
+        a.menu.shown = true;
+        a.apps = (0..6).map(|i| apps::App { target: format!("f{i}.lnk"), name: format!("Feuer {i}"), key: format!("feuer {i}"), folder: String::new(), aumid: String::new() }).collect();
+        a.cfg.find_order = vec![Part::Settings, Part::Files, Part::Apps, Part::Install, Part::Web];
+        (a.cfg.find_settings, a.cfg.find_web) = (false, false);
+        a.menu.q = Field::with("feuer");
+        a.build();
+        a.menu.active = a.menu.cells.iter().position(|c| c.pane == 0 && matches!(c.what, What::Hit(_))).map(crate::menu::Spot::Cell);
+        let what = |a: &App| a.active_cell().map(|c| c.what.clone());
+        let was = what(&a);
+        for i in 0..30 {
+            a.finder.files.lock().unwrap().list.push(search::File { path: format!("C:\\x\\feuer{i}.txt").into(), key: format!("feuer{i}.txt"), dir: false, size: 1, changed: 1 });
+        }
+        a.more_files();
+        assert_eq!(what(&a), was);
+        let (r, p) = (a.spot_rect(a.menu.active.unwrap()), a.menu.panes[0].r);
+        assert!(r.y > p.y - 1.0 && r.bottom() < p.bottom() + 1.0 && a.menu.panes[0].at > 0.0, "{r:?} {p:?}");
     }
     #[test]
     fn hits_in_the_wanted_order_and_number() {

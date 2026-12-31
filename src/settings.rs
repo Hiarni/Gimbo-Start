@@ -153,6 +153,7 @@ pub struct Set {
     pub asked_song: bool,
     /// the entry of the side bar being changed, by its target
     open: String,
+    opened: Option<std::time::Instant>,
     /// what kind of sign is looked for
     sign: String,
     /// a web site about to be added
@@ -258,6 +259,13 @@ pub fn layouts() -> Vec<(Layout, char, &'static str)> {
     ]
 }
 /// Ready looks of the side bar: how the icons stand there, and in what colour.
+/// They are about the plain signs, so those are switched on with them.
+fn rail_act(x: (Form, SideTone)) -> Act {
+    Act::set(move |c| (c.side_form, c.side_tone, c.mono_icons) = (x.0, x.1, true))
+}
+fn rail_on(c: &Config, x: (Form, SideTone)) -> bool {
+    c.mono_icons && (c.side_form, c.side_tone) == x
+}
 const RAILS: [(Form, SideTone); 6] = [(Form::Plain, SideTone::Text), (Form::Plain, SideTone::Accent), (Form::Plain, SideTone::Colourful), (Form::Tint, SideTone::Colourful), (Form::Tile, SideTone::Colourful), (Form::Circle, SideTone::Colourful)];
 fn rail_name(i: usize) -> &'static str {
     [tr("Fein", "Fine"), tr("Akzent", "Accent"), tr("Bunt", "Colourful"), tr("Hauch", "Tinted"), tr("Kacheln", "Tiles"), tr("Kreise", "Circles")][i]
@@ -547,8 +555,9 @@ impl App {
                     look.push(row('\u{E8A9}', tr("Symbolleiste zeigen", "Show the side bar"), tr("Sie ist gerade ausgeblendet", "It is hidden at the moment"), toggle(false, |c, v| c.side_bar = v)));
                 }
                 look.push(row('\u{E790}', tr("Mit einem Klick", "With one click"), tr("Gilt für alle Einträge ohne eigene Farbe oder Form", "For all entries without a colour or shape of their own"), Ctl::Rails));
-                look.push(row(' ', tr("Form", "Shape"), "", seg(Some(c.side_form), &forms(false), |c, v| c.side_form = v.unwrap_or_default())).of(true));
-                look.push(row(' ', tr("Farbe", "Colour"), "", seg(c.side_tone, &[(SideTone::Text, tr("Wie die Schrift", "As the text")), (SideTone::Accent, tr("Akzent", "Accent")), (SideTone::Colourful, tr("Bunt", "Colourful")), (SideTone::Custom, tr("Eigene", "Own"))], |c, v| c.side_tone = v)).of(true));
+                let only = if c.mono_icons { "" } else { tr("Nur für schlichte Symbole", "Only for plain icons") };
+                look.push(row(' ', tr("Form", "Shape"), only, seg(Some(c.side_form), &forms(false), |c, v| c.side_form = v.unwrap_or_default())).of(true));
+                look.push(row(' ', tr("Farbe", "Colour"), only, seg(c.side_tone, &[(SideTone::Text, tr("Wie die Schrift", "As the text")), (SideTone::Accent, tr("Akzent", "Accent")), (SideTone::Colourful, tr("Bunt", "Colourful")), (SideTone::Custom, tr("Eigene", "Own"))], |c, v| c.side_tone = v)).of(true));
                 if c.side_tone == SideTone::Custom {
                     look.push(row(' ', tr("Eigene Farbe", "Own colour"), "", Ctl::Colours(Some(c.side_color), false, Rc::new(|c, v| c.side_color = v.unwrap_or(c.side_color)), Paint::Bar)).of(true));
                 }
@@ -585,7 +594,7 @@ impl App {
                     let t = s.target.clone();
                     v.push(row(' ', tr("Name", "Name"), "", Ctl::Texts(vec![(Txt::Side(i), s.name.clone(), "", 220.0)], vec![])).of(true));
                     let mut b = vec![button(tr("Eigenes Bild …", "Own picture …"), Do::SideIcon(i, t.clone(), false)), button(tr("Von einem Programm …", "From a program …"), Do::SideIcon(i, t.clone(), true))];
-                    if known::find(&t).is_some() {
+                    if known::find(&t).is_some_and(|k| !crate::menu::known_icon(k).is_empty()) {
                         b.push((tr("Original", "Original").into(), Act::side(i, s, |s| { s.glyph.clear(); s.icon = ORIGINAL.into() }), s.icon == ORIGINAL));
                     }
                     if s.is_own() {
@@ -910,7 +919,7 @@ impl App {
                     Swatch::Own(_) => one(tr("Eigene Farbe", "Own colour"), on),
                 })
                 .collect(),
-            Ctl::Rails => (0..RAILS.len()).map(|i| one(rail_name(i), (self.cfg.side_form, self.cfg.side_tone) == RAILS[i])).collect(),
+            Ctl::Rails => (0..RAILS.len()).map(|i| one(rail_name(i), rail_on(&self.cfg, RAILS[i]))).collect(),
             Ctl::Signs(_, _, now, v) => v.iter().flat_map(|g| &g.1).map(|c| one(&crate::signs::name(*c), *now == Some(*c))).collect(),
             Ctl::Bar | Ctl::None => Vec::new(),
         }
@@ -1081,9 +1090,10 @@ impl App {
         }
         self.set.ring = self.set.focus.and_then(|i| self.set.hot.get(i)).map_or((0, Rect::default()), |h| (self.set.hot.len(), h.0));
         if let Some(n) = self.set.seek.take() {
-            // the entry asked for from the menu
-            if let Some(e) = self.set.entries.iter().find(|e| e.1 == n.max(0) as usize) {
-                let at = (e.0.y + self.set.at - if n < 0 { 190.0 } else { 60.0 }).clamp(0.0, max);
+            // the entry asked for from the menu, or where to add one
+            let add = self.set.hot.iter().find(|h| matches!(h.1, Hot::Act(Act::Do(Do::AddFile)))).map(|h| h.0.y - 110.0).filter(|_| n < 0);
+            if let Some(y) = add.or_else(|| self.set.entries.iter().find(|e| e.1 == n.max(0) as usize).map(|e| e.0.y - 60.0)) {
+                let at = (y + self.set.at).clamp(0.0, max);
                 if at != self.set.at {
                     self.set.at = at;
                     self.repaint_set();
@@ -1230,7 +1240,7 @@ impl App {
             }
             Ctl::Layouts => layouts().into_iter().for_each(|(l, ..)| add(Hot::Act(Act::set(move |c| c.layout = l)))),
             Ctl::Designs => (0..crate::looks::designs().len()).for_each(|i| add(Hot::Act(Act::Design(Some(i))))),
-            Ctl::Rails => RAILS.into_iter().for_each(|x| add(Hot::Act(Act::set(move |c| (c.side_form, c.side_tone) = x)))),
+            Ctl::Rails => RAILS.into_iter().for_each(|x| add(Hot::Act(rail_act(x)))),
             Ctl::Signs(i, t, _, v) => v.iter().flat_map(|g| &g.1).for_each(|c| add(Hot::Act(sign_act(*i, t, *c)))),
             Ctl::Styles => STYLES.into_iter().for_each(|s| add(Hot::Act(Act::set(move |c| c.button_style = s)))),
             Ctl::Slide(v, min, max, step, _, set) => add(Hot::Slide { v: *v, min: *min, max: *max, step: *step, set: set.clone() }),
@@ -1512,8 +1522,8 @@ impl App {
                 let now = (self.cfg.side_form, self.cfg.side_tone);
                 for (i, x) in RAILS.into_iter().enumerate() {
                     let p = rc(at.x + (i % cols) as f32 * 100.0, at.y + (i / cols) as f32 * 84.0, 92.0, 76.0);
-                    let on = now == x;
-                    let (over, _) = self.hot(p, Hot::Act(Act::set(move |c| (c.side_form, c.side_tone) = x)), r.dim);
+                    let on = rail_on(&self.cfg, x);
+                    let (over, _) = self.hot(p, Hot::Act(rail_act(x)), r.dim);
                     self.gfx.round(p, 8.0, if over || on { t.press } else { t.hover });
                     if on {
                         self.gfx.frame(p, 8.0, t.link, 1.8);
@@ -1898,7 +1908,7 @@ impl App {
     }
     fn begin_edit(&mut self, id: Txt, now: &str) {
         let mut e = Field::with(now);
-        e.long = matches!(id, Txt::Url(_));
+        e.long = matches!(id, Txt::Url(_) | Txt::Site);
         self.set.before = now.into();
         self.set.edit = Some((id, e));
     }
@@ -2186,7 +2196,9 @@ fn site(s: &str) -> Option<String> {
     let s = s.trim();
     let u = if crate::menu::web_address(s).is_some() { s.to_string() } else if s.contains("://") { return None } else { format!("https://{s}") };
     let host = crate::menu::web_address(&u)?.split(['/', '?', '#']).next().unwrap_or_default().to_string();
-    (!u.contains(char::is_whitespace) && (host.contains('.') && !host.starts_with('.') && !host.ends_with('.') || host.starts_with("localhost"))).then_some(u)
+    // a single word may be the name of a computer at home, but only when it is said to be an address
+    let full = s.contains("://") && !host.starts_with(':');
+    (!u.contains(char::is_whitespace) && !host.is_empty() && !host.starts_with('.') && (full || host.contains('.') && !host.ends_with('.') || host.starts_with("localhost"))).then_some(u)
 }
 /// side of a sign to choose, with the gap to the next
 const SIGN: f32 = 40.0;
@@ -2589,7 +2601,11 @@ pub fn perform(d: Do) {
                 if let Some(u) = site(&a.set.site) {
                     a.set.site.clear();
                     a.set.edit = None;
-                    a.do_act(Act::SideAdd(u));
+                    // there already: that one is shown
+                    match a.cfg.side.iter().position(|s| s.target.eq_ignore_ascii_case(&u)) {
+                        Some(i) => a.open_entry(i),
+                        None => a.do_act(Act::SideAdd(u)),
+                    }
                     a.repaint_set();
                 }
             });
@@ -2616,7 +2632,22 @@ pub fn perform(d: Do) {
         }
         Do::SideOpen(t) => {
             app::with(|a| {
-                a.set.open = if a.set.open == t { String::new() } else { t };
+                let twice = std::time::Duration::from_millis(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u64);
+                if !a.set.find.is_empty() {
+                    // among the hits of the search there is no room for it: on its own page
+                    a.set.find.clear();
+                    a.set.page = 3;
+                    a.set.seek = a.cfg.side.iter().position(|s| s.target == t).map(|i| i as i32);
+                    a.set.open = t;
+                } else if a.set.open != t {
+                    a.set.open = t;
+                } else if a.set.opened.is_some_and(|o| o.elapsed() < twice) {
+                    // the second click of a double one
+                    return;
+                } else {
+                    a.set.open.clear();
+                }
+                a.set.opened = Some(std::time::Instant::now());
                 a.set.sign.clear();
                 a.set.edit = None;
                 a.repaint_set();
@@ -2997,11 +3028,37 @@ mod tests {
         let now: Vec<String> = a.cfg.side.iter().map(|s| s.target.clone()).collect();
         assert_eq!([&now[0], &now[1], &now[2]], [&was[1], &was[0], &was[2]]);
         assert!(a.set.carry.is_none());
-        // starting afresh keeps what was hidden
-        a.cfg.hidden = vec!["x.lnk".into()];
         assert_eq!(site("example.org/a").as_deref(), Some("https://example.org/a"));
-        for (t, ok) in [("http://localhost:80", true), ("https://a.b", true), ("", false), ("wort", false), ("https://", false), ("a b.de", false), ("file:///c:/x", false), ("javascript:alert(1)", false), (".de", false)] {
+        for (t, ok) in [("http://localhost:80", true), ("https://a.b", true), ("", false), ("wort", false), ("https://", false), ("http://nas:5000", true), ("http://[::1]:80/", true), ("https://?a", false), ("a b.de", false), ("file:///c:/x", false), ("javascript:alert(1)", false), (".de", false)] {
             assert_eq!(site(t).is_some(), ok, "{t}");
+        }
+    }
+    #[test]
+    fn styles_and_adding_in_the_settings() {
+        let (mut a, s) = window(1064.0, 721.0);
+        a.set.page = 3;
+        // a ready style shows itself in every entry
+        a.cfg.mono_icons = false;
+        a.do_act(rail_act(RAILS[4]));
+        assert!(a.cfg.mono_icons && rail_on(&a.cfg, RAILS[4]) && !rail_on(&a.cfg, RAILS[3]));
+        // where something can be added is in sight
+        a.set.seek = Some(-1);
+        a.draw_set(&s);
+        a.draw_set(&s);
+        let add = a.set.hot.iter().find(|h| matches!(h.1, Hot::Act(Act::Do(Do::AddFile)))).unwrap().0;
+        assert!(add.y > 60.0 && add.bottom() < 721.0, "{add:?}");
+        // a long address in one piece
+        a.begin_edit(Txt::Site, "");
+        let long = format!("https://a.b/{}", "x".repeat(900));
+        a.set.edit.as_mut().unwrap().1.insert(&long);
+        a.typed_in();
+        assert_eq!(a.set.site, long);
+        // Windows has no coloured picture of its settings
+        let i = a.cfg.side.iter().position(|s| s.target == "known:settings").unwrap();
+        for (i, there) in [(i, false), (0, true)] {
+            a.open_entry(i);
+            let own = a.rows_of(3).into_iter().flat_map(|g| g.1).any(|r| matches!(&r.ctl, Ctl::Buttons(v) if v.iter().any(|b| b.0 == "Original")));
+            assert_eq!(own, there, "{:?}", a.cfg.side[i].target);
         }
     }
     #[test]

@@ -412,7 +412,8 @@ impl Config {
             b.key = b.key.trim().trim_start_matches('!').split_whitespace().next().unwrap_or("").to_lowercase();
         }
         self.bangs.truncate(50);
-        self.side.retain(|p| !p.target.is_empty());
+        let mut seen: Vec<String> = Vec::new();
+        self.side.retain(|p| p.is_line() || !p.target.is_empty() && { let t = p.target.to_lowercase(); !seen.contains(&t) && { seen.push(t); true } });
         self.side.truncate(MAX_SIDE);
         for s in &mut self.side {
             // one sign of the font, nothing else
@@ -953,6 +954,10 @@ mod tests {
         assert!(c.side_bar && c.power_button && c.all_button && !c.wheel_volume && !c.hover_open && !c.power_ask && !c.side_names && c.hidden.is_empty());
         assert_eq!((c.row_gap, c.width, c.side_gap, c.find_count, c.side_form, c.side_tone), (0, 100, 0, 8, Form::Plain, SideTone::Text));
         assert_eq!(c.find_order, Part::ALL);
+        // the same place twice, but as many lines as wanted
+        c.side = ["known:music", "-", "KNOWN:music", "-"].map(|t| Side { target: t.into(), ..Default::default() }).to_vec();
+        c.tidy();
+        assert_eq!(c.side.len(), 3);
         // values from somewhere else
         (c.width, c.side_size, c.hover_ms, c.find_count, c.find_order) = (9999, 0, 0, 0, vec![Part::Web, Part::Web]);
         c.tidy();

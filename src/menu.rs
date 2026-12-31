@@ -247,6 +247,16 @@ impl App {
         let w = 100.0 * self.cfg.width as f32 / 100.0;
         if self.menu.wide > 0.0 { w.min((self.menu.wide - 60.0) / self.cfg.columns as f32).max(60.0) } else { w }
     }
+    /// The same for list and tiles side by side: width of the list, and of a tile.
+    fn list_and_tile(&self) -> (f32, f32) {
+        let list = 262.0 * self.cfg.width as f32 / 100.0;
+        if self.menu.wide <= 0.0 {
+            return (list, 88.0);
+        }
+        let (rest, n) = (self.menu.wide - 42.0 - if self.side_named() { 160.0 } else { 48.0 }, self.cfg.columns as f32);
+        let tile = ((rest - 200.0) / n).clamp(60.0, 88.0);
+        (list.min((rest - n * tile).max(200.0)), tile)
+    }
     pub fn searching(&self) -> bool {
         !self.menu.q.is_empty()
     }
@@ -342,10 +352,11 @@ impl App {
         let cell = self.cfg.icon.max(32) as f32 + 58.0;
         let cols = self.cfg.columns as f32;
         let tile = self.tile_w();
+        let (list, small) = self.list_and_tile();
         let (widgets, wh) = match layout {
             Layout::Slim => self.plan_widgets(270.0 * wider, limit - 5.0 * row - 110.0),
             Layout::Columns => self.plan_widgets(300.0 * wider, limit - 5.0 * row - 150.0),
-            Layout::Tiles => self.plan_widgets(cols * 88.0 - 10.0, limit - 2.0 * 88.0 - 90.0),
+            Layout::Tiles => self.plan_widgets(cols * small - 10.0, limit - 2.0 * 88.0 - 90.0),
             Layout::Grid => self.plan_widgets((cols * tile).max(428.0), limit - 1.5 * cell - 230.0),
             Layout::Hub => self.plan_widgets((cols * tile).max(496.0), limit - 1.3 * cell - 260.0),
             Layout::Compact => (Vec::new(), 0.0),
@@ -502,14 +513,13 @@ impl App {
                 m.panes[2].r = if has_side { p } else { empty };
             }
             Layout::Tiles => {
-                let list = 262.0 * wider;
                 let rail = if !(has_side || c.power_button || room > 0.0) { 0.0 } else if named { 160.0 } else { 48.0 };
-                m.w = rail + 10.0 + list + 14.0 + cols * 88.0 + 10.0;
+                m.w = rail + 10.0 + list + 14.0 + cols * small + 10.0;
                 m.hgt = (c.rows as f32 * row + 3.0 * PAD + BAR).max(560.0 + (wh + th) * 0.6).min(limit);
                 let x = rail + 10.0;
                 m.search = rc(x, if top { 10.0 } else { m.hgt - 10.0 - BAR }, list, BAR);
                 m.panes[0].r = if away { rc(x, 10.0, list, m.hgt - 20.0) } else { rc(x, if top { 10.0 + BAR + 8.0 } else { 10.0 }, list, m.hgt - 28.0 - BAR) };
-                m.panes[1].r = rc(x + list + 14.0, 10.0, cols * 88.0, m.hgt - 20.0);
+                m.panes[1].r = rc(x + list + 14.0, 10.0, cols * small, m.hgt - 20.0);
                 let low = m.hgt - 10.0 - if c.power_button { 38.0 } else { 0.0 };
                 if c.power_button {
                     m.power = rc(5.0, low, rail - 10.0, 38.0);
@@ -740,7 +750,7 @@ impl App {
         let now = util::unix_now();
         let row = self.row_h();
         let mut y = self.end_of(pane);
-        let (cw, ch) = if self.cfg.layout == Layout::Tiles { (88.0, 88.0) } else { (self.tile_w(), self.cfg.icon.max(32) as f32 + 58.0) };
+        let (cw, ch) = if self.cfg.layout == Layout::Tiles { (self.list_and_tile().1, 88.0) } else { (self.tile_w(), self.cfg.icon.max(32) as f32 + 58.0) };
         let cols = ((w + 1.0) / cw).floor().max(1.0);
         let gx = if tiles { (w - cols * cw) / 2.0 } else { 0.0 };
         let (mut col, mut open) = (0.0, None);
@@ -1129,6 +1139,10 @@ impl App {
         let first = |a: &App| a.menu.cells.iter().position(|c| c.pane == 0 && selectable(c)).map(Spot::Cell);
         let old = self.active_cell().map(|c| c.what.clone());
         let stopgap = old == Some(What::Hit(Hit::Web)) && self.menu.active == first(self);
+        let seen = self.menu.active.is_some_and(|s| {
+            let (r, p) = (self.spot_rect(s), self.menu.panes[0].r);
+            r.bottom() > p.y && r.y < p.bottom()
+        });
         self.build();
         if stopgap {
             self.menu.active = first(self);
@@ -1136,6 +1150,10 @@ impl App {
             self.menu.active = self.menu.cells.iter().position(|c| c.what == w).map(Spot::Cell).or_else(|| first(self));
         } else if self.menu.active.is_none() {
             self.menu.active = first(self);
+        }
+        // hits that came in above it must not push it out of sight
+        if seen {
+            self.show_active();
         }
         self.repaint_menu();
     }
@@ -1520,7 +1538,7 @@ impl App {
                         v.push(Item::new('\u{E838}', tr("Im Ordner zeigen", "Show in folder"), Act::Go(Go::Show(p.clone()))));
                         v.push(Item::new('\u{E8C8}', tr("Pfad kopieren", "Copy path"), Act::Go(Go::Copy(p.clone()))));
                         v.push(self.pin_item(&p).line());
-                        if dir {
+                        if dir && self.cfg.side_bar {
                             v.push(Item::new('\u{E8A9}', tr("In die Symbolleiste", "Add to side bar"), Act::SideAdd(p)));
                         }
                     }
@@ -1582,20 +1600,20 @@ impl App {
             for (l, g, n) in crate::settings::layouts() {
                 v.push(Item::new(g, n, Act::set(move |c| c.layout = l)).check(self.cfg.layout == l));
             }
-            if self.cfg.pages.is_empty() && self.cfg.layout != Layout::Compact {
+            if (self.cfg.pages.is_empty() || !self.cfg.page_button && self.cfg.pages.len() < MAX_PAGES) && self.cfg.layout != Layout::Compact {
                 v.push(Item::new('\u{E710}', tr("Seite hinzufügen", "Add a page"), Act::PageNew).line());
-            }
-            // what has no button of its own is still to be had
-            if !self.cfg.all_button && self.cfg.layout != Layout::Tiles {
-                let all = self.menu.view == View::All;
-                v.push(Item::new(if all { '\u{E72B}' } else { '\u{E71D}' }, if all { tr("Zurück zum Angehefteten", "Back to the pinned ones") } else { tr("Alle Programme", "All programs") }, Act::AllApps).line());
-            }
-            if !self.cfg.power_button {
-                v.push(Item::new('\u{E7E8}', tr("Ein/Aus …", "Power …"), Act::PowerMenu).line());
             }
             if !self.undo.is_empty() {
                 v.push(Item::new('\u{E7A7}', tr("Letzte Änderung zurück", "Undo the last change"), Act::Undo).line());
             }
+        }
+        // what has no button of its own is still to be had, wherever the pointer or the keys are
+        if !self.cfg.all_button && self.cfg.layout != Layout::Tiles {
+            let all = self.menu.view == View::All;
+            v.push(Item::new(if all { '\u{E72B}' } else { '\u{E71D}' }, if all { tr("Zurück zum Angehefteten", "Back to the pinned ones") } else { tr("Alle Programme", "All programs") }, Act::AllApps).line());
+        }
+        if !self.cfg.power_button {
+            v.push(Item::new('\u{E7E8}', tr("Ein/Aus …", "Power …"), Act::PowerMenu).line());
         }
         let mut set = Item::new('\u{E713}', tr("Gimbo Start einstellen", "Gimbo Start settings"), Act::Settings(0)).line();
         set.dot = self.new_version().is_some();
@@ -1674,7 +1692,7 @@ impl App {
         }
         if self.cfg.side.iter().any(|s| s.target.eq_ignore_ascii_case(t)) {
             v.push(Item::new('\u{E738}', tr("Aus der Symbolleiste", "Remove from side bar"), Act::SideRemove(t.into())));
-        } else {
+        } else if self.cfg.side_bar {
             v.push(Item::new('\u{E8A9}', tr("In die Symbolleiste", "Add to side bar"), Act::SideAdd(t.into())));
         }
         if self.cfg.is_hidden(t) {
@@ -1811,10 +1829,9 @@ impl App {
             }
             VK_TAB => self.next_area(m.shift),
             VK_APPS | VK_F10 if vk == VK_APPS || m.shift => {
-                if let Some(s) = self.menu.active {
-                    let r = self.spot_rect(s);
-                    self.context(Some(s), r);
-                }
+                let p = self.menu.panes[0].r;
+                let r = self.menu.active.map_or(rc(p.x + 12.0, p.y + 12.0, 1.0, 1.0), |s| self.spot_rect(s));
+                self.context(self.menu.active, r);
             }
             VK_F2 => {
                 match self.active_cell().map(|c| c.what.clone()) {
@@ -2395,9 +2412,11 @@ impl App {
             };
             let px = (size * self.gfx.scale).round().max(1.0) as u32;
             let b = rc(r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0, size, size);
-            return match self.icons.get(&target, px) {
-                Some(i) => self.gfx.image(&i, b, alpha),
-                None => self.gfx.round(b.inset(size * 0.12, size * 0.12), size * 0.2, t.text.a(0.08)),
+            // without a picture (yet) the sign tells what it is
+            return match (self.icons.get(&target, px), k.map(|k| k.glyph).or(web.then_some('\u{E774}'))) {
+                (Some(i), _) => self.gfx.image(&i, b, alpha),
+                (None, Some(g)) => self.gfx.glyph(g, r, (size * 0.8).round().max(15.0), t.text.a(alpha)),
+                (None, None) => self.gfx.round(b.inset(size * 0.12, size * 0.12), size * 0.2, t.text.a(0.08)),
             };
         };
         let form = if t.high { Form::Plain } else { s.form.unwrap_or(self.cfg.side_form) };
@@ -2415,10 +2434,10 @@ impl App {
         // (a thin sign needs less contrast than text)
         let seen = |on: Color| ui::readable(c, on, 3.0);
         match form {
-            Form::Plain => self.gfx.glyph(g, r, gs, seen(t.base).a(alpha)),
+            Form::Plain => self.gfx.glyph(g, r, gs, seen(t.hard).a(alpha)),
             Form::Tint => {
                 self.gfx.round(b, d * 0.26, c.a(0.24 * alpha));
-                self.gfx.glyph(g, b, (gs * 0.94).round(), seen(t.base.mix(c, 0.24)).a(alpha));
+                self.gfx.glyph(g, b, (gs * 0.94).round(), seen(t.hard.mix(c, 0.24)).a(alpha));
             }
             Form::Tile | Form::Circle => {
                 self.gfx.round(b, if form == Form::Tile { d * 0.26 } else { d / 2.0 }, c.a(alpha));

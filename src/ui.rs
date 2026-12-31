@@ -21,6 +21,8 @@ use crate::util;
 pub struct Theme {
     pub dark: bool,
     pub base: Color,
+    /// of the colours in the ground the one that is harder to read on
+    pub hard: Color,
     pub side: Color,
     pub card: Color,
     pub text: Color,
@@ -68,6 +70,7 @@ impl Theme {
         Theme {
             dark,
             base,
+            hard: base,
             side: c(0xE2E5EA, 0xEEE2D1, 0x18191D),
             card: c(0xFFFFFF, 0xFFFCF6, 0x292B31),
             text: c(0x1A1B1E, 0x2C2219, 0xF6F7F9),
@@ -90,6 +93,7 @@ impl Theme {
         Theme {
             dark: base.lum() < 0.18,
             base,
+            hard: base,
             side: base,
             card: base,
             text,
@@ -138,6 +142,7 @@ impl Theme {
         Theme {
             dark,
             base: own,
+            hard,
             side: own.mix(hex(0), 0.12),
             card: own.mix(ink, 0.08),
             text: ink,

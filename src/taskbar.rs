@@ -1,7 +1,7 @@
 //! The own symbol on the start button. A small window inside the taskbar lies over Windows' button.
 //! It paints over nothing but the symbol there, with the colours right beside it; all around the
 //! taskbar itself is seen.
-//! nothing is injected into the Explorer. When the program ends, Windows' button is back at once.
+//! Nothing is injected into the Explorer. When the program ends, Windows' button is back at once.
 //!
 //! Two threads: one owns the windows and never waits for anything (it shares the taskbar's
 //! input), the other asks the Explorer where its button is.
@@ -14,6 +14,7 @@ use std::time::Instant;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_VOLUME_DOWN, VK_VOLUME_UP};
@@ -313,10 +314,14 @@ struct Button {
     drawn: Option<Drawn>,
     /// on its way since then, from this left edge
     glide: Option<(Instant, i32)>,
+    /// opening by pointing waits for the pointer to leave this place, or to rest there
+    aim: Option<(i32, i32)>,
+    /// something that always stays on top lies above it since then
+    covered: Option<Instant>,
 }
 impl Button {
     fn new(h: HWND, f: Found) -> Button {
-        Button { h, f, ground: None, odd: Vec::new(), mine: Vec::new(), since: Instant::now(), hover: false, down: false, t: if OPEN.load(Relaxed) { 2.0 } else { 0.0 }, drawn: None, glide: None }
+        Button { h, f, ground: None, odd: Vec::new(), mine: Vec::new(), since: Instant::now(), hover: false, down: false, t: if OPEN.load(Relaxed) { 2.0 } else { 0.0 }, drawn: None, glide: None, aim: None, covered: None }
     }
     /// How far the button of Windows still is from where it is going.
     fn off(&self) -> i32 {
@@ -463,8 +468,9 @@ struct Drawn {
     color: u32,
     look: u64,
     light: bool,
-    /// its left edge, and what is behind it
+    /// its corner on the screen, and what is behind it
     x: i32,
+    y: i32,
     ground: Option<Ground>,
 }
 
@@ -477,6 +483,8 @@ struct State {
     v: Vec<Button>,
     /// turned so far, less than a notch
     wheel: i32,
+    /// where the pointer was a moment ago
+    mouse: (i32, i32),
     created: u32,
     light: bool,
     hooks: Vec<HWINEVENTHOOK>,
@@ -502,7 +510,7 @@ fn windows_thread(look: Arc<Mutex<Look>>, found: Arc<Mutex<Vec<Found>>>, ask: Se
         ui::register(w!("GimboStartButton"), Some(button), false);
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
         let now = look.lock().unwrap().clone();
-        ST.with(|s| *s.borrow_mut() = Some(State { look, now, look_no: 0, found, ask, v: Vec::new(), wheel: 0, created, light: util::light_taskbar(), hooks: Vec::new(), explorer: 0, bars: (0, 0), moved: None, until: Instant::now(), busy: None }));
+        ST.with(|s| *s.borrow_mut() = Some(State { look, now, look_no: 0, found, ask, v: Vec::new(), wheel: 0, mouse: pointer(), created, light: util::light_taskbar(), hooks: Vec::new(), explorer: 0, bars: (0, 0), moved: None, until: Instant::now(), busy: None }));
         let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("GimboStartControl"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None) else {
             util::log("taskbar: no control window");
             return;
@@ -527,15 +535,15 @@ unsafe extern "system" fn event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, _:
         let c = hw(CONTROL.load(Relaxed));
         if ev == EVENT_SYSTEM_FOREGROUND {
             SetTimer(Some(c), T_BACK, 250, None);
-            watch(c, 800);
+            watch(c, 800, false);
         } else if matches!(ev, EVENT_SYSTEM_MOVESIZESTART | EVENT_SYSTEM_MOVESIZEEND | EVENT_SYSTEM_MINIMIZESTART | EVENT_SYSTEM_MINIMIZEEND) {
             // a window is seen through the taskbar
-            watch(c, if ev == EVENT_SYSTEM_MOVESIZESTART { 20_000 } else { 800 });
+            watch(c, if ev == EVENT_SYSTEM_MOVESIZESTART { 20_000 } else { 800 }, ev == EVENT_SYSTEM_MOVESIZEEND);
         } else if matches!(ev, EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE) {
             // the same without a word: only windows that stand for themselves and are not tiny
             let mut r = RECT::default();
             if obj == OBJID_WINDOW.0 && GetAncestor(h, GA_ROOT) == h && !is_button(h) && GetWindowRect(h, &mut r).is_ok() && (r.right - r.left).min(r.bottom - r.top) >= 40 {
-                watch(c, 600);
+                watch(c, 600, false);
             }
         } else if ev == EVENT_OBJECT_LOCATIONCHANGE && obj == OBJID_WINDOW.0 && matches!(class(h).as_str(), "Start" | "ReBarWindow32" | "MSTaskSwWClass" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
             // at once by the cheap way, exactly a moment later
@@ -553,10 +561,55 @@ const CALM: u32 = 1000;
 const CLOSE: u32 = 40;
 const LONG: u32 = 150;
 
-/// The colours of the taskbar are likely to change now.
-fn watch(c: HWND, ms: u64) {
-    if with(|s| s.until = Instant::now() + std::time::Duration::from_millis(ms)).is_some() {
+/// The colours of the taskbar are likely to change now. `end`: what kept changing them is over.
+fn watch(c: HWND, ms: u64, end: bool) {
+    let any = with(|s| {
+        s.until = until(s.until, Instant::now() + std::time::Duration::from_millis(ms), end);
+        !s.v.is_empty()
+    });
+    if any == Some(true) {
         unsafe { SetTimer(Some(c), T_LOOK, CLOSE, None) };
+    }
+}
+/// Something short does not cut off what lasts longer.
+fn until(was: Instant, new: Instant, end: bool) -> Instant {
+    if end { new } else { was.max(new) }
+}
+fn pointer() -> (i32, i32) {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+/// The hand moved it, more than one that rests does.
+fn away(a: (i32, i32), b: (i32, i32)) -> bool {
+    (a.0 - b.0).abs().max((a.1 - b.1).abs()) > 2
+}
+/// Whole notches of the wheel; what is left counts on, but not in the other direction.
+fn notches(rest: &mut i32, d: i32) -> i32 {
+    if rest.signum() * d.signum() < 0 {
+        *rest = 0;
+    }
+    *rest += d;
+    let n = *rest / 120;
+    *rest -= n * 120;
+    n.clamp(-10, 10)
+}
+/// Keys do not get past a program with more rights in front; the taskbar takes the same as a message.
+fn volume(tray: isize, up: bool) {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        let open = pid == 0 || OpenProcess(PROCESS_QUERY_INFORMATION, false, pid).map(|h| CloseHandle(h)).is_ok();
+        if open {
+            let key = if up { VK_VOLUME_UP } else { VK_VOLUME_DOWN };
+            crate::hook::send(&[(key, false), (key, true)]);
+        } else {
+            // APPCOMMAND_VOLUME_UP and _DOWN
+            let what: isize = if up { 10 } else { 9 };
+            let _ = PostMessageW(Some(hw(tray)), WM_APPCOMMAND, WPARAM(tray as usize), LPARAM(what << 16));
+        }
     }
 }
 
@@ -710,6 +763,7 @@ impl State {
                         sample(&mut b, self.now.symbol(f.r.bottom - f.r.top));
                         place(&mut b);
                         self.v.push(b);
+                        unsafe { SetTimer(Some(hw(CONTROL.load(Relaxed))), T_LOOK, CLOSE, None) };
                     }
                 }
             }
@@ -799,7 +853,7 @@ impl State {
         let color = self.now.color.unwrap_or(if self.light { 0x1B1B1B } else { 0xFFFFFF });
         // a picture has three states and nothing in between
         let t = if self.now.style == Style::Image { b.t.round() } else { b.t };
-        let d = Drawn { size: (w, h), t: (t * 100.0) as i32, hover: b.hover, down: b.down, color, look: self.look_no, light: self.light, x: r.left, ground: b.ground.clone() };
+        let d = Drawn { size: (w, h), t: (t * 100.0) as i32, hover: b.hover, down: b.down, color, look: self.look_no, light: self.light, x: r.left, y: r.top, ground: b.ground.clone() };
         if b.drawn.as_ref() == Some(&d) {
             return;
         }
@@ -857,7 +911,12 @@ fn sample(b: &mut Button, symbol: u32) -> bool {
         // the same shadow from a menu of Windows
         let above = GetAncestor(WindowFromPoint(POINT { x: r.left + w / 2, y: r.top - 16 }), GA_ROOT);
         if !b.mine.is_empty() && above != hw(b.f.tray) && !above.is_invalid() && GetWindowLongPtrW(above, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 {
-            return false;
+            // but one that stays there would hold it up for ever
+            if b.covered.get_or_insert_with(Instant::now).elapsed().as_secs() < 3 {
+                return false;
+            }
+        } else {
+            b.covered = None;
         }
         let Some(mut s) = Surface::new(w, h) else { return false };
         let dc = GetDC(None);
@@ -991,8 +1050,18 @@ unsafe extern "system" fn control(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     }
                 }
                 T_LOOK => {
-                    if let Some(n) = with(|s| s.watch()) {
-                        SetTimer(Some(h), T_LOOK, n, None);
+                    match with(|s| {
+                        s.mouse = pointer();
+                        (!s.v.is_empty()).then(|| s.watch())
+                    }) {
+                        Some(Some(n)) => {
+                            SetTimer(Some(h), T_LOOK, n, None);
+                        }
+                        // nothing to look at until there is a button again
+                        Some(None) => {
+                            let _ = KillTimer(Some(h), T_LOOK);
+                        }
+                        None => {}
                     }
                 }
                 T_BACK => {
@@ -1029,7 +1098,7 @@ unsafe extern "system" fn control(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_THEMECHANGED => {
                 SetTimer(Some(h), T_BACK, 400, None);
                 SetTimer(Some(h), T_MOVE, 500, None);
-                watch(h, 3000);
+                watch(h, 3000, false);
             }
             WM_CLOSE => {
                 with(|s| {
@@ -1085,44 +1154,59 @@ unsafe extern "system" fn button(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
                     set(&|b| b.hover = true);
                     let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 });
                     // once for every time the pointer comes: a menu closed below it stays closed
-                    if let Some(ms) = with(|s| s.now.hover).flatten().filter(|_| !OPEN.load(Relaxed)) {
-                        SetTimer(Some(h), T_POINT, ms, None);
+                    with(|s| {
+                        let (from, on) = (s.mouse, s.now.hover.is_some() && !OPEN.load(Relaxed));
+                        if let Some(b) = s.v.iter_mut().find(|b| b.h == h) {
+                            b.aim = on.then_some(from);
+                        }
+                    });
+                }
+                // Only the hand counts, not a button that slid under the pointer; and it has to rest
+                let (p, pressed) = (pointer(), w.0 & 0x13 != 0);
+                let wait = with(|s| {
+                    let b = s.v.iter_mut().find(|b| b.h == h)?;
+                    if pressed {
+                        b.aim = None;
                     }
+                    b.aim.filter(|q| away(*q, p))?;
+                    b.aim = Some(p);
+                    s.now.hover
+                })
+                .flatten();
+                if let Some(ms) = wait {
+                    SetTimer(Some(h), T_POINT, ms, None);
+                } else if pressed {
+                    let _ = KillTimer(Some(h), T_POINT);
                 }
             }
             WM_MOUSELEAVE => {
                 let _ = KillTimer(Some(h), T_POINT);
+                with(|s| (s.wheel, s.mouse) = (0, pointer()));
                 set(&|b| {
                     b.hover = false;
                     b.down = false;
+                    b.aim = None;
                 });
             }
             WM_TIMER if w.0 == T_POINT => {
                 let _ = KillTimer(Some(h), T_POINT);
+                let waits = with(|s| s.v.iter_mut().find(|b| b.h == h).and_then(|b| b.aim.take())).flatten().is_some();
                 let mut p = POINT::default();
-                let there = GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == h;
+                let there = waits && GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == h;
                 if there && !OPEN.load(Relaxed) {
                     click(Click::Hover);
                 }
             }
             WM_MOUSEWHEEL if with(|s| s.now.wheel) == Some(true) => {
                 // fine wheels send parts of a notch
-                let n = with(|s| {
-                    s.wheel += (w.0 >> 16) as u16 as i16 as i32;
-                    let n = s.wheel / 120;
-                    s.wheel -= n * 120;
-                    n
-                })
-                .unwrap_or(0)
-                .clamp(-10, 10);
-                let key = if n > 0 { VK_VOLUME_UP } else { VK_VOLUME_DOWN };
+                let (n, tray) = with(|s| (notches(&mut s.wheel, (w.0 >> 16) as u16 as i16 as i32), s.v.iter().find(|b| b.h == h).map_or(0, |b| b.f.tray))).unwrap_or((0, 0));
                 for _ in 0..n.abs() {
-                    crate::hook::send(&[(key, false), (key, true)]);
+                    volume(tray, n > 0);
                 }
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let _ = KillTimer(Some(h), T_POINT);
-                set(&|b| b.down = true);
+                set(&|b| (b.down, b.aim) = (true, None));
             }
             WM_LBUTTONUP => {
                 let was = with(|s| s.v.iter().any(|b| b.h == h && b.down)) == Some(true);
@@ -1133,6 +1217,7 @@ unsafe extern "system" fn button(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
             }
             WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
                 let _ = KillTimer(Some(h), T_POINT);
+                set(&|b| b.aim = None);
             }
             WM_RBUTTONUP => click(if w.0 & 0x4 != 0 { Click::ShiftRight } else { Click::Right }),
             WM_MBUTTONUP => click(Click::Middle),
@@ -1186,6 +1271,16 @@ mod tests {
     }
     fn r(l: i32, t: i32, rr: i32, b: i32) -> RECT {
         RECT { left: l, top: t, right: rr, bottom: b }
+    }
+    #[test]
+    fn wheel_and_pointer() {
+        let mut r = 0;
+        // fine steps add up, the other direction starts anew
+        assert_eq!([60, 60, 30, -120, 240, -30, -90].map(|d| notches(&mut r, d)), [0, 1, 0, -1, 2, 0, -1]);
+        assert_eq!(notches(&mut r, 32767), 10);
+        assert!(!away((5, 5), (5, 5)) && !away((5, 5), (7, 3)) && away((5, 5), (8, 5)) && away((5, 5), (5, 1)));
+        let (t, s) = (Instant::now(), std::time::Duration::from_secs(1));
+        assert_eq!([until(t + 20 * s, t + s, false), until(t, t + s, false), until(t + 20 * s, t + s, true)], [t + 20 * s, t + s, t + s]);
     }
     #[test]
     fn never_in_a_wrong_place() {
