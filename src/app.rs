@@ -2101,6 +2101,22 @@ mod tests {
         assert!(to(&mut a, third, f, 0.95) == first);
         // the row below the folder does not lead into it
         assert!(to(&mut a, at(0, 0), next, 0.12) == Some(Drop::Before(next)));
+        // nor beside it, on the scroll bar of a long list
+        (a.cfg.layout, a.cfg.row_gap, a.menu.limit) = (crate::cfg::Layout::Slim, 20, 330.0);
+        for i in 0..12 {
+            a.cfg.pin(&format!("C:\\more {i}.exe"));
+        }
+        a.build();
+        let (bar, k) = (a.bar_rect(0).unwrap().0, a.menu.panes[0]);
+        let i = cell(&a, next);
+        a.menu.panes[0].at = (a.menu.cells[i].r.y - k.r.y - k.r.h / 2.0).clamp(0.0, k.max());
+        let r = a.spot_rect(Spot::Cell(i));
+        assert!(r.right() <= bar.x && k.r.has(r.x, r.y + 4.0));
+        for x in [r.x + 60.0, bar.x + 4.0] {
+            a.menu.drag = Some(Drag { from: at(0, 0), side: None, cell: cell(&a, at(0, 0)), x: 0.0, y: 0.0, to: None, mark: Default::default() });
+            a.drag_to(x, r.y + r.h * 0.25);
+            assert!(a.menu.drag.take().unwrap().to == Some(Drop::Before(next)), "{x}");
+        }
     }
     #[test]
     fn two_programs_of_one_name() {

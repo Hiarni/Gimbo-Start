@@ -96,14 +96,18 @@ fn open(t: &str, verb: &str, quiet: bool) -> windows::core::Result<()> {
     }
 }
 
+fn admin_or_not(mut way: impl FnMut(&str, bool) -> windows::core::Result<()>) -> windows::core::Result<()> {
+    or_else(way("runas", true), || {
+        util::log("not as administrator, the usual way then");
+        way("", false)
+    })
+}
+
 fn run(g: &Go) -> windows::core::Result<()> {
     match g {
         Go::Open(t) => open(t, "", false),
         // some apps of the Store cannot run as administrator: better the usual way than not at all
-        Go::Admin(t) => or_else(open(t, "runas", true), || {
-            util::log(&format!("not as administrator: {t}"));
-            open(t, "", false)
-        }),
+        Go::Admin(t) => admin_or_not(|verb, quiet| open(t, verb, quiet)),
         Go::Run(f, a) => exec("", &util::expand(f), &util::expand(a), false),
         Go::RunAdmin(f, a) => exec("runas", &util::expand(f), &util::expand(a), false),
         Go::Task(id) => {
@@ -334,6 +338,16 @@ mod tests {
     #[test]
     fn only_the_last_way_complains() {
         use super::*;
+        let ways = |first: WIN32_ERROR| {
+            let mut v = Vec::new();
+            let r = admin_or_not(|verb, quiet| {
+                v.push((verb.to_string(), quiet));
+                if v.len() == 1 { Err(first.into()) } else { Ok(()) }
+            });
+            (r.is_ok(), v)
+        };
+        assert_eq!(ways(ERROR_NO_ASSOCIATION), (true, vec![("runas".into(), true), (String::new(), false)]));
+        assert_eq!(ways(ERROR_CANCELLED), (false, vec![("runas".into(), true)]));
         assert!(mask("runas", true) & SEE_MASK_FLAG_NO_UI != 0 && mask("runas", false) & SEE_MASK_FLAG_NO_UI == 0);
         assert!(mask("properties", false) & SEE_MASK_INVOKEIDLIST != 0 && mask("", true) & SEE_MASK_INVOKEIDLIST == 0);
         // (with a window about it this test would hang)

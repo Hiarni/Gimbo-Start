@@ -2231,7 +2231,7 @@ impl App {
                 let after = y > r.y + r.h / 2.0;
                 let my = if after { r.bottom() } else { r.y };
                 // where two rows meet, the one below the pointer counts
-                ((my - y).abs() - if r.has(x, y) { 0.01 } else { 0.0 }, after, rc(r.x + if c.indent { 26.0 } else { 4.0 }, my - 1.0, r.w - 8.0 - if c.indent { 22.0 } else { 0.0 }, 2.0))
+                ((my - y).abs() - if below { 0.01 } else { 0.0 }, after, rc(r.x + if c.indent { 26.0 } else { 4.0 }, my - 1.0, r.w - 8.0 - if c.indent { 22.0 } else { 0.0 }, 2.0))
             };
             if best.is_none_or(|b| d < b.0) {
                 let n = after as usize;

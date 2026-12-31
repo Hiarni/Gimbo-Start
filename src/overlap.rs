@@ -117,7 +117,8 @@ impl Marks {
 mod tests {
     use crate::app::App;
     use crate::cfg::{at, *};
-    use crate::gfx::Surface;
+    use super::Marks;
+    use crate::gfx::{Al, Surface, rc};
     use crate::menu::{Spot, View};
     use crate::ui::Field;
     use crate::{apps, util};
@@ -149,6 +150,7 @@ mod tests {
         let k = a.menu.scale;
         let s = Surface::new((a.menu.w * k).ceil() as i32, (a.menu.hgt * k).ceil() as i32).unwrap();
         a.draw_menu(&s, false);
+        assert!(!a.gfx.marks.borrow().all.is_empty(), "{what}: nothing was written down");
         out.extend(a.gfx.marks.borrow().clashes().into_iter().map(|c| format!("{what}: {c}")));
     }
     fn report(name: &str, mut v: Vec<String>) {
@@ -166,6 +168,22 @@ mod tests {
             let v: Vec<_> = v.iter().map(|x| s.spawn(move || f(*x))).collect();
             v.into_iter().flat_map(|t| t.join().unwrap()).collect()
         })
+    }
+
+    #[test]
+    fn two_things_across_are_noticed() {
+        let mut m = Marks { on: true, ..Default::default() };
+        m.text("one", rc(0.0, 0.0, 100.0, 20.0), (60.0, 16.0), false, Al::L);
+        m.text("two", rc(40.0, 0.0, 100.0, 20.0), (60.0, 16.0), false, Al::L);
+        assert_eq!(m.clashes().len(), 1);
+        // a bar over the end of a row, but not beside it or a text inside
+        for (x, n) in [(96.0, 1), (101.0, 0)] {
+            m.begin();
+            m.shape(rc(0.0, 0.0, 100.0, 32.0), 1.0);
+            m.shape(rc(x, 0.0, 5.0, 200.0), 1.0);
+            m.text("one", rc(8.0, 6.0, 80.0, 20.0), (60.0, 16.0), false, Al::L);
+            assert_eq!(m.clashes().len(), n, "{x}");
+        }
     }
 
     #[test]

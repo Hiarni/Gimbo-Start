@@ -148,7 +148,7 @@ impl App {
     fn popup_nodes(&self) -> Vec<Node> {
         // the same words in the choices of another program are something else
         let r = self.popup_rects();
-        self.popup.items.iter().zip(r).enumerate().map(|(i, (it, r))| Node { key: format!("{} {}", self.popup.filled, it.label), name: it.label.clone(), role: Role::Item, r, on: it.on, is: Is::At(i), off: r.bottom() <= 0.0 || r.y >= self.popup.hgt, ..Default::default() }).collect()
+        self.popup.items.iter().zip(r).enumerate().map(|(i, (it, r))| Node { key: format!("{} {}", self.popup.filled, it.label), name: if it.side.as_ref().is_some_and(crate::menu::as_admin) { format!("{} · {}", it.label, crate::util::tr("Administrator", "administrator")) } else { it.label.clone() }, role: Role::Item, r, on: it.on, is: Is::At(i), off: r.bottom() <= 0.0 || r.y >= self.popup.hgt, ..Default::default() }).collect()
     }
     fn focused(&self, w: Win, v: &[Node]) -> Option<usize> {
         let is = match w {
