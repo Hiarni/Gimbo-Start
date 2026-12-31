@@ -191,11 +191,15 @@ pub fn motion(m: Motion) -> bool {
     match m {
         Motion::On => true,
         Motion::Off => false,
-        Motion::Auto => unsafe {
-            let mut on = windows::core::BOOL(1);
-            let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
-            on.as_bool()
-        },
+        Motion::Auto => animations(),
+    }
+}
+/// Does Windows itself move things softly?
+pub fn animations() -> bool {
+    unsafe {
+        let mut on = windows::core::BOOL(1);
+        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        on.as_bool()
     }
 }
 

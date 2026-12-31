@@ -7,6 +7,7 @@
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::*};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -88,6 +89,7 @@ const WM_BACK: u32 = WM_APP + 4;
 const T_MOVE: usize = 1;
 const T_SLOW: usize = 2;
 const T_BACK: usize = 3;
+const T_GLIDE: usize = 4;
 
 fn hw(v: isize) -> HWND {
     HWND(v as *mut _)
@@ -267,9 +269,49 @@ struct Button {
     down: bool,
     t: f32,
     drawn: Option<Drawn>,
+    /// on its way since then, from this left edge
+    glide: Option<(Instant, i32)>,
 }
+impl Button {
+    /// How far the button of Windows still is from where it is going.
+    fn off(&self) -> i32 {
+        self.glide.map_or(0, |(t, from)| ((from - self.f.r.left) as f32 * (1.0 - way(t.elapsed().as_millis() as f32, from < self.f.r.left))).round() as i32)
+    }
+    /// The part of the screen the window covers. A strip at the left stays free: there the colours
+    /// of the taskbar can be read. On the way it covers a little more, as far as the gaps go.
+    fn client(&self) -> RECT {
+        let r = self.f.r;
+        if self.glide.is_none() {
+            return RECT { left: r.left + STRIP, ..r };
+        }
+        let o = self.off();
+        RECT { left: r.left + o - PAD, right: r.right + o + PAD, ..r }
+    }
+}
+const STRIP: i32 = 2;
+const PAD: i32 = 6;
+
+/// How the button of Windows slides, as measured: milliseconds after its invisible window jumped,
+/// and the share of the way. To the right a program was closed, which fades out first.
+fn way(ms: f32, right: bool) -> f32 {
+    const W: [(f32, f32); 12] = [(20.0, 0.0), (45.0, 0.05), (68.0, 0.13), (81.0, 0.2), (90.0, 0.33), (95.0, 0.45), (106.0, 0.6), (123.0, 0.73), (151.0, 0.87), (181.0, 0.94), (235.0, 0.98), (WAY, 1.0)];
+    let ms = if right { ms - FADE } else { ms };
+    let i = W.iter().position(|w| w.0 > ms).unwrap_or(W.len());
+    match i {
+        0 => 0.0,
+        12 => 1.0,
+        i => W[i - 1].1 + (W[i].1 - W[i - 1].1) * (ms - W[i - 1].0) / (W[i].0 - W[i - 1].0),
+    }
+}
+const WAY: f32 = 290.0;
+const FADE: f32 = 168.0;
+/// after that the taskbar rests, and its colours can be read
+const REST: u32 = 650;
+
 #[derive(PartialEq, Clone)]
 struct Drawn {
+    /// where the middle of the symbol is
+    mid: i32,
     size: (i32, i32),
     t: i32,
     hover: bool,
@@ -292,6 +334,8 @@ struct State {
     explorer: u32,
     /// taskbars there should be a button on, and how often one was missing
     bars: (usize, u32),
+    /// something slid along the taskbar last
+    moved: Option<Instant>,
 }
 
 thread_local!(static ST: std::cell::RefCell<Option<State>> = const { std::cell::RefCell::new(None) });
@@ -306,7 +350,7 @@ fn windows_thread(look: Arc<Mutex<Look>>, found: Arc<Mutex<Vec<Found>>>, ask: Se
         ui::register(w!("GimboStartButton"), Some(button), false);
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
         let now = look.lock().unwrap().clone();
-        ST.with(|s| *s.borrow_mut() = Some(State { look, now, look_no: 0, found, ask, v: Vec::new(), created, light: util::light_taskbar(), hooks: Vec::new(), explorer: 0, bars: (0, 0) }));
+        ST.with(|s| *s.borrow_mut() = Some(State { look, now, look_no: 0, found, ask, v: Vec::new(), created, light: util::light_taskbar(), hooks: Vec::new(), explorer: 0, bars: (0, 0), moved: None }));
         let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("GimboStartControl"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None) else {
             util::log("taskbar: no control window");
             return;
@@ -330,10 +374,15 @@ unsafe extern "system" fn event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, _:
         let c = hw(CONTROL.load(Relaxed));
         if ev == EVENT_SYSTEM_FOREGROUND {
             SetTimer(Some(c), T_BACK, 250, None);
-        } else if obj == OBJID_WINDOW.0 && matches!(class(h).as_str(), "Start" | "ReBarWindow32" | "MSTaskSwWClass" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+        } else if ev == EVENT_OBJECT_LOCATIONCHANGE && obj == OBJID_WINDOW.0 && matches!(class(h).as_str(), "Start" | "ReBarWindow32" | "MSTaskSwWClass" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
             // at once by the cheap way, exactly a moment later
-            with(|s| s.follow());
+            if with(|s| s.follow()) == Some(true) {
+                SetTimer(Some(c), T_GLIDE, 10, None);
+                SetTimer(Some(c), T_BACK, REST + 50, None);
+            }
             SetTimer(Some(c), T_MOVE, 120, None);
+        } else if ev == EVENT_OBJECT_REORDER && matches!(class(h).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+            with(|s| s.raise());
         }
     }
 }
@@ -355,20 +404,72 @@ impl State {
             self.explorer = pid;
             if pid != 0 {
                 self.hooks.push(SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(event), pid, 0, WINEVENT_OUTOFCONTEXT));
+                self.hooks.push(SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, None, Some(event), pid, 0, WINEVENT_OUTOFCONTEXT));
             }
             self.hooks.push(SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS));
         }
     }
 
     /// Moves the windows along with the invisible one of Windows, keeping their exact offset.
-    fn follow(&mut self) {
+    /// True when one of them is on its way.
+    fn follow(&mut self) -> bool {
+        let slides = ui::animations();
+        let mut any = false;
         for b in &mut self.v {
             if let Some(q) = quick(hw(b.f.tray)) {
                 let d = q.left - b.f.r.left;
                 if d.abs() > 2 {
+                    let at = b.f.r.left + b.off();
                     b.f.r.left += d;
                     b.f.r.right += d;
+                    // a taskbar that moves as a whole takes the button along
+                    b.glide = (slides && d.abs() < 400).then(|| (Instant::now(), at));
+                    any = true;
                     place(b);
+                }
+            }
+        }
+        if any {
+            self.moved = Some(Instant::now());
+            for i in 0..self.v.len() {
+                self.draw(i);
+            }
+        }
+        any
+    }
+
+    /// The next step of buttons on their way; true while there is one.
+    fn glide(&mut self) -> bool {
+        let mut more = false;
+        for i in 0..self.v.len() {
+            let b = &mut self.v[i];
+            let Some((t, from)) = b.glide else { continue };
+            if t.elapsed().as_millis() as f32 > WAY + if from < b.f.r.left { FADE } else { 0.0 } {
+                b.glide = None;
+            }
+            more |= b.glide.is_some();
+            place(b);
+            self.draw(i);
+        }
+        more
+    }
+
+    /// The Explorer put one of its windows over a button: back to the top. Windows of other
+    /// programs stay where they are, or two would push each other away for ever.
+    fn raise(&mut self) {
+        unsafe {
+            for b in &self.v {
+                let (mut mine, mut above) = (RECT::default(), GetWindow(b.h, GW_HWNDPREV));
+                let _ = GetWindowRect(b.h, &mut mine);
+                for _ in 0..40 {
+                    let Ok(h) = above else { break };
+                    let (mut pid, mut r, mut both) = (0, RECT::default(), RECT::default());
+                    GetWindowThreadProcessId(h, Some(&mut pid));
+                    if pid == self.explorer && IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut r).is_ok() && IntersectRect(&mut both, &mine, &r).as_bool() {
+                        let _ = SetWindowPos(b.h, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                        break;
+                    }
+                    above = GetWindow(h, GW_HWNDPREV);
                 }
             }
         }
@@ -391,13 +492,17 @@ impl State {
             match self.v.iter_mut().find(|b| b.f.tray == f.tray) {
                 Some(b) => {
                     if b.f != f {
+                        if let Some(g) = &mut b.glide {
+                            // the exact place is known now: the same way, ending there
+                            g.1 += f.r.left - b.f.r.left;
+                        }
                         b.f = f;
                         place(b);
                     }
                 }
                 None => {
                     if let Some(h) = make(&f) {
-                        let mut b = Button { h, f, back: Vec::new(), hover: false, down: false, t: if OPEN.load(Relaxed) { 2.0 } else { 0.0 }, drawn: None };
+                        let mut b = Button { h, f, back: Vec::new(), hover: false, down: false, t: if OPEN.load(Relaxed) { 2.0 } else { 0.0 }, drawn: None, glide: None };
                         place(&mut b);
                         self.v.push(b);
                     }
@@ -408,8 +513,12 @@ impl State {
     }
 
     fn draw_all(&mut self) {
+        // what slides past would be taken for the colour of the taskbar
+        let rests = self.moved.is_none_or(|t| t.elapsed().as_millis() >= REST as u128);
         for i in 0..self.v.len() {
-            sample(&mut self.v[i]);
+            if rests {
+                sample(&mut self.v[i]);
+            }
             self.draw(i);
         }
     }
@@ -445,20 +554,22 @@ impl State {
 
     fn draw(&mut self, i: usize) {
         let b = &mut self.v[i];
-        let r = client(&b.f);
+        let r = b.client();
         let (w, h) = (r.right - r.left, r.bottom - r.top);
+        // the symbol is centred on Windows' button, not on the window
+        let mid = (b.f.r.right - b.f.r.left) / 2 + if b.glide.is_some() { PAD } else { -STRIP };
         if w < 4 || h < 4 {
             return;
         }
         let color = self.now.color.unwrap_or(if self.light { 0x1B1B1B } else { 0xFFFFFF });
         // a picture has three states and nothing in between
         let t = if self.now.style == Style::Image { b.t.round() } else { b.t };
-        let d = Drawn { size: (w, h), t: (t * 100.0) as i32, hover: b.hover, down: b.down, color, look: self.look_no, back: b.back.clone() };
+        let d = Drawn { mid, size: (w, h), t: (t * 100.0) as i32, hover: b.hover, down: b.down, color, look: self.look_no, back: b.back.clone() };
         if b.drawn.as_ref() == Some(&d) {
             return;
         }
         let Some(mut s) = Surface::new(w, h) else { return };
-        paint(s.px(), w, h, b, &self.now, color, self.light);
+        paint(s.px(), (w, h), mid, b, &self.now, color, self.light);
         unsafe {
             let size = SIZE { cx: w, cy: h };
             let zero = POINT::default();
@@ -470,16 +581,9 @@ impl State {
     }
 }
 
-/// The part of the button the window covers. A strip at the left stays free: there the colours
-/// of the taskbar can be read.
-fn client(f: &Found) -> RECT {
-    RECT { left: f.r.left + STRIP, ..f.r }
-}
-const STRIP: i32 = 2;
-
 fn make(f: &Found) -> Option<HWND> {
     unsafe {
-        let r = client(f);
+        let r = RECT { left: f.r.left + STRIP, ..f.r };
         let h = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("GimboStartButton"), w!("Gimbo Start"), WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top, None, None, None, None).ok()?;
         // as a child it moves, hides and stays on top together with the taskbar
         SetWindowLongPtrW(h, GWL_STYLE, (WS_CHILD | WS_CLIPSIBLINGS).0 as isize);
@@ -498,7 +602,7 @@ fn place(b: &mut Button) {
         if GetWindowRect(hw(b.f.tray), &mut t).is_err() {
             return;
         }
-        let r = client(&b.f);
+        let r = b.client();
         let _ = SetWindowPos(b.h, Some(HWND_TOP), r.left - t.left, r.top - t.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
     }
 }
@@ -518,26 +622,32 @@ fn sample(b: &mut Button) {
         let dc = GetDC(None);
         let ok = BitBlt(s.dc, 0, 0, 1, h, Some(dc), x, r.top, SRCCOPY).is_ok();
         ReleaseDC(None, dc);
-        if ok {
+        if ok && even(s.px()) {
             b.back = s.px().iter().map(|c| c | 0xFF00_0000).collect();
         }
     }
 }
 
-fn paint(px: &mut [u32], w: i32, h: i32, b: &Button, look: &Look, color: u32, light: bool) {
+/// Is that a taskbar, or something lying on it? A taskbar has no sudden change from one line to
+/// the next, apart from its edge.
+fn even(px: &[u32]) -> bool {
+    let far = |a: u32, b: u32| [0, 8, 16].iter().any(|s| (a >> s & 255).abs_diff(b >> s & 255) > 28);
+    px.len() < 8 || px[2..px.len() - 2].windows(2).all(|p| !far(p[0], p[1]))
+}
+
+fn paint(px: &mut [u32], (w, h): (i32, i32), mid: i32, b: &Button, look: &Look, color: u32, light: bool) {
     let plain = if light { 0xFFEEEEEEu32 } else { 0xFF202020 };
     for y in 0..h {
         let c = b.back.get(y as usize).copied().unwrap_or(plain);
         px[(y * w) as usize..((y + 1) * w) as usize].fill(c);
     }
-    // the symbol is centred on Windows' button, the window is a little narrower on the left
-    let cx = (w - STRIP) as f32 / 2.0;
+    let cx = mid as f32;
     let cy = h as f32 / 2.0;
     let open = b.t > 1.4;
     if b.hover || open {
         let a = if b.down { 0.05 } else if open && !b.hover { 0.06 } else { 0.09 };
         let k = symbol::premul(if light { 0 } else { 0xFFFFFF }, a);
-        let half = (((w.min(h) as f32) - 4.0) / 2.0).max(4.0);
+        let half = ((((b.f.r.right - b.f.r.left - STRIP).min(h) as f32) - 4.0) / 2.0).max(4.0);
         let rad = 4.0f32.min(half);
         for y in 0..h {
             for x in 0..w {
@@ -616,6 +726,11 @@ unsafe extern "system" fn control(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     let _ = KillTimer(Some(h), T_MOVE);
                     with(|s| s.ask.send(()));
                 }
+                T_GLIDE => {
+                    if with(|s| s.glide()) != Some(true) {
+                        let _ = KillTimer(Some(h), T_GLIDE);
+                    }
+                }
                 T_BACK => {
                     let _ = KillTimer(Some(h), T_BACK);
                     with(|s| {
@@ -628,6 +743,7 @@ unsafe extern "system" fn control(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     with(|s| {
                         s.listen();
                         s.follow();
+                        s.raise();
                         s.draw_all();
                         let n = if !s.now.on { 0 } else if s.now.all { trays().len() } else { 1 };
                         if look_again(&mut s.bars, n, s.v.len()) {
@@ -776,11 +892,37 @@ mod tests {
     #[test]
     fn draws_over_the_taskbar_colour() {
         let look = Look { on: true, all: true, style: Style::Arrows, picture: None, size: Size::Medium, color: None, motion: false };
-        let b = Button { h: HWND::default(), f: Found { tray: 0, r: r(0, 0, 44, 48) }, back: vec![0xFF303030; 48], hover: false, down: false, t: 0.0, drawn: None };
+        let b = Button { h: HWND::default(), f: Found { tray: 0, r: r(0, 0, 44, 48) }, back: vec![0xFF303030; 48], hover: false, down: false, t: 0.0, drawn: None, glide: None };
         let mut px = vec![0; 42 * 48];
-        paint(&mut px, 42, 48, &b, &look, 0xFFFFFF, false);
+        paint(&mut px, (42, 48), 20, &b, &look, 0xFFFFFF, false);
         assert_eq!(px[0], 0xFF303030);
         assert!(px.iter().all(|c| c >> 24 == 255) && px.iter().any(|c| *c == 0xFFFFFFFF));
+    }
+    #[test]
+    fn slides_along_with_the_button_of_windows() {
+        // all the way, never back, and later to the right
+        for right in [false, true] {
+            let v: Vec<f32> = (0..=60).map(|i| way(i as f32 * 10.0, right)).collect();
+            assert!(v[0] == 0.0 && v[60] == 1.0 && v.windows(2).all(|p| p[1] >= p[0]), "{v:?}");
+        }
+        assert!(way(100.0, false) > 0.4 && way(100.0, true) == 0.0);
+        let mut b = Button { h: HWND::default(), f: Found { tray: 0, r: r(1204, 0, 1235, 32) }, back: Vec::new(), hover: false, down: false, t: 0.0, drawn: None, glide: None };
+        assert_eq!((b.client().left, b.client().right), (1206, 1235));
+        // just begun: still where it came from, and a little wider
+        b.glide = Some((Instant::now(), 1219));
+        assert_eq!((b.client().left, b.client().right), (1213, 1256));
+    }
+    #[test]
+    fn a_logo_is_no_colour_of_the_taskbar() {
+        let bar: Vec<u32> = (0..32).map(|i| 0xFF20_2428 + i * 0x0001_0101).collect();
+        assert!(even(&bar));
+        let mut logo = bar.clone();
+        logo[9..23].fill(0xFF4C_C2FF);
+        assert!(!even(&logo));
+        // its edge may be lighter
+        let mut edge = bar;
+        edge[0] = 0xFF60_6060;
+        assert!(even(&edge));
     }
     #[test]
     fn small_pictures_stay_sharp() {
