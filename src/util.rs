@@ -103,6 +103,10 @@ pub fn home_dir() -> PathBuf {
     if let Some(h) = std::env::var_os("GIMBO_START_HOME").filter(|h| !h.is_empty()) {
         return h.into();
     }
+    // a test run leaves the folder of the one who works here alone
+    if cfg!(test) {
+        return std::env::temp_dir().join("GimboStart-Test");
+    }
     std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir()).join("GimboStart")
 }
 pub fn exe_path() -> PathBuf {
