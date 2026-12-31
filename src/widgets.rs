@@ -388,6 +388,34 @@ impl App {
         if self.demo { Some(Battery { percent: 73, mains: false, charging: false, left: Some(15000) }) } else { crate::player::battery() }
     }
 
+    /// The displays in words, for a screen reader.
+    pub fn widget_text(&self, w: Widget) -> (String, String) {
+        let p = |n: &str, v: Option<f32>| v.map(|v| format!("{n} {v:.0} %"));
+        match w {
+            Widget::Clock => {
+                let n = self.clock();
+                (n.time, long_date(n.date, false))
+            }
+            Widget::System => {
+                let s = self.meter.data.lock().unwrap();
+                (tr("Auslastung", "Load").into(), [p("CPU", s.cpu), p("RAM", s.ram), p(tr("Grafikkarte", "Graphics card"), s.gpu)].into_iter().flatten().collect::<Vec<_>>().join(", "))
+            }
+            Widget::Battery => (tr("Akku", "Battery").into(), self.battery().map(|b| battery_text(&b)).unwrap_or_default()),
+            Widget::Music => (tr("Musik", "Music").into(), self.song().map(|s| format!("{} {}", s.title, s.artist)).unwrap_or_default()),
+            // the drives are read one by one
+            Widget::Drives => Default::default(),
+            Widget::Calendar => {
+                let (y, m) = shifted(self.clock().date, self.menu.month);
+                (tr("Kalender", "Calendar").into(), format!("{} {y}", tr(MONTHS[m as usize - 1].0, MONTHS[m as usize - 1].1)))
+            }
+            Widget::Countdown => ("Countdown".into(), countdown(&self.cfg.countdown, self.clock().date).map(|(n, s)| format!("{s} {}", in_days(n))).unwrap_or_default()),
+            Widget::Note => (tr("Notiz", "Note").into(), self.cfg.note.clone()),
+        }
+    }
+    pub fn drive_text(&self, root: &str) -> String {
+        self.meter.data.lock().unwrap().drives.iter().find(|d| d.root == root).map(|d| format!("{} {}", size(d.free), tr("frei", "free"))).unwrap_or_default()
+    }
+
     /// Cells for the widgets, from (x, y) on.
     pub fn put_widgets(&mut self, v: Vec<(Widget, Rect)>, x: f32, y: f32) {
         let cell = |r: Rect, kind: Kind, what: What| Cell { r, pane: WIDGETS, kind, what, ..Default::default() };

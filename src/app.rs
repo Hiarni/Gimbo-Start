@@ -27,6 +27,7 @@ use crate::symbol::Img;
 use crate::taskbar::{Look, Taskbar};
 use crate::ui::{self, Field, Theme, hiword, loword};
 use crate::util::{self, tr};
+use crate::say::Win;
 use crate::{apps, hook, launch, search, update};
 
 pub const CLASS: PCWSTR = w!("GimboStartMain");
@@ -44,6 +45,8 @@ pub const WM_FOLDER: u32 = WM_APP + 10;
 pub const WM_CMD: u32 = WM_APP + 11;
 pub const WM_STATS: u32 = WM_APP + 12;
 pub const WM_PEEK: u32 = WM_APP + 13;
+/// from a screen reader
+pub const WM_SAY: u32 = WM_APP + 14;
 
 const T_SAVE: usize = 1;
 const T_SCAN: usize = 2;
@@ -1206,6 +1209,7 @@ pub fn hide() {
         // only peek until it is gone: a dialog waiting in the queue would open with the menu in front
         peek(|a| a.peek.want.clear());
         crate::peek::hide();
+        crate::say::closed();
         unsafe {
             let _ = KillTimer(Some(h), T_FRONT);
             let _ = KillTimer(Some(h), T_SLIDE);
@@ -1265,7 +1269,12 @@ pub fn watch_leave(h: HWND) {
 unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match m {
-            WM_PAINT => paint(h, |a, dc| if a.menu.shown { a.paint_menu(dc) }),
+            WM_PAINT => {
+                paint(h, |a, dc| if a.menu.shown { a.paint_menu(dc) });
+                crate::say::changed(h, Win::Menu);
+            }
+            WM_GETOBJECT => return crate::say::answer(h, Win::Menu, w, l).unwrap_or_else(|| DefWindowProcW(h, m, w, l)),
+            WM_SAY => crate::say::act(Win::Menu, l.0 as i32, w.0 == 1),
             WM_ERASEBKGND => return LRESULT(1),
             // no frame of its own
             WM_NCCALCSIZE if w.0 != 0 => {}
@@ -1427,7 +1436,12 @@ fn watch_front(h: HWND) {
 unsafe extern "system" fn popup_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match m {
-            WM_PAINT => paint(h, |a, dc| if a.popup.shown { a.paint_popup(dc) }),
+            WM_PAINT => {
+                paint(h, |a, dc| if a.popup.shown { a.paint_popup(dc) });
+                crate::say::changed(h, Win::Popup);
+            }
+            WM_GETOBJECT => return crate::say::answer(h, Win::Popup, w, l).unwrap_or_else(|| DefWindowProcW(h, m, w, l)),
+            WM_SAY => crate::say::act(Win::Popup, l.0 as i32, w.0 == 1),
             WM_ERASEBKGND => return LRESULT(1),
             WM_NCCALCSIZE if w.0 != 0 => {}
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),

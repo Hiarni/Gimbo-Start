@@ -18,6 +18,7 @@ mod peek;
 mod pictures;
 mod player;
 mod popup;
+mod say;
 mod search;
 mod settings;
 mod shellmenu;

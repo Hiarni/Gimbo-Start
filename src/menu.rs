@@ -1267,6 +1267,42 @@ impl App {
             }
         }
     }
+    /// For a screen reader: chooses a spot, or does what a click does.
+    pub fn choose(&mut self, s: Spot, act: bool) {
+        self.menu.active = Some(s);
+        self.menu.by_key = true;
+        self.show_active();
+        if act {
+            self.act_spot(s, false);
+        }
+        self.repaint_menu();
+    }
+    /// The words for a button without any.
+    pub fn spot_name(&self, s: Spot) -> String {
+        match s {
+            Spot::Cell(i) => self.menu.cells.get(i).map(|c| c.label.clone()).unwrap_or_default(),
+            Spot::Power => (if self.cfg.power == PowerDo::Menu { tr("Ein/Aus", "Power") } else { power_name(self.cfg.power) }).into(),
+            Spot::More => tr("Ein/Aus: weitere", "Power: more").into(),
+            Spot::All => (if self.menu.view == View::All { tr("Zurück", "Back") } else { tr("Alle Programme", "All programs") }).into(),
+            Spot::User => format!("{} {}", tr("Konto", "Account"), self.user.name).trim().into(),
+            Spot::Update => format!("Gimbo Start · {}", self.update_label()),
+        }
+    }
+    /// What a cell says when it is read out: its name, and what else stands there.
+    pub fn spoken(&self, c: &Cell) -> (String, String) {
+        let n = |s: &str| (s.to_string(), String::new());
+        match &c.what {
+            What::Month(d) => n(if *d < 0 { tr("Voriger Monat", "Previous month") } else { tr("Nächster Monat", "Next month") }),
+            What::NewPage => n(tr("Neue Seite", "New page")),
+            What::Music(Key::Back) => n(tr("Voriger Titel", "Previous track")),
+            What::Music(Key::Next) => n(tr("Nächster Titel", "Next track")),
+            What::Music(Key::Toggle) => n(if self.song().is_some_and(|s| s.playing) { tr("Pause", "Pause") } else { tr("Wiedergabe", "Play") }),
+            What::Place(d) => (format!("{} {}", tr("Laufwerk", "Drive"), d.trim_end_matches('\\')), self.drive_text(d)),
+            What::Widget(w) => self.widget_text(*w),
+            What::App(..) if c.new => (c.label.clone(), format!("{} {}", tr("neu", "new"), c.sub).trim().into()),
+            _ => (c.label.clone(), c.sub.clone()),
+        }
+    }
     fn act_spot(&mut self, s: Spot, admin: bool) {
         match s {
             Spot::Cell(i) => self.act_cell(i, admin),
@@ -2533,7 +2569,7 @@ impl App {
 pub const WM_MOUSELEAVE_: u32 = windows::Win32::UI::Controls::WM_MOUSELEAVE;
 
 /// What the keyboard goes to. Of the headlines only those that hide something.
-fn selectable(c: &Cell) -> bool {
+pub fn selectable(c: &Cell) -> bool {
     match c.kind {
         Kind::Head => !c.sub.is_empty(),
         Kind::Line | Kind::Hint | Kind::Frame => false,

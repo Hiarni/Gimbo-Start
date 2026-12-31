@@ -222,7 +222,7 @@ impl App {
         RECT { left: x, top: y, right: x + w, bottom: y + h }
     }
 
-    fn popup_rects(&self) -> Vec<Rect> {
+    pub fn popup_rects(&self) -> Vec<Rect> {
         let mut y = PAD - self.popup.at + if self.popup.title.is_empty() { 0.0 } else { 28.0 };
         self.popup
             .items
@@ -298,7 +298,7 @@ impl App {
         self.repaint_popup();
     }
 
-    fn popup_act(&mut self, i: usize) {
+    pub fn popup_act(&mut self, i: usize) {
         let Some(it) = self.popup.items.get(i).cloned() else { return };
         if !matches!(it.act, Act::Drill(_) | Act::Back) {
             self.fx.push(Fx::PopupHide);
