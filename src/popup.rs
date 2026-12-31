@@ -44,6 +44,8 @@ impl Item {
 pub struct Popup {
     pub h: HWND,
     pub shown: bool,
+    /// chosen with the space bar: its character is still to come
+    pub space: bool,
     pub items: Vec<Item>,
     pub title: String,
     pub active: Option<usize>,
@@ -277,6 +279,7 @@ impl App {
             }
             VK_RETURN | VK_SPACE => {
                 if let Some(i) = self.popup.active {
+                    self.popup.space = vk == VK_SPACE;
                     self.popup_act(i);
                 }
             }

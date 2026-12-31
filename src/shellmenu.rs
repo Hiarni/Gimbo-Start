@@ -5,8 +5,10 @@
 use std::sync::Mutex;
 
 use windows::Win32::Foundation::*;
+use windows::core::{PCWSTR, w};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::cfg::Config;
@@ -57,26 +59,41 @@ fn clean(s: &str) -> Option<String> {
     (whole && s.len() < MAX && !s.contains(char::is_control)).then_some(s)
 }
 
-/// `--pin` while no copy runs: right into the file with the settings.
-pub fn write(path: &str) {
-    let Some(p) = clean(path) else { return };
+/// `--pin` while no copy runs: right into the file with the settings. False: not pinned.
+pub fn write(path: &str) -> bool {
+    let Some(p) = clean(path) else { return false };
     let mut l = crate::cfg::load();
     // never over a file that could not be read; the first start is to bring Windows' pins along
-    if !l.locked && !l.fresh && !l.cfg.is_pinned(&p) {
+    if l.locked || l.fresh {
+        return false;
+    }
+    l.cfg.is_pinned(&p) || {
         l.cfg.pin(&p);
-        crate::cfg::save(&l.cfg);
+        crate::cfg::save(&l.cfg)
     }
 }
 
-/// `--pin`: to the running copy.
-pub fn send(h: HWND, path: &str) {
-    let Some(p) = clean(path) else { return };
+/// `--pin`: to the running copy. False: it did not take it.
+pub fn send(h: HWND, path: &str) -> bool {
+    let Some(p) = clean(path) else { return false };
     let u: Vec<u16> = p.encode_utf16().collect();
     let d = COPYDATASTRUCT { dwData: MARK, cbData: (u.len() * 2) as u32, lpData: u.as_ptr() as *mut _ };
     unsafe {
-        if SendMessageTimeoutW(h, WM_COPYDATA, WPARAM(0), LPARAM(&d as *const _ as isize), SMTO_ABORTIFHUNG, 5000, None).0 == 0 {
-            util::log("--pin: the running copy did not take it");
+        // the call may succeed and the answer still be no
+        let mut took = 0;
+        SendMessageTimeoutW(h, WM_COPYDATA, WPARAM(0), LPARAM(&d as *const _ as isize), SMTO_ABORTIFHUNG, 5000, Some(&mut took)).0 != 0 && took != 0
+    }
+}
+/// Tells that nothing was pinned: once, however many files were chosen.
+pub fn failed() {
+    util::log("--pin: not pinned");
+    unsafe {
+        let m = CreateMutexW(None, true, w!("Local\\GimboStart-pin-failed"));
+        if m.is_err() || GetLastError() == ERROR_ALREADY_EXISTS {
+            return;
         }
+        let t = util::wide(tr("Das ließ sich nicht anheften. Bitte Gimbo Start starten und noch einmal versuchen.", "This could not be pinned. Please start Gimbo Start and try again."));
+        MessageBoxW(None, PCWSTR(t.as_ptr()), w!("Gimbo Start"), MB_ICONINFORMATION | MB_SETFOREGROUND);
     }
 }
 

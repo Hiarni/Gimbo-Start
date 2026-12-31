@@ -447,7 +447,11 @@ impl Config {
             return false;
         }
         match self.pins.iter().position(|g| g.pages.contains(&page)) {
-            Some(g) => self.move_pin(from, at(g, usize::MAX)),
+            Some(g) => {
+                // as with pinning: what goes there is to be seen
+                self.pins[g].closed = false;
+                self.move_pin(from, at(g, usize::MAX))
+            }
             None => {
                 self.pin_to_new_group(from, "", page);
                 true
@@ -484,10 +488,18 @@ pub struct Loaded {
     pub fresh: bool,
 }
 
+/// Marks a backup, which holds the settings one level deeper.
+pub const KEEP: &str = "Gimbo Start";
+
 /// The settings, and whether all of the file could be understood.
 fn parse(b: &[u8]) -> Option<(Config, bool)> {
     let b = b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b);
-    let (mut c, whole): (Config, bool) = read(serde_json::from_slice(b).ok()?)?;
+    let mut v: Value = serde_json::from_slice(b).ok()?;
+    // a backup put here by hand
+    if v["app"] == KEEP && v["config"].is_object() {
+        v = v["config"].take();
+    }
+    let (mut c, whole): (Config, bool) = read(v)?;
     c.tidy();
     Some((c, whole))
 }
@@ -621,7 +633,8 @@ pub struct Usage {
     /// last attempt, and when GitHub last answered
     pub update_checked: u64,
     pub update_answered: u64,
-    pub update_skip: String,
+    /// the newer version found, for after a restart
+    pub update_found: String,
     /// could not be read: not to be overwritten
     #[serde(skip)]
     pub locked: bool,
@@ -843,5 +856,26 @@ mod tests {
         u.seen.insert("x".into(), 5_000_000);
         u.used.insert("y".into(), (4, 900_000_000));
         assert!(!u.is_new("x", 1000) && u.weight("y", 1000) < 0.1);
+    }
+    #[test]
+    fn a_backup_put_in_place_by_hand() {
+        let d = dir("backup");
+        let p = d.join("config.json");
+        let mut c = Config { rows: 9, ..Default::default() };
+        c.pin("a.lnk");
+        std::fs::write(&p, serde_json::to_vec(&serde_json::json!({ "app": KEEP, "version": "1", "config": c })).unwrap()).unwrap();
+        let l = load_from(&p);
+        assert!(l.cfg.rows == 9 && l.cfg.is_pinned("a.lnk") && !l.fresh && !d.join("config.bad.json").exists());
+        let _ = std::fs::remove_dir_all(d);
+    }
+    #[test]
+    fn a_pin_moved_to_a_page_is_seen() {
+        let mut c = Config::default();
+        c.pin("a");
+        let p = c.add_page("P").unwrap();
+        c.pins.push(Group { pages: vec![p], closed: true, items: vec![Pin { target: "b".into(), ..Default::default() }], ..Default::default() });
+        assert!(c.move_to_page(at(0, 0), p));
+        let g = c.pins.iter().find(|g| g.pages.contains(&p)).unwrap();
+        assert!(!g.closed && g.items.len() == 2);
     }
 }

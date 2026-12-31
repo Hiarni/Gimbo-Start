@@ -50,7 +50,7 @@ impl Icons {
             return best.and_then(|(_, i)| i.clone());
         }
         if self.asked.insert(k.clone()) {
-            let n = util::is_remote(&util::expand(target)) as usize;
+            let n = util::is_remote(&util::expand(target.strip_prefix(PICTURE).unwrap_or(target))) as usize;
             self.start(n);
             self.q[n].0.lock().unwrap().todo.push_back(k);
             self.q[n].1.notify_one();
@@ -133,7 +133,26 @@ impl Drop for Icons {
     }
 }
 
+/// The key for an icon somebody chose: of a picture itself, not of its kind of file.
+pub fn own(file: &str) -> String {
+    let e = file.rsplit('.').next().unwrap_or_default().to_lowercase();
+    if ["png", "jpg", "jpeg", "bmp"].contains(&e.as_str()) { format!("{PICTURE}{file}") } else { file.into() }
+}
+const PICTURE: &str = "picture|";
+
 pub fn load(target: &str, px: u32) -> Option<Img> {
+    if let Some(p) = target.strip_prefix(PICTURE) {
+        let i = crate::gfx::load_picture(p, 512)?;
+        // on a square: whatever its shape, all of it is seen
+        let n = i.w.max(i.h);
+        let (x, y) = (((n - i.w) / 2) as usize, ((n - i.h) / 2) as usize);
+        let mut q = vec![0u32; (n * n) as usize];
+        for (l, line) in i.px.chunks_exact(i.w as usize).enumerate() {
+            let at = (y + l) * n as usize + x;
+            q[at..at + line.len()].copy_from_slice(line);
+        }
+        return Some(crate::symbol::from_picture(&Img::new(n, n, q), 0, px));
+    }
     unsafe {
         let i = apps::item(&apps::shell_name(target)).ok()?;
         let f: IShellItemImageFactory = i.cast().ok()?;
@@ -222,5 +241,20 @@ mod tests {
         i.have.insert(("b".into(), 32), Some(Arc::new(Img::new(1, 1, vec![0]))));
         i.trim(|_| true);
         assert!(!i.have.contains_key(&("a".into(), 32)) && i.have.contains_key(&("b".into(), 32)));
+    }
+    #[test]
+    fn an_own_picture_shows_itself() {
+        std::thread::spawn(|| {
+            unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED).unwrap() };
+            let p = std::env::temp_dir().join(format!("gimbo-start-icon-{}.png", std::process::id()));
+            // three times as high as wide: all of it, not a third
+            crate::gfx::save_png(&p, 20, 60, &(0..1200).map(|i| if i < 600 { 0xFFFF0000 } else { 0xFF0000FF }).collect::<Vec<u32>>()).unwrap();
+            let i = super::load(&super::own(&p.to_string_lossy()), 30).unwrap();
+            assert_eq!((i.w, i.h, i.px[15 + 30 * 3], i.px[15 + 30 * 26], i.px[30 * 15]), (30, 30, 0xFFFF0000, 0xFF0000FF, 0));
+            std::fs::remove_file(&p).unwrap();
+        })
+        .join()
+        .unwrap();
+        assert_eq!(super::own(r"C:\a.ico"), r"C:\a.ico");
     }
 }

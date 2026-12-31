@@ -103,6 +103,8 @@ Root: HKCU; Subkey: "Software\Classes\Drive\shell\GimboStart.Pin"; ValueType: no
 Type: files; Name: "{app}\{#AppExe}.old"
 Type: files; Name: "{app}\{#AppExe}.*.old"
 Type: files; Name: "{app}\{#AppExe}.new"
+Type: filesandordirs; Name: "{localappdata}\GimboStart\update"
+Type: dirifempty; Name: "{localappdata}\GimboStart"
 
 [Code]
 var

@@ -111,7 +111,10 @@ pub fn write_safe(path: &Path, data: &[u8]) -> std::io::Result<()> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
-    let tmp = path.with_extension("tmp");
+    // a name of its own: the folder may be anybody's
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".gimbo-tmp");
+    let tmp = std::path::PathBuf::from(tmp);
     {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(data)?;
@@ -280,5 +283,15 @@ mod tests {
     #[test]
     fn letters_in_two_parts() {
         assert_eq!(fold("U\u{308}bung e\u{301}"), fold("\u{dc}bung \u{e9}"));
+    }
+    #[test]
+    fn writing_leaves_the_neighbours_alone() {
+        let d = std::env::temp_dir().join(format!("gimbo-start-write-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("plan.tmp"), "mein").unwrap();
+        write_safe(&d.join("plan.json"), b"neu").unwrap();
+        assert!(std::fs::read(d.join("plan.tmp")).unwrap() == b"mein" && std::fs::read(d.join("plan.json")).unwrap() == b"neu");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

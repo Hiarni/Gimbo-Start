@@ -774,10 +774,10 @@ impl App {
             }
             return;
         }
-        let mut apps: Vec<(i32, String, String)> = self
+        let mut apps: Vec<(i32, String, String, String)> = self
             .apps
             .iter()
-            .filter_map(|a| Some((search::score(&q, &a.key)? + (self.usage.weight(&a.target, now) * 30.0).min(150.0) as i32, a.target.clone(), a.name.clone())))
+            .filter_map(|a| Some((search::score(&q, &a.key)? + (self.usage.weight(&a.target, now) * 30.0).min(150.0) as i32, a.target.clone(), a.name.clone(), a.folder.clone())))
             .collect();
         // pins may lead to programs outside the Start menu, or carry an own name
         for p in self.cfg.all_pins() {
@@ -785,7 +785,7 @@ impl App {
             let k = util::fold(&n);
             if !apps.iter().any(|a| util::fold(&a.2) == k) {
                 if let Some(s) = search::score(&q, &k) {
-                    apps.push((s, p.target.clone(), n));
+                    apps.push((s, p.target.clone(), n, String::new()));
                 }
             }
         }
@@ -795,7 +795,9 @@ impl App {
             apps.retain(|a| a.0 > 100);
         }
         let mut seen = HashSet::new();
-        apps.retain(|a| seen.insert(util::fold(&a.2)));
+        // the same name in two folders are two programs
+        apps.retain(|a| seen.insert((util::fold(&a.2), util::fold(&a.3))));
+        let twice = |n: &str| seen.iter().filter(|s| s.0 == util::fold(n)).count() > 1;
 
         if let Some(v) = search::calc(&text) {
             let s = search::show_number(v);
@@ -808,8 +810,9 @@ impl App {
         }
         if !apps.is_empty() {
             self.push_head(0, tr("Programme", "Programs"), What::Nothing);
-            for (_, t, n) in apps.into_iter().take(8) {
-                self.push_row(0, What::Hit(Hit::App(t)), n, String::new(), row);
+            for (_, t, n, d) in apps.into_iter().take(8) {
+                let sub = if twice(&n) { d } else { String::new() };
+                self.push_row(0, What::Hit(Hit::App(t)), n, sub, row);
             }
         }
         if self.cfg.find_settings {
@@ -1468,6 +1471,10 @@ impl App {
     }
 
     pub fn menu_char(&mut self, u: u16) {
+        // the space that chose something in the small menu is no text
+        if std::mem::take(&mut self.popup.space) && u == 32 {
+            return;
+        }
         if let Some((_, f)) = &mut self.menu.rename {
             f.char(u);
             self.repaint_menu();
@@ -1690,7 +1697,7 @@ impl App {
     }
 
     /// Finds the gap between the pins next to the pointer, or the pin or tab below it.
-    fn drag_to(&mut self, x: f32, y: f32) {
+    pub fn drag_to(&mut self, x: f32, y: f32) {
         let mut best: Option<(f32, Drop, Rect)> = None;
         let from = self.menu.drag.as_ref().map(|d| d.from);
         let folder = from.and_then(|a| self.cfg.at(a)).is_some_and(|p| p.is_folder());
@@ -1729,12 +1736,15 @@ impl App {
             } else {
                 let after = y > r.y + r.h / 2.0;
                 let my = if after { r.bottom() } else { r.y };
-                ((my - y).abs(), after, rc(r.x + if c.indent { 26.0 } else { 4.0 }, my - 1.0, r.w - 8.0 - if c.indent { 22.0 } else { 0.0 }, 2.0))
+                // where two rows meet, the one below the pointer counts
+                ((my - y).abs() - if r.has(x, y) { 0.01 } else { 0.0 }, after, rc(r.x + if c.indent { 26.0 } else { 4.0 }, my - 1.0, r.w - 8.0 - if c.indent { 22.0 } else { 0.0 }, 2.0))
             };
             if best.is_none_or(|b| d < b.0) {
                 let n = after as usize;
                 best = Some((d, Drop::Before(match at_.j {
                     Some(j) => At { j: Some(j + n), ..at_ },
+                    // right below an open folder is its first place
+                    None if after && !tile && !folder && stack && self.menu.stack == Some(at_) => At { j: Some(0), ..at_ },
                     None => at(at_.g, at_.i + n),
                 }), mark));
             }
@@ -2087,13 +2097,12 @@ impl App {
     fn draw_pin(&mut self, c: &Cell, r: Rect, size: f32, t: &Theme) {
         match &c.what {
             What::App(a, _) => {
-                let own = !c.icon.is_empty();
-                self.draw_icon(if own { &c.icon } else { a }, r, size, t)
+                if c.icon.is_empty() { self.draw_icon(a, r, size, t) } else { self.draw_icon(&crate::icons::own(&c.icon), r, size, t) }
             }
             What::Stack(a) => {
                 let b = rc(r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0, size, size);
                 self.gfx.round(b, size * 0.24, t.text.a(0.14));
-                let v: Vec<String> = self.cfg.at(*a).map(|p| p.items.iter().take(4).map(|q| if q.icon.is_empty() { q.target.clone() } else { q.icon.clone() }).collect()).unwrap_or_default();
+                let v: Vec<String> = self.cfg.at(*a).map(|p| p.items.iter().take(4).map(|q| if q.icon.is_empty() { q.target.clone() } else { crate::icons::own(&q.icon) }).collect()).unwrap_or_default();
                 let (k, gap) = ((size * 0.36).floor(), size * 0.08);
                 let off = (size - 2.0 * k - gap) / 2.0;
                 for (i, s) in v.iter().enumerate() {

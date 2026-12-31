@@ -96,10 +96,16 @@ fn main() {
             }
         }
         if let Some(p) = after("--pin") {
-            match other {
+            let done = match other {
                 Some(h) => shellmenu::send(h, p),
-                None if first => shellmenu::write(p),
-                None => util::log("--pin: another copy is busy"),
+                None => first && shellmenu::write(p),
+            };
+            // the next one of several files goes on meanwhile
+            if first && let Ok(m) = m {
+                let _ = ReleaseMutex(m);
+            }
+            if !done {
+                shellmenu::failed();
             }
             return;
         }

@@ -44,7 +44,6 @@ pub const WM_FOLDER: u32 = WM_APP + 10;
 pub const WM_CMD: u32 = WM_APP + 11;
 pub const WM_STATS: u32 = WM_APP + 12;
 pub const WM_PEEK: u32 = WM_APP + 13;
-const WM_PIN: u32 = WM_APP + 14;
 
 const T_SAVE: usize = 1;
 const T_SCAN: usize = 2;
@@ -54,6 +53,7 @@ const T_SLIDE: usize = 5;
 const T_THEME: usize = 6;
 const T_AGAIN: usize = 7;
 const T_TICK: usize = 8;
+const T_PIN: usize = 9;
 
 pub type Change = Rc<dyn Fn(&mut Config)>;
 
@@ -146,6 +146,8 @@ pub struct App {
     pub cfg: Config,
     /// config.json could not be read: nothing is written over it
     pub locked: bool,
+    /// the last try to write the settings failed
+    pub unsaved: bool,
     pub usage: Usage,
     pub apps: Vec<apps::App>,
     pub ready: bool,
@@ -216,6 +218,8 @@ pub fn peek<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 impl App {
     pub fn new(main: HWND, l: Loaded) -> windows::core::Result<App> {
         let kept = keep_of(&l.cfg);
+        // the very first start may have ended before there was anything to pin
+        let fresh = l.fresh || !l.locked && !l.cfg.first_done && l.cfg.pins.is_empty();
         let cfg = l.cfg;
         util::set_german(match cfg.lang {
             Lang::Auto => util::windows_is_german(),
@@ -226,7 +230,8 @@ impl App {
             undo: Vec::new(),
             kept,
             locked: l.locked,
-            fresh: l.fresh,
+            unsaved: false,
+            fresh,
             usage: Usage::load(),
             apps: Vec::new(),
             ready: false,
@@ -287,8 +292,54 @@ impl App {
                 self.undo.remove(0);
             }
         }
+        self.note_names();
         self.fx.push(Fx::SaveConfig);
         self.fx.push(Fx::Apply);
+    }
+    /// Remembers what pinned packaged apps are called: known at the next start before the list is.
+    fn note_names(&mut self) {
+        let wanted: Vec<String> = self.cfg.all_pins().map(|p| &p.target).chain(self.cfg.side.iter().map(|s| &s.target)).filter(|t| apps::is_packaged(t)).cloned().collect();
+        let mut new = false;
+        for t in wanted {
+            if let Some(n) = self.find_app(&t).map(|a| a.name.clone()).filter(|n| self.usage.names.get(&t) != Some(n)) {
+                self.usage.names.insert(t, n);
+                new = true;
+            }
+        }
+        if new {
+            self.fx.push(Fx::SaveUsage);
+        }
+    }
+    /// Pins what the Explorer sent; true when there was something new.
+    fn pin_waiting(&mut self) -> bool {
+        let p = self.page();
+        let new = crate::shellmenu::take(&mut self.cfg, p);
+        if new {
+            self.changed();
+        }
+        new
+    }
+    /// Pins taken over from Windows lead to its own copy of a shortcut: to the program itself, so
+    /// it counts as pinned in the list too.
+    fn own_targets(&mut self) {
+        let copy = |t: &str| t.to_lowercase().contains(r"\user pinned\startmenu\");
+        let apps = &self.apps;
+        let taken: std::collections::HashSet<String> = self.cfg.all_pins().map(|p| p.target.to_lowercase()).collect();
+        let mut any = false;
+        let pins = self.cfg.pins.iter_mut().flat_map(|g| &mut g.items).flat_map(|p| if p.is_folder() { p.items.iter_mut() } else { std::slice::from_mut(p).iter_mut() });
+        for p in pins.filter(|p| copy(&p.target)) {
+            let key = util::fold(&std::path::Path::new(&p.target).file_stem().unwrap_or_default().to_string_lossy());
+            let mut fit = apps.iter().filter(|a| a.key == key);
+            if let (Some(a), None) = (fit.next(), fit.next()) {
+                if !taken.contains(&a.target.to_lowercase()) {
+                    p.target = a.target.clone();
+                    any = true;
+                }
+            }
+        }
+        if any {
+            self.quiet_change();
+        }
     }
 
     /// A change of the pins that is not worth taking back (a group folded up).
@@ -298,13 +349,18 @@ impl App {
     }
     /// Taking back an earlier change leaves the quiet ones since then alone.
     pub fn keep_quiet(&mut self) {
-        self.kept = keep_of(&self.cfg);
-        for (pins, _, pages) in &mut self.undo {
-            for p in pages.iter_mut() {
-                if let Some(n) = self.cfg.pages.iter().find(|n| n.id == p.id) {
-                    p.name = n.name.clone();
+        let was = std::mem::replace(&mut self.kept, keep_of(&self.cfg)).2;
+        // a name that was just typed: back to where the page got the one before
+        for n in &self.cfg.pages {
+            let Some(old) = was.iter().find(|p| p.id == n.id).map(|p| &p.name).filter(|o| **o != n.name) else { continue };
+            for (_, _, pages) in self.undo.iter_mut().rev() {
+                match pages.iter_mut().find(|p| p.id == n.id && p.name == *old) {
+                    Some(p) => p.name = n.name.clone(),
+                    None => break,
                 }
             }
+        }
+        for (pins, _, _) in &mut self.undo {
             for (g, n) in pins.iter_mut().zip(&self.cfg.pins).filter(|(g, n)| g.name == n.name) {
                 g.closed = n.closed;
             }
@@ -726,15 +782,12 @@ impl App {
             if changed {
                 let now = util::unix_now();
                 // what only comes later is not new
-                let mut dirty = whole && self.usage.note(self.apps.iter().map(|a| a.target.clone()), now);
-                let wanted: Vec<String> = self.cfg.all_pins().map(|p| p.target.clone()).chain(self.cfg.side.iter().map(|s| s.target.clone())).filter(|t| apps::is_packaged(t)).collect();
-                for t in wanted {
-                    if let Some(n) = self.find_app(&t).map(|a| a.name.clone()) {
-                        dirty |= self.usage.names.insert(t, n.clone()) != Some(n);
-                    }
-                }
-                if dirty {
+                if whole && self.usage.note(self.apps.iter().map(|a| a.target.clone()), now) {
                     self.fx.push(Fx::SaveUsage);
+                }
+                self.note_names();
+                if whole {
+                    self.own_targets();
                 }
                 if !first {
                     // an updated program may have a new icon
@@ -746,6 +799,10 @@ impl App {
             }
         }
         self.fresh &= again;
+        if !again && !self.cfg.first_done {
+            self.cfg.first_done = true;
+            self.fx.push(Fx::SaveConfig);
+        }
         if self.scan_again {
             self.scan_again = false;
             self.scan();
@@ -860,6 +917,10 @@ fn exec(x: Fx) {
 /// Writes what is waiting to be written.
 pub fn save() {
     peek(|a| {
+        // from the Explorer, only just now
+        if a.pin_waiting() {
+            a.dirty.0 = true;
+        }
         if std::mem::take(&mut a.dirty.0) && !a.locked && !a.demo {
             save_cfg(a);
         }
@@ -869,9 +930,15 @@ pub fn save() {
     });
 }
 fn save_cfg(a: &mut App) {
-    // a failed write is tried again with the next change
-    if !crate::cfg::save(&a.cfg) {
+    let failed = !crate::cfg::save(&a.cfg);
+    if failed {
+        // a full disk, a file held by another program: again in a while
         a.dirty.0 = true;
+        unsafe { SetTimer(Some(a.main), T_SAVE, 30_000, None) };
+    }
+    if a.unsaved != failed {
+        a.unsaved = failed;
+        a.repaint_set();
     }
 }
 
@@ -1110,7 +1177,7 @@ pub fn hide() {
             a.gfx.trim();
             if a.set.h.is_invalid() {
                 let keep: std::collections::HashSet<String> =
-                    a.cfg.all_pins().flat_map(|p| [p.target.clone(), p.icon.clone()]).chain(a.cfg.side.iter().map(|s| s.target.clone())).chain(a.cfg.side.iter().filter_map(|s| crate::known::find(&s.target)).map(crate::menu::known_icon)).chain(a.apps.iter().map(|x| x.target.clone())).collect();
+                    a.cfg.all_pins().flat_map(|p| [p.target.clone(), crate::icons::own(&p.icon)]).chain(a.cfg.side.iter().map(|s| s.target.clone())).chain(a.cfg.side.iter().filter_map(|s| crate::known::find(&s.target)).map(crate::menu::known_icon)).chain(a.apps.iter().map(|x| x.target.clone())).collect();
                 a.icons.trim(|t| keep.contains(t));
             }
         });
@@ -1212,7 +1279,10 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             }
             WM_KEYDOWN => {
                 let vk = VIRTUAL_KEY(w.0 as u16);
-                with(|a| if a.popup.shown { a.popup_key(vk) } else { a.menu_key(vk) });
+                with(|a| {
+                    a.popup.space = false;
+                    if a.popup.shown { a.popup_key(vk) } else { a.menu_key(vk) }
+                });
             }
             WM_SYSKEYDOWN if w.0 as u16 == VK_F10.0 => {
                 with(|a| if !a.popup.shown { a.menu_key(VK_F10) });
@@ -1352,16 +1422,9 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 if !crate::shellmenu::receive(l) {
                     return LRESULT(0);
                 }
-                let _ = PostMessageW(Some(h), WM_PIN, WPARAM(0), LPARAM(0));
+                // several files at once come one after the other, and are taken back together
+                SetTimer(Some(h), T_PIN, 400, None);
                 return LRESULT(1);
-            }
-            WM_PIN => {
-                with(|a| {
-                    let p = a.page();
-                    if crate::shellmenu::take(&mut a.cfg, p) {
-                        a.changed();
-                    }
-                });
             }
             WM_NATIVE => {
                 // Windows' own menu came although the key is ours: a program with administrator
@@ -1437,6 +1500,10 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 T_SAVE => {
                     let _ = KillTimer(Some(h), T_SAVE);
                     save();
+                }
+                T_PIN => {
+                    let _ = KillTimer(Some(h), T_PIN);
+                    with(|a| a.pin_waiting());
                 }
                 T_SCAN => {
                     let _ = KillTimer(Some(h), T_SCAN);
@@ -1719,6 +1786,114 @@ mod tests {
         a.menu.q = ui::Field::with("qqqqzz");
         a.typed();
         assert!(a.menu.cells.iter().any(|c| c.pane == 0 && c.kind == crate::menu::Kind::Hint));
+    }
+    fn store(n: &str, folder: &str, target: &str) -> apps::App {
+        apps::App { key: util::fold(n), name: n.into(), target: target.into(), folder: folder.into(), aumid: String::new() }
+    }
+    #[test]
+    fn the_space_that_chooses_is_no_text() {
+        use crate::popup::Item;
+        let mut a = demo(2);
+        a.cfg.pins[0].name = "Arbeit".into();
+        a.build();
+        (a.popup.shown, a.popup.items, a.popup.active) = (true, vec![Item::new(' ', "x", Act::RenameGroup(0))], Some(0));
+        a.popup_key(VK_SPACE);
+        a.popup.shown = false;
+        a.menu_char(32);
+        a.finish_rename(true);
+        assert_eq!(a.cfg.pins[0].name, "Arbeit");
+        // the next one is text again
+        a.do_act(Act::RenameGroup(0));
+        a.menu_char(32);
+        a.menu_char(b'x' as u16);
+        a.finish_rename(true);
+        assert_eq!(a.cfg.pins[0].name, "x");
+    }
+    #[test]
+    fn a_page_gets_its_old_name_back() {
+        let mut a = demo(2);
+        let id = a.cfg.add_page("Arbeit").unwrap();
+        a.changed();
+        a.cfg.pages[0].name = "Büro".into();
+        a.changed();
+        a.cfg.pins[0].closed = true;
+        a.quiet_change();
+        a.do_act(Act::Undo);
+        assert_eq!(a.cfg.pages[0].name, "Arbeit");
+        // another page with the same number is another page
+        a.cfg.pages.clear();
+        a.changed();
+        assert_eq!(a.cfg.add_page("Neu"), Some(id));
+        a.changed();
+        a.cfg.pages[0].name = "Privat".into();
+        a.keep_quiet();
+        a.do_act(Act::Undo);
+        assert!(a.cfg.pages.is_empty());
+        a.do_act(Act::Undo);
+        assert_eq!(a.cfg.pages[0].name, "Arbeit");
+    }
+    #[test]
+    fn the_first_place_of_an_open_folder() {
+        use crate::cfg::{At, at};
+        use crate::menu::{Drag, Drop, Spot};
+        let mut a = demo(6);
+        let f = a.cfg.into_folder(at(0, 2), at(0, 1), "F").unwrap();
+        for _ in 0..2 {
+            a.cfg.into_folder(at(0, 2), f, "").unwrap();
+        }
+        a.menu.stack = Some(f);
+        a.build();
+        let cell = |a: &App, p: At| a.menu.cells.iter().position(|c| matches!(&c.what, What::App(_, Some(b)) | What::Stack(b) if *b == p)).unwrap();
+        let to = |a: &mut App, from: At, over: At, part: f32| {
+            let i = cell(a, from);
+            a.menu.drag = Some(Drag { from, cell: i, x: 0.0, y: 0.0, to: None, mark: Default::default() });
+            let r = a.spot_rect(Spot::Cell(cell(a, over)));
+            a.drag_to(r.x + 60.0, r.y + r.h * part);
+            a.menu.drag.take().unwrap().to
+        };
+        let first = Some(Drop::Before(At { j: Some(0), ..f }));
+        let (third, next) = (At { j: Some(2), ..f }, at(0, f.i + 1));
+        assert!(to(&mut a, third, At { j: Some(0), ..f }, 0.12) == first);
+        assert!(to(&mut a, third, f, 0.95) == first);
+        // the row below the folder does not lead into it
+        assert!(to(&mut a, at(0, 0), next, 0.12) == Some(Drop::Before(next)));
+    }
+    #[test]
+    fn two_programs_of_one_name() {
+        let mut a = demo(0);
+        a.apps = vec![store("Konfiguration", "Produkt A", "a.lnk"), store("Konfiguration", "Produkt B", "b.lnk"), store("Konfigurator", "Produkt B", "c.lnk")];
+        a.menu.shown = true;
+        a.menu.q.insert("konfig");
+        a.typed();
+        let v: Vec<_> = a.menu.cells.iter().filter(|c| matches!(c.what, What::Hit(crate::menu::Hit::App(_)))).map(|c| c.sub.as_str()).collect();
+        assert_eq!(v, ["", "Produkt A", "Produkt B"]);
+    }
+    #[test]
+    fn pins_of_windows_are_the_programs_themselves() {
+        let mut a = demo(0);
+        a.usage = Default::default();
+        let old = r"C:\Q\User Pinned\StartMenu\Firefox.lnk";
+        a.cfg.pin(old);
+        a.cfg.pin(r"C:\Q\User Pinned\StartMenu\Alt.lnk");
+        a.kept = keep_of(&a.cfg);
+        *a.scanned.lock().unwrap() = Some((vec![store("Firefox", "", r"P\Firefox.lnk"), store("Rechner", "", "Fam_1!App")], true));
+        a.scan_done();
+        assert!(a.cfg.is_pinned(r"P\Firefox.lnk") && !a.cfg.is_pinned(old) && a.cfg.all_pins().count() == 2 && a.undo.is_empty());
+        // what a packaged app is called is known from the moment it is pinned
+        a.do_act(Act::Pin("Fam_1!App".into()));
+        assert_eq!(a.usage.names.get("Fam_1!App").map(String::as_str), Some("Rechner"));
+    }
+    #[test]
+    fn a_first_start_that_ended_early() {
+        let load = |c: Config, locked| App::new(HWND::default(), crate::cfg::Loaded { cfg: c, locked, fresh: false }).unwrap();
+        let mut a = load(Config::default(), false);
+        a.demo = true;
+        assert!(a.fresh && !load(Config::default(), true).fresh);
+        *a.scanned.lock().unwrap() = Some((vec![store("Paint", "", "paint.lnk")], true));
+        a.scan_done();
+        assert!(a.cfg.is_pinned("paint.lnk") && a.cfg.first_done);
+        // whoever wants no pins keeps it that way
+        assert!(!load(Config { first_done: true, ..Default::default() }, false).fresh);
     }
     #[test]
     fn a_drag_stays_with_its_entry() {

@@ -555,7 +555,7 @@ impl App {
             Status::Failed(e) => e.clone(),
             Status::Loading { done, total } => format!("{:.1} MB {} {:.1} MB", *done as f64 / 1e6, tr("von", "of"), *total as f64 / 1e6),
             Status::Installing => tr("Wird geprüft und eingesetzt …", "Checking and installing …").into(),
-            Status::Staged(r, _) => format!("Version {} {}", update::ver_text(r.version), tr("ist geladen und kommt, sobald der PC kurz ruht", "is loaded and comes once the PC rests for a moment")),
+            Status::Staged(r, _) => format!("Version {} {}", update::ver_text(r.version), if c.updates == Updates::Auto { tr("ist geladen und kommt, sobald der PC kurz ruht", "is loaded and comes once the PC rests for a moment") } else { tr("ist geladen", "is loaded") }),
             Status::Placed => tr("Startet neu …", "Restarting …").into(),
         };
         let b = match &status {
@@ -707,6 +707,9 @@ impl App {
             say.push(
                 tr("Die Datei mit den Einstellungen war beim Start gesperrt. Änderungen gelten nur, bis Gimbo Start endet. Bitte Gimbo Start neu starten.", "The settings file was locked at the start. Changes last only until Gimbo Start ends. Please restart Gimbo Start.").to_string(),
             );
+        }
+        if self.unsaved {
+            say.push(tr("Die Einstellungen ließen sich nicht speichern. Gimbo Start versucht es weiter.", "The settings could not be saved. Gimbo Start keeps trying.").to_string());
         }
         for n in say {
             let hh = self.gfx.measure(&n, f(12.5).wrap(), cw - 32.0).1 + 18.0;
@@ -1838,7 +1841,6 @@ fn note(s: String) {
     });
 }
 
-const KEEP: &str = "Gimbo Start";
 
 pub fn perform(d: Do) {
     let Some((h, c)) = app::with(|a| (a.set.h, a.cfg.clone())) else { return };
@@ -1927,6 +1929,7 @@ pub fn perform(d: Do) {
             }
         }
         Do::Export if app::with(|a| a.locked && !a.demo) == Some(true) => note(tr("Nicht gesichert: Deine Einstellungen konnten beim Start nicht gelesen werden, es wären nur die Vorgaben.", "Not saved: your settings could not be read at the start, it would only be the defaults.").into()),
+        Do::Import | Do::Reset if app::with(|a| a.locked && !a.demo) == Some(true) => note(tr("Nichts geändert: Die Datei mit den Einstellungen war beim Start gesperrt, es würde nichts gespeichert. Bitte Gimbo Start neu starten.", "Nothing changed: the settings file was locked at the start, nothing would be saved. Please restart Gimbo Start.").into()),
         Do::Export => {
             let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
             let n = format!("Gimbo-Start-{}-{:04}-{:02}-{:02}.json", tr("Einstellungen", "Settings"), t.wYear, t.wMonth, t.wDay);
@@ -1946,12 +1949,13 @@ pub fn perform(d: Do) {
                     Err(e) => return note(format!("{} {e}", tr("Die Datei lässt sich nicht lesen:", "The file cannot be read:"))),
                 };
                 match read_backup(&b) {
-                    Some(new) => {
+                    Some((new, whole)) => {
                         if !keep_before(&app::with(|a| a.cfg.clone()).unwrap_or(c)) {
                             return;
                         }
                         set(&|c| *c = new.clone());
-                        note(format!("{} {}", tr("Wiederhergestellt.", "Restored."), tr(KEPT.0, KEPT.1)));
+                        let part = if whole { "" } else { tr(" Einzelne Werte wurden nicht verstanden und stehen auf der Vorgabe.", " Some values were not understood and are back to their defaults.") };
+                        note(format!("{}{part} {}", tr("Wiederhergestellt.", "Restored."), tr(KEPT.0, KEPT.1)));
                     }
                     None => note(tr("Das ist keine Sicherung von Gimbo Start", "This is not a backup of Gimbo Start").into()),
                 }
@@ -2029,7 +2033,7 @@ pub fn perform(d: Do) {
 }
 
 fn write_backup(p: &std::path::Path, c: &Config) -> Result<(), String> {
-    let b = serde_json::to_vec_pretty(&serde_json::json!({ "app": KEEP, "version": env!("CARGO_PKG_VERSION"), "config": c })).map_err(|e| e.to_string())?;
+    let b = serde_json::to_vec_pretty(&serde_json::json!({ "app": crate::cfg::KEEP, "version": env!("CARGO_PKG_VERSION"), "config": c })).map_err(|e| e.to_string())?;
     util::write_safe(p, &b).map_err(|e| e.to_string())
 }
 const KEPT: (&str, &str) = ("Der Stand davor liegt als Sicherung bei den Einstellungen.", "The state before is kept as a backup beside the settings.");
@@ -2045,23 +2049,32 @@ fn keep_before(c: &Config) -> bool {
 }
 fn keep_in(dir: &std::path::Path, stamp: &str, c: &Config) -> Result<(), String> {
     const NAME: &str = "config.vorher-";
-    write_backup(&dir.join(format!("{NAME}{stamp}.json")), c)?;
-    // the last few are enough
+    let new = dir.join(format!("{NAME}{stamp}.json"));
     let mut v: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(NAME)).map(|e| e.path()).collect();
+    // going through the backups one by one costs none of them
+    let now = serde_json::to_value(c).map_err(|e| e.to_string())?;
+    let same = |p: &std::path::PathBuf| std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).is_some_and(|v| v["config"] == now);
+    if v.iter().any(same) {
+        return Ok(());
+    }
+    write_backup(&new, c)?;
+    // the last few are enough; the new one stays, whatever the clock said before
+    v.retain(|p| *p != new);
     v.sort();
-    for p in v.iter().rev().skip(5) {
+    for p in v.iter().rev().skip(4) {
         let _ = std::fs::remove_file(p);
     }
     Ok(())
 }
-pub fn read_backup(b: &[u8]) -> Option<Config> {
+/// The settings in a backup, and whether all of it was understood.
+pub fn read_backup(b: &[u8]) -> Option<(Config, bool)> {
     let v: serde_json::Value = serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b)).ok()?;
-    if v["app"] != KEEP {
+    if v["app"] != crate::cfg::KEEP {
         return None;
     }
-    let (mut c, _): (Config, bool) = crate::cfg::read(v["config"].clone())?;
+    let (mut c, whole): (Config, bool) = crate::cfg::read(v["config"].clone())?;
     c.tidy();
-    Some(c)
+    Some((c, whole))
 }
 
 /// Windows' taskbar reads its settings again when told so.
@@ -2078,7 +2091,14 @@ pub fn update_tick() {
     let ready = app::with(|a| {
         let s = a.update.lock().unwrap().status.clone();
         let now = util::unix_now();
+        // found before the PC was restarted: soon again
+        let known = s == Status::Idle && update::parse_version(&a.usage.update_found).is_some_and(|v| v > update::current());
         match (a.cfg.updates, s) {
+            // loaded for "automatic", which it no longer is: only a find, and looking goes on
+            (Updates::Off | Updates::Notify, Status::Staged(r, _)) => {
+                a.update.lock().unwrap().status = Status::Available(r);
+                a.repaint_set();
+            }
             (Updates::Off, _) => {}
             (Updates::Auto, Status::Available(r)) if r.signed => {
                 a.update.lock().unwrap().status = Status::Idle;
@@ -2086,7 +2106,7 @@ pub fn update_tick() {
             }
             (Updates::Auto, Status::Staged(..)) => return !a.menu.shown && a.set.h.is_invalid() && idle_secs() > 120 && update::place_staged(&a.update),
             // (a time to come: the clock was wrong once)
-            (_, Status::Idle | Status::Current | Status::Failed(_) | Status::Available(_)) if now.abs_diff(a.usage.update_checked) > 86_400 => {
+            (_, Status::Idle | Status::Current | Status::Failed(_) | Status::Available(_)) if now.abs_diff(a.usage.update_checked) > if known { 900 } else { 86_400 } => {
                 // once a day, whatever comes of it: no storm of requests while offline
                 a.usage.update_checked = now;
                 a.fx.push(Fx::SaveUsage);
@@ -2111,7 +2131,19 @@ fn idle_secs() -> u32 {
 pub fn update_changed() {
     let placed = app::with(|a| {
         a.repaint_set();
-        let (placed, at) = { let s = a.update.lock().unwrap(); (s.status == Status::Placed, s.checked) };
+        let (placed, at, found) = {
+            let s = a.update.lock().unwrap();
+            let found = match &s.status {
+                Status::Available(r) => Some(update::ver_text(r.version)),
+                Status::Current => Some(String::new()),
+                _ => None,
+            };
+            (s.status == Status::Placed, s.checked, found)
+        };
+        if let Some(f) = found.filter(|f| *f != a.usage.update_found) {
+            a.usage.update_found = f;
+            a.fx.push(Fx::SaveUsage);
+        }
         if at > a.usage.update_answered {
             a.usage.update_answered = at;
             a.fx.push(Fx::SaveUsage);
@@ -2146,8 +2178,10 @@ mod tests {
     fn backup_only_of_this_program() {
         let mut c = Config { rows: 9, ..Default::default() };
         c.pin("C:\\a.lnk");
-        let b = serde_json::to_vec(&serde_json::json!({ "app": KEEP, "config": c })).unwrap();
-        assert_eq!(read_backup(&b), Some(c));
+        let b = serde_json::to_vec(&serde_json::json!({ "app": crate::cfg::KEEP, "config": c })).unwrap();
+        assert_eq!(read_backup(&b), Some((c, true)));
+        let (c, whole) = read_backup(br#"{"app":"Gimbo Start","config":{"layout":"Morgen","rows":9}}"#).unwrap();
+        assert!(c.rows == 9 && !whole);
         assert_eq!(read_backup(b"{}"), None);
         assert_eq!(read_backup(br#"{"app":"Gimbo Shot","config":{}}"#), None);
         assert_eq!(read_backup(b"kein json"), None);
@@ -2162,7 +2196,13 @@ mod tests {
         let mut v: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()).collect();
         v.sort();
         assert_eq!(v.len(), 5);
-        assert_eq!(read_backup(&std::fs::read(&v[4]).unwrap()).unwrap().rows, 11);
+        assert_eq!(read_backup(&std::fs::read(&v[4]).unwrap()).unwrap().0.rows, 11);
+        // one that is there already: nothing is written, nothing goes
+        keep_in(&d, "20270102-000000", &Config { rows: 11, ..Default::default() }).unwrap();
+        assert!(v.iter().all(|p| p.exists()) && std::fs::read_dir(&d).unwrap().count() == 5);
+        // a clock that was ahead: the new one stays all the same
+        keep_in(&d, "20200101-000000", &Config { rows: 20, ..Default::default() }).unwrap();
+        assert!(d.join("config.vorher-20200101-000000.json").exists() && std::fs::read_dir(&d).unwrap().count() == 5);
         std::fs::remove_dir_all(&d).unwrap();
         // no folder to write to
         std::fs::write(&d, "").unwrap();
