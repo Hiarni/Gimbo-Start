@@ -435,7 +435,7 @@ impl App {
                     hidden.push(r);
                 }
                 if hidden.is_empty() {
-                    hidden.push(row('\u{ED1A}', tr("Keine", "None"), tr("Rechtsklick auf ein Programm, dann „In „Alle Programme“ ausblenden“", "Right-click a program, then “Hide in “All programs””"), Ctl::None));
+                    hidden.push(row('\u{ED1A}', tr("Keine", "None"), tr("Rechtsklick auf ein Programm, dann „ausblenden“", "Right-click a program, then “Hide”"), Ctl::None));
                 }
                 hidden.push(row('\u{E721}', tr("In der Suche trotzdem finden", "Still find them in the search"), "", toggle(c.find_hidden, |c, v| c.find_hidden = v)));
                 vec![

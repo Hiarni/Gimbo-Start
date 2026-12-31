@@ -1733,9 +1733,9 @@ impl App {
             v.push(Item::new('\u{E8A9}', tr("In die Symbolleiste", "Add to side bar"), Act::SideAdd(t.into())));
         }
         if self.cfg.is_hidden(t) {
-            v.push(Item::new('\u{E7B3}', tr("In „Alle Programme“ wieder zeigen", "Show in “All programs” again"), Act::HideApp(t.into(), false)));
+            v.push(Item::new('\u{E7B3}', if self.cfg.find_hidden { tr("In „Alle Programme“ wieder zeigen", "Show in “All programs” again") } else { tr("In Liste und Suche wieder zeigen", "Show in list and search again") }, Act::HideApp(t.into(), false)));
         } else if self.find_app(t).is_some() {
-            v.push(Item::new('\u{ED1A}', tr("In „Alle Programme“ ausblenden", "Hide in “All programs”"), Act::HideApp(t.into(), true)));
+            v.push(Item::new('\u{ED1A}', if self.cfg.find_hidden { tr("In „Alle Programme“ ausblenden", "Hide in “All programs”") } else { tr("Aus Liste und Suche ausblenden", "Hide from list and search") }, Act::HideApp(t.into(), true)));
         }
         if !is_dir {
             v.push(Item::new('\u{E74D}', tr("Deinstallieren …", "Uninstall …"), Act::Go(Go::Run("ms-settings:appsfeatures".into(), String::new()))).line());

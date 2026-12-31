@@ -87,7 +87,7 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 
 - **Hide buttons:** “All programs”, power, account, side bar, the plus beside the tabs and the arrow at the end of a row each have a switch. Whatever is missing is still there by right-click.
 - **Search box only when typing:** it appears with the first letter.
-- **Hide programs:** whatever is in the way in “All programs” goes by right-click and can be brought back in the settings.
+- **Hide programs:** What is in the way disappears from “All programs” and the search with a right-click and comes back in the settings. If you like, the search still finds it.
 - **Room:** width of the menu and spacing of the rows can be set.
 
 ![Settings: bringing hidden programs back, page on opening](docs/screenshots/en/ausgeblendet.png)

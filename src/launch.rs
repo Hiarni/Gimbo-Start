@@ -96,6 +96,12 @@ fn open(t: &str, verb: &str, quiet: bool) -> windows::core::Result<()> {
     }
 }
 
+/// What a shortcut leads to; if that is gone, the shortcut itself.
+fn id_to_show(p: &str) -> Option<*mut windows::Win32::UI::Shell::Common::ITEMIDLIST> {
+    let id = |p: &str| unsafe { ILCreateFromPathW(PCWSTR(util::wide(p).as_ptr())) };
+    apps::resolve(p).map(|t| id(&t)).filter(|i| !i.is_null()).or_else(|| Some(id(p)).filter(|i| !i.is_null()))
+}
+
 fn admin_or_not(mut way: impl FnMut(&str, bool) -> windows::core::Result<()>) -> windows::core::Result<()> {
     or_else(way("runas", true), || {
         util::log("not as administrator, the usual way then");
@@ -115,12 +121,7 @@ fn run(g: &Go) -> windows::core::Result<()> {
             unsafe { ShellExecuteExW(&mut i) }
         }
         Go::Show(p) => unsafe {
-            let p = apps::resolve(p).unwrap_or_else(|| p.clone());
-            let w = util::wide(&p);
-            let id = ILCreateFromPathW(PCWSTR(w.as_ptr()));
-            if id.is_null() {
-                return Err(ERROR_FILE_NOT_FOUND.into());
-            }
+            let Some(id) = id_to_show(p) else { return Err(ERROR_FILE_NOT_FOUND.into()) };
             let r = SHOpenFolderAndSelectItems(id, None, 0);
             ILFree(Some(id));
             r
@@ -334,6 +335,26 @@ mod tests {
             Ok(())
         });
         assert!(r.is_ok() && n == 1);
+    }
+    #[test]
+    fn a_shortcut_to_nothing_is_shown_itself() {
+        use super::*;
+        use windows::Win32::System::Com::*;
+        use windows::core::Interface;
+        let d = std::env::temp_dir().join(format!("gimbo-start-show-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            l.SetPath(PCWSTR(util::wide(&p("gone.exe")).as_ptr())).unwrap();
+            l.cast::<IPersistFile>().unwrap().Save(PCWSTR(util::wide(&p("a.lnk")).as_ptr()), true).unwrap();
+        }
+        assert!(id_to_show(&p("gone.exe")).is_none());
+        let id = id_to_show(&p("a.lnk"));
+        unsafe { ILFree(id.map(|i| i as *const _)) };
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(id.is_some());
     }
     #[test]
     fn only_the_last_way_complains() {

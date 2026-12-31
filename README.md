@@ -87,7 +87,7 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 
 - **Knöpfe ausblenden:** „Alle Programme“, Ein/Aus, Konto, Symbolleiste, das Plus neben den Reitern und der Pfeil am Ende der Zeile haben je einen Schalter. Was fehlt, erreichst du weiter per Rechtsklick.
 - **Suchfeld erst beim Tippen:** Es erscheint mit dem ersten Buchstaben.
-- **Programme ausblenden:** Was in „Alle Programme“ stört, verschwindet per Rechtsklick und lässt sich in den Einstellungen zurückholen.
+- **Programme ausblenden:** Was stört, verschwindet per Rechtsklick aus „Alle Programme“ und der Suche und lässt sich in den Einstellungen zurückholen. Auf Wunsch findet die Suche es weiterhin.
 - **Platz:** Breite des Menüs und Abstand der Zeilen sind einstellbar.
 
 ![Einstellungen: ausgeblendete Programme zurückholen, Seite beim Öffnen](docs/screenshots/de/ausgeblendet.png)

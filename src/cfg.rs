@@ -210,8 +210,10 @@ pub struct Config {
     pub side_gap: u32,
     pub side_place: SidePlace,
     pub side_names: bool,
-    /// programs the list leaves out; the search still finds them unless told otherwise
+    /// programs left out by the list, and by the search unless told otherwise
     pub hidden: Vec<String>,
+    /// (under a new name in the file: up to 1.2.1 it was on for everybody, and hiding seemed to do nothing)
+    #[serde(rename = "search_hidden")]
     pub find_hidden: bool,
 
     pub pins: Vec<Group>,
@@ -323,7 +325,7 @@ impl Default for Config {
             side_place: SidePlace::Auto,
             side_names: false,
             hidden: Vec::new(),
-            find_hidden: true,
+            find_hidden: false,
             pins: Vec::new(),
             pages: Vec::new(),
             widgets: Vec::new(),
@@ -973,6 +975,10 @@ mod tests {
     }
     #[test]
     fn round_trip_and_unknown_fields() {
+        // the old switch was on for everybody
+        let c: Config = serde_json::from_str("{\"hidden\":[\"a.lnk\"],\"find_hidden\":true}").unwrap();
+        assert!(c.is_hidden("A.lnk") && !c.find_hidden);
+        assert!(serde_json::from_str::<Config>("{\"search_hidden\":true}").unwrap().find_hidden);
         let d = dir("rt");
         let p = d.join("config.json");
         let mut c = with(&[&["a"]]);
