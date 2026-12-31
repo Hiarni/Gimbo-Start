@@ -1836,6 +1836,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_CAPTURECHANGED => {
                 app::with(|a| a.set.down = None);
             }
+            WM_GESTURENOTIFY | WM_GESTURE => {
+                let Some(s) = ui::swipe(h, m, l) else { return DefWindowProcW(h, m, w, l) };
+                app::with(|a| {
+                    a.set.down = None;
+                    a.set_scroll(-s.d / a.set.scale);
+                });
+            }
             WM_MOUSEWHEEL => {
                 app::with(|a| {
                     let d = hiword(w.0 as isize) as f32 / 120.0;

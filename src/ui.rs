@@ -1,8 +1,11 @@
 //! What all windows share: colours, frames, the text field.
 
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -32,6 +35,8 @@ pub struct Theme {
     pub link: Color,
     pub on_accent: Color,
     pub danger: Color,
+    /// one of the contrast themes of Windows is on: its colours, nothing see-through
+    pub high: bool,
 }
 
 /// WCAG contrast of two colours.
@@ -76,14 +81,46 @@ impl Theme {
             link: readable(accent, base, 4.5),
             on_accent: if contrast(accent, hex(0xFFFFFF)) >= 3.0 { hex(0xFFFFFF) } else { hex(0x101115) },
             danger: c(0xB3261E, 0xA8321F, 0xFF8A80),
+            high: false,
+        }
+    }
+    /// The colours of a contrast theme: ground, text, choice, text on the choice, link.
+    fn contrast_of(c: [Color; 5]) -> Theme {
+        let [base, text, accent, on_accent, link] = c;
+        Theme {
+            dark: base.lum() < 0.18,
+            base,
+            side: base,
+            card: base,
+            text,
+            // grey on grey is what these themes are there to prevent
+            text2: text,
+            line: text.a(0.6),
+            hover: text.a(0.16),
+            press: text.a(0.28),
+            field: base,
+            seg: base.mix(text, 0.25),
+            accent,
+            link: readable(link, base, 4.5),
+            on_accent,
+            danger: text,
+            high: true,
         }
     }
     pub fn from(c: &Config) -> Theme {
+        if high_contrast() {
+            use windows::Win32::Graphics::Gdi::*;
+            let c = [COLOR_WINDOW, COLOR_WINDOWTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT];
+            return Theme::contrast_of(if CONTRAST.load(Relaxed) == 2 { [0x000000, 0xFFFFFF, 0x1AEBFF, 0x000000, 0xFFFF00].map(hex) } else { c.map(|c| hex(bgr(hex(unsafe { GetSysColor(c) })) & 0xFF_FFFF)) });
+        }
         Theme::of(c.mode, c.accent.unwrap_or_else(util::windows_accent))
     }
     /// For the menu: with its own colour, the text follows what is readable on it.
     pub fn menu(c: &Config) -> Theme {
         let t = Theme::from(c);
+        if t.high {
+            return t;
+        }
         let Some(own) = c.color else {
             let ink = c.ink.map(hex).filter(|k| contrast(*k, t.base) >= 4.5).unwrap_or(t.text);
             return Theme { text: ink, text2: if ink == t.text { t.text2 } else { readable(t.base.mix(ink, 0.72), t.base, 4.5) }, ..t };
@@ -184,7 +221,53 @@ pub fn dress_frame(h: HWND, t: &Theme, title: Color) {
 pub fn glass_now(g: Glass) -> Glass {
     use windows::Win32::System::Registry::HKEY_CURRENT_USER;
     let on = util::reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency").unwrap_or(1) != 0;
-    if g == Glass::Acrylic && !on { Glass::Solid } else { g }
+    if g == Glass::Acrylic && !on || high_contrast() { Glass::Solid } else { g }
+}
+
+/// 0 = as Windows says; the pictures of the README set it themselves (1 off, 2 on).
+pub static CONTRAST: AtomicU8 = AtomicU8::new(0);
+pub fn high_contrast() -> bool {
+    match CONTRAST.load(Relaxed) {
+        0 => unsafe {
+            let mut h = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+            SystemParametersInfoW(SPI_GETHIGHCONTRAST, h.cbSize, Some(&mut h as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok() && h.dwFlags.contains(HCF_HIGHCONTRASTON)
+        },
+        n => n == 2,
+    }
+}
+
+/// A finger sliding over a window: where it is, and how far it went since the last message.
+/// Up and down belongs to scrolling; a finger that starts sideways drags like a mouse, a short tap
+/// is a click and a long one the right button, all of which Windows does by itself.
+pub struct Swipe {
+    pub x: i32,
+    pub y: i32,
+    pub d: f32,
+    pub begin: bool,
+}
+pub unsafe fn swipe(h: HWND, m: u32, l: LPARAM) -> Option<Swipe> {
+    use windows::Win32::UI::Input::Touch::*;
+    thread_local!(static LAST: std::cell::Cell<i32> = const { std::cell::Cell::new(0) });
+    unsafe {
+        if m == WM_GESTURENOTIFY {
+            // 2: one finger up and down, 0x10: runs out softly; 4: one finger sideways, not wanted
+            let _ = SetGestureConfig(h, 0, &[GESTURECONFIG { dwID: GID_PAN, dwWant: 1 | 2 | 0x10, dwBlock: 4 | 8 }], size_of::<GESTURECONFIG>() as u32);
+            return None;
+        }
+        let g = HGESTUREINFO(l.0 as *mut _);
+        let mut i = GESTUREINFO { cbSize: size_of::<GESTUREINFO>() as u32, ..Default::default() };
+        if GetGestureInfo(g, &mut i).is_err() || i.dwID != GID_PAN.0 {
+            return None;
+        }
+        let _ = CloseGestureInfoHandle(g);
+        let y = i.ptsLocation.y as i32;
+        let begin = i.dwFlags & 1 != 0;
+        let d = if begin { 0 } else { y - LAST.get() };
+        LAST.set(y);
+        let mut p = POINT { x: i.ptsLocation.x as i32, y };
+        let _ = windows::Win32::Graphics::Gdi::ScreenToClient(h, &mut p);
+        Some(Swipe { x: p.x, y: p.y, d: d as f32, begin })
+    }
 }
 
 pub fn motion(m: Motion) -> bool {
@@ -454,5 +537,25 @@ mod tests {
         let mut f = Field::with("abc");
         assert!(!f.paste(None) && !f.paste(Some("\r\n \r\n")) && f.text() == "abc");
         assert!(f.paste(Some("\r\nx\r\ny")) && f.text() == "x");
+    }
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::*;
+    #[test]
+    fn contrast_themes_are_readable() {
+        // the four Windows brings: Aquatic, Desert, Dusk, Night sky
+        for c in [[0x202020, 0xFFFFFF, 0x8EE3F0, 0x263B50, 0x75E9FC], [0xFFFAEF, 0x3D3D3D, 0x903909, 0xFFF5E3, 0x1C5E75], [0x2D3236, 0xFFFFFF, 0xA1BFDE, 0x212D3B, 0x70EBDE], [0x000000, 0xFFFFFF, 0xD6B4FD, 0x2B2B2B, 0x8080FF]] {
+            let t = Theme::contrast_of(c.map(hex));
+            for k in [t.text, t.text2, t.danger, t.link] {
+                assert!(contrast(k, t.base) >= 4.5 && contrast(k, t.card) >= 4.5);
+            }
+            // also on what is chosen
+            for a in [0.16, 0.28] {
+                assert!(contrast(t.text, t.base.mix(t.text, a)) >= 4.5);
+            }
+            assert!(contrast(t.accent, t.base) >= 3.0 && contrast(t.on_accent, t.accent) >= 4.5 && t.high);
+        }
     }
 }

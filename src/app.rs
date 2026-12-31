@@ -1314,6 +1314,13 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                     a.menu.bar = None;
                 });
             }
+            WM_GESTURENOTIFY | WM_GESTURE => {
+                let Some(s) = ui::swipe(h, m, l) else { return DefWindowProcW(h, m, w, l) };
+                with(|a| {
+                    let k = a.menu.scale;
+                    a.menu_swipe(s.d / k, s.x as f32 / k, s.y as f32 / k, s.begin)
+                });
+            }
             WM_MOUSEWHEEL => {
                 with(|a| {
                     if a.popup.shown {
@@ -1435,6 +1442,14 @@ unsafe extern "system" fn popup_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
             }
             WM_MOUSELEAVE_ => {
                 with(|a| a.popup_mouse(m, -1.0, -1.0));
+            }
+            WM_GESTURENOTIFY | WM_GESTURE => {
+                let Some(s) = ui::swipe(h, m, l) else { return DefWindowProcW(h, m, w, l) };
+                with(|a| {
+                    a.popup.down = false;
+                    // the wheel moves 72 at a time
+                    a.popup_wheel(s.d / a.popup.scale / 72.0)
+                });
             }
             WM_MOUSEWHEEL => {
                 with(|a| a.popup_wheel(hiword(w.0 as isize) as f32 / 120.0));
@@ -2201,6 +2216,26 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn a_finger_pulls_the_list() {
+        let mut a = demo(40);
+        a.cfg.rows = 6;
+        a.build();
+        let p = a.menu.panes[0].r;
+        let (x, y) = (p.x + 20.0, p.y + 60.0);
+        assert!(a.menu.panes[0].max() > 100.0);
+        a.menu_mouse(WM_LBUTTONDOWN, x, y);
+        a.menu_swipe(0.0, x, y, true);
+        a.menu_swipe(-50.0, x, y - 50.0, false);
+        // on beyond the edge of the list: still the same one
+        a.menu_swipe(-20.0, x, -900.0, false);
+        assert_eq!(a.menu.panes[0].at, 70.0);
+        a.menu_swipe(500.0, x, y, false);
+        assert_eq!(a.menu.panes[0].at, 0.0);
+        // lifted: nothing starts
+        a.menu_mouse(WM_LBUTTONUP, x, y);
+        assert!(!a.fx.iter().any(|x| matches!(x, Fx::Go(_))));
     }
     #[test]
     fn installing_asks_first() {

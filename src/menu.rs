@@ -116,7 +116,7 @@ pub struct Pane {
     pub full: f32,
 }
 impl Pane {
-    fn max(&self) -> f32 {
+    pub fn max(&self) -> f32 {
         (self.full - self.r.h).max(0.0)
     }
 }
@@ -164,6 +164,8 @@ pub struct Menu {
     pub month: i32,
     /// the time shown last
     pub minute: String,
+    /// the pane a finger pulls
+    pub swipe: usize,
     /// below a taskbar at the top: it grows downwards
     pub hangs: bool,
     /// the drives of this PC
@@ -946,7 +948,7 @@ impl App {
                 self.push_head(0, tr("Installieren", "Install"), What::Nothing);
             }
             for p in v {
-                let sub = format!("{} · {}", p.id, tr("fragt vorher nach", "asks first"));
+                let sub = format!("{} · {}", p.id, tr("fragt nach", "asks first"));
                 self.push_row(0, What::Hit(Hit::Install(p.name.clone(), p.id)), p.name, sub, row.max(42.0));
             }
         }
@@ -1872,6 +1874,17 @@ impl App {
         (0..m.cells.len()).find(|i| m.cells[*i].kind == Kind::Head && matches!(m.cells[*i].what, What::Group(_) | What::Stack(_)) && m.panes[m.cells[*i].pane].r.has(x, y) && self.spot_rect(Spot::Cell(*i)).has(x, y)).map(Spot::Cell)
     }
 
+    /// A finger pulls the list along.
+    pub fn menu_swipe(&mut self, d: f32, x: f32, y: f32, begin: bool) {
+        if begin {
+            // what the finger touched first is not meant as a click any more
+            (self.menu.down, self.menu.drag, self.menu.active) = (None, None, None);
+            self.menu.swipe = (0..3).find(|p| self.menu.panes[*p].r.has(x, y)).filter(|p| self.menu.panes[*p].max() > 0.0).unwrap_or(0);
+        }
+        let k = &mut self.menu.panes[self.menu.swipe];
+        k.at = (k.at - d).clamp(0.0, k.max());
+        self.repaint_menu();
+    }
     pub fn menu_wheel(&mut self, delta: f32, x: f32, y: f32) {
         if self.menu.cells.iter().any(|c| c.what == What::Widget(Widget::Calendar) && c.r.has(x, y)) {
             return self.turn_month(if delta > 0.0 { -1 } else { 1 });
@@ -1971,18 +1984,18 @@ impl App {
 
     pub fn draw_menu(&mut self, s: &Surface, sharp: bool) {
         let t = self.mtheme;
-        let glass = if self.demo { self.cfg.glass } else { ui::glass_now(self.cfg.glass) };
+        let glass = if t.high { Glass::Solid } else if self.demo { self.cfg.glass } else { ui::glass_now(self.cfg.glass) };
         if !self.gfx.begin(s, self.menu.scale, sharp && glass == Glass::Solid) {
             return;
         }
         let alpha = if glass == Glass::Solid { 1.0 } else { self.cfg.opacity as f32 / 100.0 };
         self.gfx.clear(t.base.a(alpha));
         let whole = rc(0.0, 0.0, self.menu.w, self.menu.hgt);
-        if let Some(c) = self.cfg.color2.filter(|_| self.cfg.color.is_some()) {
+        if let Some(c) = self.cfg.color2.filter(|_| self.cfg.color.is_some() && !t.high) {
             self.gfx.clear(hex(0).a(0.0));
             self.gfx.slope(whole, t.base.a(alpha), hex(c).a(alpha));
         }
-        if let Some(p) = self.texture.clone() {
+        if let Some(p) = self.texture.clone().filter(|_| !t.high) {
             let mut k = self.cfg.picture_strength as f32 / 100.0;
             if self.cfg.wallpaper {
                 k = k.min(crate::looks::most(&t, self.texture_range));
@@ -2005,7 +2018,7 @@ impl App {
         self.draw_buttons(&t);
         self.draw_drag(&t);
         self.draw_tip(&t);
-        if crate::looks::is_retro(&self.cfg) {
+        if crate::looks::is_retro(&self.cfg) && !t.high {
             let (w, h) = (self.menu.w, self.menu.hgt);
             for (r, c) in [(rc(0.0, 0.0, w, 2.0), 0xFFFFFF), (rc(0.0, 0.0, 2.0, h), 0xFFFFFF), (rc(0.0, h - 2.0, w, 2.0), 0x808488), (rc(w - 2.0, 0.0, 2.0, h), 0x808488)] {
                 self.gfx.fill(r, hex(c));
@@ -2041,7 +2054,7 @@ impl App {
         let r = self.menu.search;
         let rad = if self.cfg.corner == Corner::Square { 2.0 } else { 7.0 };
         self.gfx.round(r, rad, t.field.a(if t.dark { 0.78 } else { 0.86 }));
-        self.gfx.frame(r, rad, t.line.a(0.14), self.gfx.px());
+        self.gfx.frame(r, rad, if t.high { t.text } else { t.line.a(0.14) }, self.gfx.px());
         let k = self.search_font();
         let tr_ = self.search_text();
         if self.searching() {
@@ -2320,8 +2333,8 @@ impl App {
     fn plate(&mut self, b: Rect, rad: f32, on: bool, pressed: bool, t: &Theme) {
         if on {
             self.gfx.round(b, rad, if pressed { t.press } else { t.hover });
-            if self.menu.by_key {
-                self.gfx.frame(b, rad, t.link.a(0.9), 1.5);
+            if self.menu.by_key || t.high {
+                self.gfx.frame(b, rad, if t.high { t.accent } else { t.link.a(0.9) }, if t.high { 2.0 } else { 1.5 });
             }
         }
     }
