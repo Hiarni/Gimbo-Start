@@ -102,8 +102,7 @@ impl Player {
                     }
                     let now = ask().ok().flatten();
                     // between two tracks some players have none for a moment
-                    missed = now.is_none() && last.is_some() && !missed;
-                    let now = if missed { last.clone() } else { now };
+                    let now = settle(&last, now, &mut missed);
                     {
                         let mut g = data.0.lock().unwrap();
                         g.no = g.no.wrapping_add(1);
@@ -138,6 +137,12 @@ macro_rules! wait {
         }
         op.GetResults()
     }};
+}
+
+/// One answer without a song is not believed, two are.
+fn settle(last: &Option<Song>, now: Option<Song>, missed: &mut bool) -> Option<Song> {
+    *missed = now.is_none() && last.is_some() && !*missed;
+    if *missed { last.clone() } else { now }
 }
 
 fn session() -> windows::core::Result<GlobalSystemMediaTransportControlsSession> {
@@ -215,5 +220,14 @@ mod tests {
         p.close();
         assert_eq!(util::tidy(" a\r\nb "), "a  b");
         assert_eq!(util::tidy(&"x".repeat(999)).len(), 200);
+    }
+    #[test]
+    fn a_gap_between_two_tracks() {
+        let (a, b) = (Some(Song { title: "A".into(), ..Default::default() }), Some(Song { title: "B".into(), ..Default::default() }));
+        let mut m = false;
+        assert_eq!((settle(&None, None, &mut m), m), (None, false));
+        assert_eq!((settle(&a, None, &mut m), m), (a.clone(), true));
+        assert_eq!((settle(&a, b.clone(), &mut m), m), (b.clone(), false));
+        assert!(settle(&b, None, &mut m) == b && settle(&b, None, &mut m).is_none() && !m);
     }
 }

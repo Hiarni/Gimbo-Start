@@ -81,6 +81,17 @@ enum Hot {
     Slide { v: u32, min: u32, max: u32, step: u32, set: Rc<dyn Fn(&mut Config, u32)> },
 }
 
+/// What a screen reader is told about a control.
+#[derive(Clone, Default)]
+struct Word {
+    name: String,
+    more: String,
+    role: Role,
+    on: Option<bool>,
+    value: Option<String>,
+    range: Option<[u32; 4]>,
+}
+
 #[derive(Default)]
 pub struct Set {
     pub h: HWND,
@@ -91,11 +102,10 @@ pub struct Set {
     at: f32,
     full: f32,
     hot: Vec<(Rect, Hot)>,
-    /// for screen readers: what each of them is called, and whether it is on
-    names: Vec<(String, Option<bool>, bool)>,
-    /// the row being drawn, and the part of it that comes next
-    row: String,
-    part: (String, Option<bool>),
+    /// for screen readers: what each of them is called
+    names: Vec<Word>,
+    /// for the one that comes next
+    part: Word,
     over: Option<usize>,
     focus: Option<usize>,
     down: Option<usize>,
@@ -160,6 +170,10 @@ fn row(glyph: char, label: &str, sub: &str, ctl: Ctl) -> Row {
     Row { glyph, icon: String::new(), label: label.into(), sub: sub.into(), ctl, indent: false, dim: false }
 }
 impl Row {
+    /// Cannot be used now. (These three always can.)
+    fn off(&self) -> bool {
+        self.dim && !matches!(self.ctl, Ctl::Fold(..) | Ctl::Layouts | Ctl::Designs)
+    }
     /// Belongs to the row above, and counts only while that is on.
     fn of(mut self, on: bool) -> Row {
         self.indent = true;
@@ -639,26 +653,24 @@ impl App {
     }
 
     pub fn repaint_set(&self) {
+        crate::say::fresh(Win::Settings);
         if !self.set.h.is_invalid() {
             unsafe {
                 let _ = InvalidateRect(Some(self.set.h), None, false);
             }
         }
     }
-    /// The words for the next `hot`.
-    fn called(&mut self, name: &str, on: Option<bool>) {
-        self.set.part = (name.into(), on);
+    /// The words for the next `hot` outside a row.
+    fn called(&mut self, name: &str, role: Role, on: Option<bool>) {
+        self.set.part = Word { name: name.into(), role, on, ..Default::default() };
     }
     fn hot(&mut self, r: Rect, h: Hot, dim: bool) -> (bool, bool) {
-        let (part, on) = std::mem::take(&mut self.set.part);
-        let part_empty = part.is_empty();
+        let part = std::mem::take(&mut self.set.part);
         if dim {
             return (false, false);
         }
         self.set.hot.push((r, h));
-        let name = if part.is_empty() || self.set.row == part { self.set.row.clone() } else if self.set.row.is_empty() { part } else { format!("{}: {part}", self.set.row) };
-        // a switch has no words of its own, only those of its row
-        self.set.names.push((name, on, part_empty && on.is_some()));
+        self.set.names.push(part);
         let i = self.set.hot.len() - 1;
         (self.set.over == Some(i), self.set.down == Some(i) && self.set.over == Some(i))
     }
@@ -669,14 +681,65 @@ impl App {
     }
 
     pub fn set_nodes(&self) -> Vec<Node> {
-        let role = |h: &Hot, i: usize| match h {
-            Hot::Text(..) => Role::Edit,
-            _ if i < pages().len() => Role::Tab,
-            _ if self.set.names[i].2 => Role::Check,
-            _ => Role::Button,
+        let off = |i: usize, r: &Rect| i >= self.set.nav && (r.bottom() <= 0.0 || r.y >= self.set.hgt);
+        self.set
+            .hot
+            .iter()
+            .zip(&self.set.names)
+            .enumerate()
+            .map(|(i, ((r, _), w))| Node { key: w.name.clone(), name: w.name.clone(), more: w.more.clone(), role: w.role, r: *r, on: w.on, is: Is::At(i), off: off(i, r), value: w.value.clone(), range: w.range, ..Default::default() })
+            .collect()
+    }
+    /// What the controls of a row are called, one for each `hot` it gives.
+    fn words(&self, r: &Row) -> Vec<Word> {
+        if r.off() {
+            return Vec::new();
+        }
+        let l = &r.label;
+        let join = |p: &str| if p.is_empty() || l == p { l.clone() } else if l.is_empty() { p.into() } else { format!("{l}: {p}") };
+        let w = |p: &str, role: Role, on: Option<bool>| Word { name: join(p), role, on, ..Default::default() };
+        let one = |p: &str, on: bool| w(p, Role::Button, Some(on));
+        let signs = |v: &[(char, Act, bool)]| {
+            let n = |g: char| match g {
+                '\u{E70E}' => tr("nach oben", "move up"),
+                '\u{E70D}' => tr("nach unten", "move down"),
+                '\u{E711}' => tr("entfernen", "remove"),
+                '\u{E8FD}' => tr("als Menü öffnen", "open as a menu"),
+                _ => "",
+            };
+            v.iter().filter(|x| x.2).map(|x| w(n(x.0), Role::Button, None)).collect::<Vec<_>>()
         };
-        let at = |i: usize, r: &Rect| i >= self.set.nav && (r.bottom() <= 0.0 || r.y >= self.set.hgt);
-        self.set.hot.iter().zip(&self.set.names).enumerate().map(|(i, ((r, h), (n, on, _)))| Node { id: 0, name: n.clone(), more: String::new(), role: role(h, i), r: *r, on: *on, is: Is::At(i), off: at(i, r) }).collect()
+        match &r.ctl {
+            Ctl::Toggle(on, _) => vec![w("", Role::Check, Some(*on))],
+            Ctl::Seg(v) => v.iter().map(|x| one(&x.0, x.1)).collect(),
+            Ctl::Buttons(v) => v.iter().map(|x| w(&x.0, Role::Button, None)).collect(),
+            Ctl::Glyphs(v) => signs(v),
+            Ctl::Choice(n, _) => vec![Word { more: n.clone(), ..w("", Role::Button, None) }],
+            Ctl::Texts(v, g) => {
+                let mut o: Vec<Word> = v.iter().map(|x| Word { value: Some(x.1.clone()), ..w(x.2, Role::Edit, None) }).collect();
+                o.extend(signs(g));
+                o
+            }
+            Ctl::Layouts => layouts().into_iter().map(|(l, _, n)| one(n, self.cfg.layout == l)).collect(),
+            Ctl::Designs => crate::looks::designs().into_iter().enumerate().filter_map(|(i, (n, _))| crate::looks::design(i).map(|d| one(n, self.looks_like(&d)))).collect(),
+            Ctl::Styles => STYLES.into_iter().map(|s| one(style_name(s), self.cfg.button_style == s)).collect(),
+            Ctl::Slide(v, min, max, step, unit, _) => vec![Word { more: format!("{v}{unit}"), range: Some([*v, *min, *max, *step]), ..w("", Role::Slider, None) }],
+            Ctl::Fold(n, ..) => vec![one(n, self.set.folds.contains(n))],
+            Ctl::Colours(now, none, set, which) => colours(*now, *none, set, *which)
+                .into_iter()
+                .map(|(c, on, _)| match c {
+                    Swatch::Colour(c) => one(&format!("#{:06X}", c & 0xFF_FFFF), on),
+                    Swatch::None => one(tr("Vorgabe", "Default"), on),
+                    Swatch::Own(_) => one(tr("Eigene Farbe", "Own colour"), on),
+                })
+                .collect(),
+            Ctl::Bar | Ctl::None => Vec::new(),
+        }
+    }
+    fn looks_like(&self, d: &Config) -> bool {
+        let mut x = self.cfg.clone();
+        x.look_like(d);
+        x == self.cfg
     }
     pub fn set_focus(&self) -> Option<usize> {
         self.set.focus
@@ -686,12 +749,20 @@ impl App {
         if i >= self.set.hot.len() {
             return;
         }
-        if act {
+        self.set.edit = None;
+        let slides = matches!(self.set.hot[i].1, Hot::Slide { .. });
+        if act && !slides {
             self.set_run(i);
         } else {
             self.focus_on(i);
         }
         self.repaint_set();
+    }
+    pub fn slide_to(&mut self, i: usize, v: u32) {
+        if let Some((_, Hot::Slide { min, max, set, .. })) = self.set.hot.get(i).cloned() {
+            self.do_act(Act::Set(value(set, v.clamp(min, max))));
+            self.repaint_set();
+        }
     }
     fn preview_wanted(&self) -> bool {
         self.set.page < 2 && self.set.w >= 960.0
@@ -707,7 +778,6 @@ impl App {
         }
         self.set.hot.clear();
         self.set.names.clear();
-        self.set.row.clear();
         let find = self.set.find.trim().to_string();
         let rows = if find.is_empty() { self.rows_of(self.set.page) } else { self.rows_found(&find) };
         if !self.gfx.begin(s, self.set.scale, true) {
@@ -728,7 +798,7 @@ impl App {
                 self.gfx.hair(20.0, r.y - 7.0, NAV - 40.0, t.line);
             }
             let on = self.set.page == i && find.is_empty();
-            self.called(n, Some(i == self.set.page));
+            self.called(n, Role::Tab, Some(i == self.set.page));
             let (over, _) = self.hot(r, Hot::Act(Act::Do(Do::Page(i))), false);
             if on || over {
                 self.gfx.round(r, 6.0, if on { t.press } else { t.hover });
@@ -934,7 +1004,9 @@ impl App {
     }
 
     fn skip_row(&mut self, r: Row, b: Rect) {
-        let mut add = |h: Hot| if !r.dim { self.set.hot.push((b, h)) };
+        let w = self.words(&r);
+        self.set.names.extend(w);
+        let mut add = |h: Hot| if !r.off() { self.set.hot.push((b, h)) };
         match &r.ctl {
             Ctl::Toggle(_, a) => add(Hot::Act(a.clone())),
             Ctl::Seg(v) => v.iter().for_each(|x| add(Hot::Act(x.2.clone()))),
@@ -953,10 +1025,11 @@ impl App {
             Ctl::Colours(now, none, set, which) => colours(*now, *none, set, *which).into_iter().for_each(|x| add(Hot::Act(x.2))),
             _ => {}
         }
+        debug_assert_eq!(self.set.names.len(), self.set.hot.len());
     }
 
     fn push_button(&mut self, b: Rect, label: &str, a: Act, strong: bool, dim: bool, t: &Theme) {
-        self.called(label, None);
+        self.called(label, Role::Button, None);
         let (over, down) = self.hot(b, Hot::Act(a), dim);
         let c = if strong { t.accent.mix(t.on_accent, if over { 0.12 } else { 0.0 }) } else if t.dark { t.seg.mix(t.text, if over { 0.10 } else { 0.0 }) } else { t.seg.mix(t.text, if over { 0.06 } else { 0.0 }) };
         self.gfx.round(b, 6.0, c.a(if down { 0.75 } else if dim { 0.4 } else { 1.0 }));
@@ -967,13 +1040,17 @@ impl App {
     }
 
     fn draw_row(&mut self, r: Row, b: Rect, t: &Theme) {
-        self.set.row = r.label.clone();
+        let (n, w) = (self.set.names.len(), self.words(&r));
+        self.draw_ctl(r, b, t);
+        self.set.names.truncate(n);
+        self.set.names.extend(w);
+        debug_assert_eq!(self.set.names.len(), self.set.hot.len());
+    }
+    fn draw_ctl(&mut self, r: Row, b: Rect, t: &Theme) {
         let k = if r.dim { 0.45 } else { 1.0 };
         let (ink, ink2) = (t.text.a(k), t.text2.a(k));
         if let Ctl::Fold(n, p, x) = &r.ctl {
             let bar = rc(b.x, b.y, b.w, 42.0);
-            self.set.row.clear();
-            self.called(n, Some(self.set.folds.contains(n)));
             let (over, _) = self.hot(bar, Hot::Act(Act::Do(Do::Fold(n.clone()))), false);
             if over {
                 self.gfx.round(bar.inset(3.0, 3.0), 6.0, t.hover);
@@ -1028,7 +1105,6 @@ impl App {
         match r.ctl {
             Ctl::Toggle(on, a) => {
                 let p = rc(at.x, mid - 11.0, 42.0, 22.0);
-                self.called("", Some(on));
                 let (over, _) = self.hot(p.inset(-6.0, -6.0), Hot::Act(a), r.dim);
                 if on {
                     self.gfx.round(p, 11.0, t.accent.mix(t.text, if over { 0.1 } else { 0.0 }).a(k));
@@ -1049,7 +1125,6 @@ impl App {
                 let z = (g.w - 6.0) / (cw - 6.0);
                 let mut x = g.x + 3.0;
                 for (n, on, a) in v {
-                    self.called(&n, Some(on));
                     let w = (self.gfx.width(&n, f(12.5)).ceil() + 24.0) * z;
                     let p = rc(x, g.y + 3.0, w, 24.0);
                     let (over, _) = self.hot(p, Hot::Act(a), r.dim);
@@ -1069,7 +1144,6 @@ impl App {
             Ctl::Slide(v, min, max, step, unit, set) => {
                 let line = rc(at.x + 8.0, mid - 2.0, 154.0, 4.0);
                 let z = (v.clamp(min, max) - min) as f32 / (max - min) as f32;
-                self.called(&format!("{v}{unit}"), None);
                 let (over, _) = self.hot(rc(line.x, mid - 14.0, line.w, 28.0), Hot::Slide { v, min, max, step, set }, r.dim);
                 self.gfx.round(line, 2.0, t.text.a(0.2 * k));
                 self.gfx.round(rc(line.x, line.y, line.w * z, 4.0), 2.0, t.accent.a(k));
@@ -1092,7 +1166,6 @@ impl App {
             }
             Ctl::Choice(n, v) => {
                 let p = rc(at.x, mid - 15.0, cw.min(at.w), 30.0);
-                self.called(&n, None);
                 let (over, _) = self.hot(p, Hot::Choice(v), r.dim);
                 self.gfx.round(p, 6.0, t.seg.a(k * if over { 1.0 } else { 0.75 }));
                 self.gfx.text(&n, rc(p.x + 12.0, p.y, p.w - 40.0, p.h), f(12.5), ink, Al::L);
@@ -1105,12 +1178,6 @@ impl App {
                 let mut x = at.x;
                 for (c, on, a) in colours(now, none, &set, which) {
                     let (cx, cy) = (x + 13.0, mid);
-                    let name = match c {
-                        Swatch::Colour(c) => format!("#{:06X}", c & 0xFF_FFFF),
-                        Swatch::None => tr("Vorgabe", "Default").into(),
-                        Swatch::Own(_) => tr("Eigene Farbe", "Own colour").into(),
-                    };
-                    self.called(&name, Some(on));
                     let (over, _) = self.hot(rc(x, mid - 13.0, 26.0, 26.0), Hot::Act(a), r.dim);
                     match c {
                         Swatch::Colour(c) => {
@@ -1157,8 +1224,7 @@ impl App {
                 for (i, (n, _)) in crate::looks::designs().into_iter().enumerate() {
                     let p = rc(at.x + (i % cols) as f32 * 124.0, at.y + (i / cols) as f32 * 96.0, 116.0, 88.0);
                     let Some(d) = crate::looks::design(i) else { continue };
-                    let on = { let mut x = self.cfg.clone(); x.look_like(&d); x == self.cfg };
-                    self.called(n, Some(on));
+                    let on = self.looks_like(&d);
                     let (over, _) = self.hot(p, Hot::Act(Act::Design(Some(i))), false);
                     self.gfx.round(p, 8.0, if over || on { t.press } else { t.hover });
                     if on {
@@ -1183,7 +1249,6 @@ impl App {
                 for (i, (l, _, n)) in layouts().into_iter().enumerate() {
                     let p = rc(at.x + (i % cols) as f32 * 124.0, at.y + (i / cols) as f32 * 104.0, 116.0, 96.0);
                     let on = self.cfg.layout == l;
-                    self.called(n, Some(on));
                     let (over, _) = self.hot(p, Hot::Act(Act::set(move |c| c.layout = l)), false);
                     self.gfx.round(p, 8.0, if over || on { t.press } else { t.hover });
                     if on {
@@ -1199,7 +1264,6 @@ impl App {
                 for (i, s) in STYLES.into_iter().enumerate() {
                     let p = rc(at.x + (i % cols) as f32 * 84.0, at.y + (i / cols) as f32 * 78.0, 76.0, 70.0);
                     let on = self.cfg.button_style == s;
-                    self.called(style_name(s), Some(on));
                     let (over, _) = self.hot(p, Hot::Act(Act::set(move |c| c.button_style = s)), r.dim);
                     self.gfx.round(p, 8.0, if over || on { t.press } else { t.hover });
                     if on {
@@ -1226,13 +1290,6 @@ impl App {
     fn draw_glyphs(&mut self, v: Vec<(char, Act, bool)>, mut x: f32, mid: f32, dim: bool, t: &Theme) {
         for (g, a, on) in v {
             let p = rc(x + 1.0, mid - 15.0, 30.0, 30.0);
-            self.called(match g {
-                '\u{E70E}' => tr("nach oben", "move up"),
-                '\u{E70D}' => tr("nach unten", "move down"),
-                '\u{E711}' => tr("entfernen", "remove"),
-                '\u{E8FD}' => tr("als Menü öffnen", "open as a menu"),
-                _ => "",
-            }, None);
             let (over, _) = self.hot(p, Hot::Act(a), dim || !on);
             if over {
                 self.gfx.round(p, 5.0, t.hover);
@@ -1245,7 +1302,8 @@ impl App {
         }
     }
     fn draw_field(&mut self, id: Txt, now: String, hint: &str, p: Rect, dim: bool, t: &Theme) {
-        self.called(if now.is_empty() { hint } else { &now }, None);
+        self.called(hint, Role::Edit, None);
+        self.set.part.value = Some(now.clone());
         self.hot(p, Hot::Text(id, now.clone()), dim);
         let left = if id == Txt::Find { 32.0 } else { 10.0 };
         let r = rc(p.x + left, p.y, p.w - left - 10.0, p.h);
@@ -1593,7 +1651,7 @@ impl App {
                     free.push(Item { icon: p.target.clone(), ..Item::new(' ', &self.pin_label(p), Act::Do(Do::Grab(p.target.clone()))) });
                 }
             }
-            v.push(row('\u{E710}', tr("Neues Tastenkürzel", "New shortcut"), tr("Startet eine Anheftung, ohne das Menü zu öffnen. Geht auch per Rechtsklick auf jedes Programm im Menü.", "Starts a pin without opening the menu. Also by right-clicking any program in the menu."), Ctl::Choice(tr("Auswählen", "Choose").into(), free)));
+            v.push(row('\u{E710}', tr("Neues Tastenkürzel", "New shortcut"), tr("Startet eine Anheftung, ohne das Menü zu öffnen. Geht auch per Rechtsklick auf jedes Programm im Menü.", "Starts a pin without opening the menu. Also by right-clicking any program in the menu."), if free.is_empty() { Ctl::None } else { Ctl::Choice(tr("Auswählen", "Choose").into(), free) }));
         }
         v
     }
@@ -1607,6 +1665,7 @@ impl App {
             crate::keys::Try::More => return,
             crate::keys::Try::No(s) => s,
             crate::keys::Try::Yes(k) if !self.hotkey_free(&k) => format!("{}: {}", crate::keys::shown(&k), tr("Windows oder ein anderes Programm hat diese Tasten schon. Bitte andere nehmen.", "Windows or another program already has these keys. Please choose others.")),
+            crate::keys::Try::Yes(_) if self.hotkey_of(&t).is_none() && self.cfg.hotkeys.len() >= crate::keys::MAX => format!("{} ({})", tr("Mehr Tastenkürzel gehen nicht", "No more shortcuts are possible"), crate::keys::MAX),
             crate::keys::Try::Yes(k) => {
                 self.set.note.clear();
                 self.set.grab = None;
@@ -1705,6 +1764,22 @@ impl App {
     }
 
     /// A page as a picture (README).
+    #[cfg(test)]
+    pub fn scroll_picture(&mut self, at: f32) {
+        self.set.at = at;
+        let s = Surface::new((self.set.w * self.set.scale) as i32, (self.set.hgt * self.set.scale) as i32).unwrap();
+        self.draw_set(&s);
+    }
+    #[cfg(test)]
+    pub fn type_find(&mut self, t: &str) {
+        self.set.edit = Some((Txt::Find, Field::with(t)));
+        self.typed_in();
+        self.scroll_picture(0.0);
+    }
+    #[cfg(test)]
+    pub fn typing(&self) -> bool {
+        self.set.edit.is_some()
+    }
     pub fn picture_of_page(&mut self, page: usize, w: f32, h: f32, scale: f32) -> Option<Surface> {
         self.set.page = page;
         self.set.at = 0.0;
@@ -1868,6 +1943,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             }
             WM_ACTIVATE => {
+                app::with(|a| a.repaint_set());
                 if loword(w.0 as isize) == 0 {
                     app::with(|a| a.grab_end());
                     // the menu may change the same text meanwhile
@@ -1927,6 +2003,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_SYSKEYDOWN if app::with(|a| a.set.grab.is_some()) == Some(true) => {
                 app::with(|a| a.set_key(VIRTUAL_KEY(w.0 as u16)));
             }
+            // no menu bar here: Alt and a letter would only beep
+            WM_SYSCHAR if w.0 != 0x20 => {}
             WM_KEYDOWN => {
                 let vk = VIRTUAL_KEY(w.0 as u16);
                 // held down, Enter does not press again and again
@@ -1943,6 +2021,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_DESTROY => {
                 app::popup_hide();
+                crate::say::gone_for_good(h);
                 app::with(|a| {
                     a.grab_end();
                     a.set = Set::default();
@@ -2115,8 +2194,8 @@ pub fn perform(d: Do) {
             app::with(|a| a.grab_end());
         }
         Do::Grab(t) => {
-            // asked for in the menu: the page is not open yet
-            if app::with(|a| a.set.h.is_invalid() || a.set.page != 5 || !a.set.find.is_empty()) == Some(true) {
+            // asked for in the menu: the page is not open yet, or lies behind
+            if app::with(|a| a.set.h.is_invalid() || a.set.page != 5 || !a.set.find.is_empty() || unsafe { GetForegroundWindow() } != a.set.h) == Some(true) {
                 open(5);
             }
             app::with(|a| {
@@ -2327,6 +2406,7 @@ fn idle_secs() -> u32 {
 /// The updater reports news.
 pub fn update_changed() {
     let placed = app::with(|a| {
+        let mut fit = false;
         a.set.stale = true;
         a.repaint_set();
         let (placed, at, found) = {
@@ -2350,10 +2430,14 @@ pub fn update_changed() {
         if a.menu.shown && (a.menu.update.w > 0.0) != a.new_version().is_some() {
             a.build();
             a.repaint_menu();
+            fit = true;
         }
-        placed
+        (placed, fit)
     });
-    if placed == Some(true) {
+    if placed.is_some_and(|p| p.1) {
+        app::fit_menu();
+    }
+    if placed.is_some_and(|p| p.0) {
         restart();
     }
 }

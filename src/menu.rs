@@ -1118,6 +1118,7 @@ impl App {
     // ------------------------------------------------------------ doing
 
     pub fn repaint_menu(&self) {
+        crate::say::fresh(crate::say::Win::Menu);
         if self.menu.shown {
             unsafe {
                 let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.menu.h), None, false);
@@ -1272,6 +1273,9 @@ impl App {
     }
     /// For a screen reader: chooses a spot, or does what a click does.
     pub fn choose(&mut self, s: Spot, act: bool) {
+        if matches!(s, Spot::Cell(i) if i >= self.menu.cells.len()) {
+            return;
+        }
         self.menu.active = Some(s);
         self.menu.by_key = true;
         self.show_active();

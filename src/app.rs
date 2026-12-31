@@ -984,6 +984,7 @@ pub fn popup_hide() {
         was.then_some(a.popup.h)
     });
     if let Some(Some(h)) = h {
+        crate::say::popup_closed(h);
         unsafe {
             let _ = ShowWindow(h, SW_HIDE);
         }
@@ -1161,14 +1162,29 @@ fn song_changed() {
         if let Some(w) = on {
             a.menu.active = a.menu.cells.iter().position(|c| c.what == w).map(crate::menu::Spot::Cell);
         }
+        Some(())
+    });
+    if r == Some(Some(())) {
+        fit_menu();
+    }
+}
+/// The open menu needs more or less room than it has: the edge at the taskbar stays, and all of it
+/// stays on the screen.
+pub fn fit_menu() {
+    let r = peek(|a| {
         let mut r = RECT::default();
+        if !a.menu.shown {
+            return None;
+        }
         unsafe { GetWindowRect(a.menu.h, &mut r) }.ok()?;
         let (w, h) = a.menu_px();
         let d = r.bottom - r.top - h;
         if d == 0 && r.right - r.left == w {
             return None;
         }
-        let up = if a.menu.hangs { 0 } else { d };
+        let (_, work) = ui::monitor_info(unsafe { MonitorFromWindow(a.menu.h, MONITOR_DEFAULTTONEAREST) });
+        let from = a.slide.as_ref().map_or(r.top, |s| s.2);
+        let up = moved(from, d, a.menu.hangs, h, (work.top, work.bottom));
         if let Some(s) = &mut a.slide {
             s.2 += up;
         }
@@ -1180,6 +1196,11 @@ fn song_changed() {
             let _ = SetWindowPos(h, None, x, y, w, hh, SWP_NOACTIVATE | SWP_NOZORDER);
         }
     }
+}
+/// How far the upper edge goes when the height changes by `d` to `h`.
+fn moved(top: i32, d: i32, hangs: bool, h: i32, work: (i32, i32)) -> i32 {
+    let to = if hangs { top } else { top + d };
+    to.min(work.1 - h).max(work.0) - top
 }
 
 /// Windows gives the focus only to the program of the last input; an empty one counts.
@@ -2552,5 +2573,13 @@ mod tests {
         a.keep_quiet();
         a.do_act(Act::Undo);
         assert!(a.cfg.is_pinned("demo!1") && a.cfg.pages[0].id == id && a.cfg.pages[0].name == "Arbeit");
+    }
+    #[test]
+    fn a_growing_menu_stays_on_the_screen() {
+        // at the taskbar the lower edge stays, hanging from it the upper one
+        assert_eq!((moved(500, -50, false, 450, (0, 1040)), moved(50, -50, true, 450, (0, 1040))), (-50, 0));
+        // in the middle of the screen there may be no room above
+        assert_eq!(22 + moved(22, -34, false, 1020, (0, 1040)), 0);
+        assert_eq!(moved(100, -900, true, 1000, (0, 1040)), -60);
     }
 }

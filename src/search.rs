@@ -980,6 +980,7 @@ mod tests {
         let c = |s: &str| convert(s).map(|c| (c.value.replace(',', "."), c.unit));
         let is = |v: &str, u: &'static str| Some((v.to_string(), u));
         assert_eq!(c("5 km in meilen"), is("3.106856", "mi"));
+        assert_eq!((c("12345678 g in kg"), c("99999999 cm in m")), (is("12345.678", "kg"), is("999999.99", "m")));
         assert_eq!((c("20zoll in cm"), c("5 in in cm"), c("5 cm in in")), (is("50.8", "cm"), is("12.7", "cm"), is("1.968504", "in")));
         assert_eq!((c("3 GB in MB"), c("3 tb to bytes")), (is("3072", "MB"), is("3298534883328", "B")));
         assert_eq!((c("100 °F in °C"), c("-40 c in f"), c("0 c -> k")), (is("37.77778", "°C"), is("-40", "°F"), is("273.15", "K")));

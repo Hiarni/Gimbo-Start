@@ -271,6 +271,7 @@ impl Default for Config {
 impl Config {
     /// Values out of a hand-edited or damaged file back into what the menu can draw.
     pub fn tidy(&mut self) {
+        self.hotkeys.truncate(crate::keys::MAX);
         self.opacity = self.opacity.clamp(10, 100);
         self.picture_strength = self.picture_strength.clamp(5, 100);
         self.scale = self.scale.clamp(80, 200);

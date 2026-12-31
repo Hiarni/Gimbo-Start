@@ -265,6 +265,8 @@ struct Button {
     f: Found,
     /// colours of the taskbar, one column from top to bottom
     back: Vec<u32>,
+    /// what was seen last, taken over or not
+    odd: Vec<u32>,
     hover: bool,
     down: bool,
     t: f32,
@@ -273,6 +275,14 @@ struct Button {
     glide: Option<(Instant, i32)>,
 }
 impl Button {
+    /// New colours of the taskbar. Uneven ones count when they are still the same the next time:
+    /// a picture seen through it, nothing that slides past.
+    fn see(&mut self, px: &[u32]) {
+        if even(px) || self.odd == px {
+            self.back = px.iter().map(|c| c | 0xFF00_0000).collect();
+        }
+        self.odd = px.to_vec();
+    }
     /// How far the button of Windows still is from where it is going.
     fn off(&self) -> i32 {
         self.glide.map_or(0, |(t, from)| ((from - self.f.r.left) as f32 * (1.0 - way(t.elapsed().as_millis() as f32, from < self.f.r.left))).round() as i32)
@@ -376,13 +386,20 @@ unsafe extern "system" fn event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, _:
             SetTimer(Some(c), T_BACK, 250, None);
         } else if ev == EVENT_OBJECT_LOCATIONCHANGE && obj == OBJID_WINDOW.0 && matches!(class(h).as_str(), "Start" | "ReBarWindow32" | "MSTaskSwWClass" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
             // at once by the cheap way, exactly a moment later
-            if with(|s| s.follow()) == Some(true) {
-                SetTimer(Some(c), T_GLIDE, 10, None);
-                SetTimer(Some(c), T_BACK, REST + 50, None);
-            }
+            slide_along(c);
             SetTimer(Some(c), T_MOVE, 120, None);
         } else if ev == EVENT_OBJECT_REORDER && matches!(class(h).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
             with(|s| s.raise());
+        }
+    }
+}
+
+/// Follows the button of Windows, and sees to it that the way is gone to its end.
+fn slide_along(c: HWND) {
+    if with(|s| s.follow()) == Some(true) {
+        unsafe {
+            SetTimer(Some(c), T_GLIDE, 10, None);
+            SetTimer(Some(c), T_BACK, REST + 50, None);
         }
     }
 }
@@ -502,7 +519,7 @@ impl State {
                 }
                 None => {
                     if let Some(h) = make(&f) {
-                        let mut b = Button { h, f, back: Vec::new(), hover: false, down: false, t: if OPEN.load(Relaxed) { 2.0 } else { 0.0 }, drawn: None, glide: None };
+                        let mut b = Button { h, f, back: Vec::new(), odd: Vec::new(), hover: false, down: false, t: if OPEN.load(Relaxed) { 2.0 } else { 0.0 }, drawn: None, glide: None };
                         place(&mut b);
                         self.v.push(b);
                     }
@@ -622,8 +639,8 @@ fn sample(b: &mut Button) {
         let dc = GetDC(None);
         let ok = BitBlt(s.dc, 0, 0, 1, h, Some(dc), x, r.top, SRCCOPY).is_ok();
         ReleaseDC(None, dc);
-        if ok && even(s.px()) {
-            b.back = s.px().iter().map(|c| c | 0xFF00_0000).collect();
+        if ok {
+            b.see(s.px());
         }
     }
 }
@@ -733,16 +750,21 @@ unsafe extern "system" fn control(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 }
                 T_BACK => {
                     let _ = KillTimer(Some(h), T_BACK);
-                    with(|s| {
+                    let left = with(|s| {
                         s.light = util::light_taskbar();
                         s.draw_all();
+                        s.moved.map_or(0, |t| (REST as u128).saturating_sub(t.elapsed().as_millis()))
                     });
+                    // too early to look at the colours: once more when it rests
+                    if let Some(n) = left.filter(|n| *n > 0) {
+                        SetTimer(Some(h), T_BACK, n as u32 + 20, None);
+                    }
                 }
                 // whatever no message came for: a wallpaper change, a taskbar that was late
                 T_SLOW => {
+                    with(|s| s.listen());
+                    slide_along(h);
                     with(|s| {
-                        s.listen();
-                        s.follow();
                         s.raise();
                         s.draw_all();
                         let n = if !s.now.on { 0 } else if s.now.all { trays().len() } else { 1 };
@@ -892,7 +914,7 @@ mod tests {
     #[test]
     fn draws_over_the_taskbar_colour() {
         let look = Look { on: true, all: true, style: Style::Arrows, picture: None, size: Size::Medium, color: None, motion: false };
-        let b = Button { h: HWND::default(), f: Found { tray: 0, r: r(0, 0, 44, 48) }, back: vec![0xFF303030; 48], hover: false, down: false, t: 0.0, drawn: None, glide: None };
+        let b = Button { h: HWND::default(), f: Found { tray: 0, r: r(0, 0, 44, 48) }, back: vec![0xFF303030; 48], odd: Vec::new(), hover: false, down: false, t: 0.0, drawn: None, glide: None };
         let mut px = vec![0; 42 * 48];
         paint(&mut px, (42, 48), 20, &b, &look, 0xFFFFFF, false);
         assert_eq!(px[0], 0xFF303030);
@@ -906,7 +928,7 @@ mod tests {
             assert!(v[0] == 0.0 && v[60] == 1.0 && v.windows(2).all(|p| p[1] >= p[0]), "{v:?}");
         }
         assert!(way(100.0, false) > 0.4 && way(100.0, true) == 0.0);
-        let mut b = Button { h: HWND::default(), f: Found { tray: 0, r: r(1204, 0, 1235, 32) }, back: Vec::new(), hover: false, down: false, t: 0.0, drawn: None, glide: None };
+        let mut b = Button { h: HWND::default(), f: Found { tray: 0, r: r(1204, 0, 1235, 32) }, back: Vec::new(), odd: Vec::new(), hover: false, down: false, t: 0.0, drawn: None, glide: None };
         assert_eq!((b.client().left, b.client().right), (1206, 1235));
         // just begun: still where it came from, and a little wider
         b.glide = Some((Instant::now(), 1219));
@@ -929,5 +951,17 @@ mod tests {
         let p = Img::new(19, 56, vec![0; 19 * 56]);
         assert_eq!(symbol_px(32, 0.52, Some(&p)), 19);
         assert_eq!(symbol_px(48, 0.52, Some(&Img::new(200, 200, vec![0; 40000]))), 25);
+    }
+    #[test]
+    fn uneven_colours_count_the_second_time() {
+        let mut b = Button { h: HWND::default(), f: Found { tray: 0, r: RECT::default() }, back: Vec::new(), odd: Vec::new(), hover: false, down: false, t: 0.0, drawn: None, glide: None };
+        let plain = vec![0x202020u32; 40];
+        let mut edge = plain.clone();
+        edge[20..].fill(0xF0F0F0);
+        b.see(&plain);
+        b.see(&edge);
+        assert_eq!(b.back[30], 0xFF202020, "may be something sliding past");
+        b.see(&edge);
+        assert_eq!(b.back[30], 0xFFF0F0F0);
     }
 }

@@ -248,9 +248,22 @@ impl App {
     }
 
     pub fn repaint_popup(&self) {
+        crate::say::fresh(crate::say::Win::Popup);
         unsafe {
             let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.popup.h), None, false);
         }
+    }
+
+    /// Chooses a line and brings it into view.
+    pub fn popup_choose(&mut self, i: usize) {
+        self.popup.active = Some(i);
+        let (Some(r), top) = (self.popup_rects().get(i).copied(), self.popup_top()) else { return };
+        if r.y < top + PAD {
+            self.popup.at -= top + PAD - r.y;
+        } else if r.bottom() > self.popup.hgt - PAD {
+            self.popup.at += r.bottom() - self.popup.hgt + PAD;
+        }
+        self.popup.at = self.popup.at.max(0.0);
     }
 
     pub fn popup_key(&mut self, vk: VIRTUAL_KEY) {
@@ -270,14 +283,7 @@ impl App {
                     }
                     i = (i + if back { n - 1 } else { 1 }) % n;
                 }
-                self.popup.active = Some(i);
-                let (r, top) = (self.popup_rects()[i], self.popup_top());
-                if r.y < top + PAD {
-                    self.popup.at -= top + PAD - r.y;
-                } else if r.bottom() > self.popup.hgt - PAD {
-                    self.popup.at += r.bottom() - self.popup.hgt + PAD;
-                }
-                self.popup.at = self.popup.at.max(0.0);
+                self.popup_choose(i);
             }
             VK_RETURN | VK_SPACE => {
                 if let Some(i) = self.popup.active {
