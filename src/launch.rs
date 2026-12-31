@@ -29,6 +29,8 @@ pub enum Go {
     Show(String),
     Properties(String),
     Copy(String),
+    /// an open window and the process it belongs to
+    Front(isize, u32),
 }
 
 pub fn go(g: Go) {
@@ -130,6 +132,10 @@ fn run(g: &Go) -> windows::core::Result<()> {
                     std::thread::sleep(std::time::Duration::from_millis(if open { 15 } else { 60 }));
                 }
             }
+            Ok(())
+        }
+        Go::Front(h, pid) => {
+            crate::opened::front(*h, *pid);
             Ok(())
         }
         Go::Copy(t) => {

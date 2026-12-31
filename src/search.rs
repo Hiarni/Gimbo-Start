@@ -207,6 +207,113 @@ pub fn show_number(v: f64) -> String {
     if util::german() { s.replace('.', ",") } else { s }
 }
 
+// ---------------------------------------------------------------- units
+
+/// Kind, how many of the kind's base unit it holds, sign, what people type (small letters).
+/// Temperatures go by their own rule, see `kelvin`.
+const UNITS: &[(char, f64, &str, &str)] = &[
+    ('l', 0.001, "mm", "mm millimeter millimetre"),
+    ('l', 0.01, "cm", "cm zentimeter centimeter centimetre"),
+    ('l', 0.1, "dm", "dm dezimeter decimeter"),
+    ('l', 1.0, "m", "m meter metre meters metres"),
+    ('l', 1000.0, "km", "km kilometer kilometre kilometers kilometres"),
+    ('l', 0.0254, "in", "zoll in inch inches \" ″"),
+    ('l', 0.3048, "ft", "ft fuß fuss foot feet"),
+    ('l', 0.9144, "yd", "yd yard yards"),
+    ('l', 1609.344, "mi", "mi meile meilen mile miles"),
+    ('l', 1852.0, "nmi", "nmi sm seemeile seemeilen"),
+    ('g', 0.001, "mg", "mg milligramm milligram"),
+    ('g', 1.0, "g", "g gramm gram grams"),
+    ('g', 1000.0, "kg", "kg kilo kilos kilogramm kilogram kilograms"),
+    ('g', 1e6, "t", "t tonne tonnen tonnes"),
+    ('g', 453.59237, "lb", "lb lbs pound pounds"),
+    ('g', 500.0, "Pfund (500 g)", "pfund pfd"),
+    ('g', 28.349523125, "oz", "oz unze unzen ounce ounces"),
+    ('b', 1.0, "B", "b byte bytes"),
+    ('b', 1024.0, "KB", "kb kib kilobyte"),
+    ('b', 1048576.0, "MB", "mb mib megabyte"),
+    ('b', 1073741824.0, "GB", "gb gib gigabyte"),
+    ('b', 1099511627776.0, "TB", "tb tib terabyte"),
+    ('v', 1.0, "km/h", "km/h kmh kph"),
+    ('v', 3.6, "m/s", "m/s"),
+    ('v', 1.609344, "mph", "mph"),
+    ('v', 1.852, "kn", "kn knoten knots"),
+    ('z', 0.001, "ms", "ms millisekunde millisekunden milliseconds"),
+    ('z', 1.0, "s", "s sek sekunde sekunden sec second seconds"),
+    ('z', 60.0, "min", "min minute minuten minutes"),
+    ('z', 3600.0, "h", "h std stunde stunden hour hours"),
+    ('z', 86400.0, "d", "d tag tage tagen day days"),
+    ('z', 604800.0, "w", "w woche wochen week weeks"),
+    ('i', 0.001, "ml", "ml milliliter"),
+    ('i', 0.01, "cl", "cl zentiliter centiliter"),
+    ('i', 1.0, "l", "l liter litre liters litres"),
+    ('i', 1000.0, "m³", "m³ m3 kubikmeter"),
+    ('i', 3.785411784, "gal", "gal gallone gallonen gallon gallons"),
+    ('a', 1.0, "m²", "m² m2 qm quadratmeter"),
+    ('a', 10000.0, "ha", "ha hektar hectare hectares"),
+    ('a', 1e6, "km²", "km² km2 qkm quadratkilometer"),
+    ('a', 0.09290304, "ft²", "ft² ft2 sqft"),
+    ('a', 4046.8564224, "ac", "ac acre acres"),
+    ('e', 4.184, "kcal", "kcal kalorien calories"),
+    ('e', 1.0, "kJ", "kj kilojoule"),
+    ('e', 3600.0, "kWh", "kwh kilowattstunde kilowattstunden"),
+    ('p', 1.0, "kW", "kw kilowatt"),
+    ('p', 0.73549875, "PS", "ps"),
+    ('p', 0.745699872, "hp", "hp"),
+    ('d', 1.0, "bar", "bar"),
+    ('d', 0.0689475729, "psi", "psi"),
+    ('d', 0.001, "hPa", "hpa mbar"),
+    ('t', 0.0, "°C", "°c c celsius grad"),
+    ('t', 1.0, "°F", "°f f fahrenheit"),
+    ('t', 2.0, "K", "k kelvin"),
+];
+/// What a unit conversion found out.
+#[derive(Debug, PartialEq)]
+pub struct Converted {
+    pub value: String,
+    pub unit: &'static str,
+    pub from: String,
+    /// sizes of files, which Windows counts by 1024
+    pub bytes: bool,
+}
+/// "5 km in meilen", "20 zoll in cm", "100 °f to c".
+pub fn convert(s: &str) -> Option<Converted> {
+    let s = s.trim().trim_end_matches(['=', '?']).trim_end().to_lowercase();
+    if s.len() > 80 {
+        return None;
+    }
+    let find = |n: &str| UNITS.iter().find(|u| u.3.split(' ').any(|w| w == n));
+    // the last one parts them: "5 in in cm"
+    let (l, r) = [" in ", " to ", " nach ", " als ", "->", "→"].iter().filter_map(|w| s.rsplit_once(w)).find(|(_, r)| find(r.trim()).is_some())?;
+    let (l, minus) = match l.trim().strip_prefix(['-', '−']) {
+        Some(r) => (r.trim_start(), true),
+        None => (l.trim(), false),
+    };
+    let n = l.find(|c: char| !c.is_ascii_digit() && c != ',' && c != '.').unwrap_or(l.len());
+    let (v, a, b) = (number(&l[..n], util::german())?, find(l[n..].trim())?, find(r.trim())?);
+    // only a temperature lies below nothing
+    if a.0 != b.0 || minus && a.0 != 't' {
+        return None;
+    }
+    let v = if minus { -v } else { v };
+    let x = if a.0 == 't' {
+        let k = match a.1 as u8 { 0 => v + 273.15, 1 => (v + 459.67) / 1.8, _ => v };
+        if k < 0.0 {
+            return None;
+        }
+        match b.1 as u8 { 0 => k - 273.15, 1 => k * 1.8 - 459.67, _ => k }
+    } else {
+        v * a.1 / b.1
+    };
+    if !x.is_finite() {
+        return None;
+    }
+    // seven digits say enough, whole ones all stay
+    let d = 10f64.powi(if x == 0.0 { 0 } else { (6 - x.abs().log10().floor() as i32).clamp(0, 15) });
+    let x = if (x * d).is_finite() { (x * d).round() / d } else { x };
+    Some(Converted { value: show_number(x), unit: b.2, from: format!("{} {}", show_number(v), a.2), bytes: a.0 == 'b' })
+}
+
 // ---------------------------------------------------------------- shortcuts to web sites
 
 /// Letters after "!", name, address; the searched text goes to the end or to %s.
@@ -862,5 +969,21 @@ mod tests {
     #[test]
     fn tools_are_told_from_programs() {
         assert!(in_path(Path::new(&util::expand(r"%windir%\system32"))) && !in_path(Path::new(r"D:\Projekt")));
+    }
+    #[test]
+    fn units() {
+        // (number() reads by the language, which other tests switch: only what both read alike)
+        let c = |s: &str| convert(s).map(|c| (c.value.replace(',', "."), c.unit));
+        let is = |v: &str, u: &'static str| Some((v.to_string(), u));
+        assert_eq!(c("5 km in meilen"), is("3.106856", "mi"));
+        assert_eq!((c("20zoll in cm"), c("5 in in cm"), c("5 cm in in")), (is("50.8", "cm"), is("12.7", "cm"), is("1.968504", "in")));
+        assert_eq!((c("3 GB in MB"), c("3 tb to bytes")), (is("3072", "MB"), is("3298534883328", "B")));
+        assert_eq!((c("100 °F in °C"), c("-40 c in f"), c("0 c -> k")), (is("37.77778", "°C"), is("-40", "°F"), is("273.15", "K")));
+        assert_eq!((c("90 km/h in m/s"), c("90 min in h"), c("0 km in m")), (is("25", "m/s"), is("1.5", "h"), is("0", "m")));
+        assert_eq!(convert("1 pfund in g").unwrap().value, "500");
+        // other kinds, no number, no such unit, colder than possible, and what is only a text
+        for s in ["5 km in kg", "km in meilen", "5 km in", "5 km", "5 in", "-300 c in f", "-5 km in m", "urlaub in m", "7 tage in tibet", "log in", "1.2.3.4 km in m", "", " in ", "ß in m", "5 ß in m"] {
+            assert_eq!(convert(s), None, "{s}");
+        }
     }
 }

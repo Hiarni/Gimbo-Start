@@ -12,7 +12,7 @@ use windows::core::{Interface, PCWSTR};
 use crate::util;
 
 /// PKEY_AppUserModel_ID
-const PKEY_APP_ID: windows::Win32::Foundation::PROPERTYKEY = windows::Win32::Foundation::PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 };
+pub const PKEY_APP_ID: windows::Win32::Foundation::PROPERTYKEY = windows::Win32::Foundation::PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 };
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct App {

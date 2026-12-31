@@ -152,6 +152,8 @@ pub struct App {
     pub apps: Vec<apps::App>,
     pub ready: bool,
     pub tasks: Vec<search::Task>,
+    /// open when the last letter was typed
+    pub windows: Vec<crate::opened::Window>,
     asked_tasks: bool,
     pub finder: search::Finder,
     pub icons: Icons,
@@ -233,6 +235,7 @@ impl App {
             apps: Vec::new(),
             ready: false,
             tasks: Vec::new(),
+            windows: Vec::new(),
             asked_tasks: false,
             finder: search::Finder::new(),
             icons: Icons::new(main, WM_ICONS),
@@ -2117,6 +2120,38 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn a_running_program_is_gone_back_to() {
+        use crate::menu::Hit;
+        let mut a = demo(0);
+        a.apps = ["Editor", "Audacity"].map(|n| apps::App { target: format!("{n}.lnk"), name: n.into(), key: util::fold(n), folder: String::new(), aumid: String::new() }).to_vec();
+        a.windows = vec![
+            crate::opened::window(11, 1, "Brief - Editor".into(), "n.exe".into(), r"C:\notepad.exe"),
+            crate::opened::window(12, 2, "Audiobücher - Firefox".into(), "f.exe".into(), r"C:\firefox.exe"),
+        ];
+        let hits = |a: &mut App, q: &str| {
+            a.menu.q = Field::with(q);
+            a.build();
+            a.menu.cells.iter().filter_map(|c| match &c.what {
+                What::Hit(Hit::Window(h, ..)) => Some(h.to_string()),
+                What::Hit(Hit::App(t)) => Some(t.clone()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        // the program meant: its window first, then the program for a second one
+        assert_eq!(hits(&mut a, "edi"), ["11", "Editor.lnk"]);
+        assert_eq!(hits(&mut a, "notep"), ["11"]);
+        // a word in a title does not push itself before a program
+        assert_eq!(hits(&mut a, "aud"), ["Audacity.lnk", "12"]);
+        // Enter takes the first one
+        a.menu.q = Field::with("edi");
+        a.build();
+        a.menu_key(VK_RETURN);
+        assert!(a.fx.iter().any(|x| matches!(x, Fx::Go(Go::Front(11, 1)))));
+        a.cfg.find_windows = false;
+        assert_eq!(hits(&mut a, "edi"), ["Editor.lnk"]);
+        assert!(hits(&mut a, "5 km in mm").is_empty() && a.menu.cells.iter().any(|c| matches!(&c.what, What::Hit(Hit::Sum(s)) if s == "5000000")));
     }
     #[test]
     fn a_new_version_shows_itself_in_the_menu() {

@@ -163,6 +163,8 @@ pub struct Config {
     pub find_files: bool,
     pub find_settings: bool,
     pub find_web: bool,
+    /// windows open now are found too
+    pub find_windows: bool,
     pub engine: Engine,
     pub folders: Vec<String>,
     pub bangs: Vec<Bang>,
@@ -234,6 +236,7 @@ impl Default for Config {
             find_files: true,
             find_settings: true,
             find_web: true,
+            find_windows: true,
             engine: Engine::DuckDuckGo,
             bangs: Vec::new(),
             peek: false,

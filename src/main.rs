@@ -12,6 +12,7 @@ mod launch;
 mod looks;
 mod menu;
 mod net;
+mod opened;
 mod peek;
 mod pictures;
 mod popup;

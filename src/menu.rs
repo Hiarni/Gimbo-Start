@@ -29,6 +29,8 @@ pub enum Hit {
     Site(String),
     /// puts this text into the search field
     Fill(String),
+    /// an open window, its process and its icon
+    Window(isize, u32, String),
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -783,6 +785,33 @@ impl App {
 
     // ------------------------------------------------------------ search
 
+    /// Open windows for a text: by the name of their program, and by their title only.
+    fn windows_for(&self, q: &str) -> (Vec<crate::opened::Window>, Vec<crate::opened::Window>) {
+        if q.chars().count() < 2 || !self.cfg.find_windows {
+            return Default::default();
+        }
+        // only from the start of a word: a title holds many
+        let good = |k: &str| search::score(q, k).is_some_and(|s| s >= 340);
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        for w in &self.windows {
+            if good(&w.name) {
+                a.push(w.clone());
+            } else if good(&w.key) {
+                b.push(w.clone());
+            }
+        }
+        a.truncate(4);
+        b.truncate(3);
+        (a, b)
+    }
+    fn push_windows(&mut self, v: Vec<crate::opened::Window>, row: f32) {
+        if !v.is_empty() {
+            self.push_head(0, tr("Geöffnet", "Open now"), What::Nothing);
+        }
+        for w in v {
+            self.push_row(0, What::Hit(Hit::Window(w.h, w.pid, w.icon)), w.title, String::new(), row);
+        }
+    }
     fn fill_results(&mut self) {
         let text = self.menu.q.text();
         let q = util::fold(text.trim());
@@ -842,11 +871,18 @@ impl App {
             let s = search::show_number(v);
             self.push_row(0, What::Hit(Hit::Sum(s.clone())), format!("= {s}"), tr("Eingabe kopiert das Ergebnis", "Enter copies the result").into(), row.max(42.0));
         }
+        if let Some(c) = search::convert(&text) {
+            let how = if c.bytes { tr("wie Windows mit 1024", "by 1024, as Windows does") } else { tr("Eingabe kopiert das Ergebnis", "Enter copies the result") };
+            self.push_row(0, What::Hit(Hit::Sum(c.value.clone())), format!("= {} {}", c.value, c.unit), format!("{} · {how}", c.from), row.max(42.0));
+        }
         let cmd = search::command(&text);
         let sure = apps.first().is_some_and(|a| a.0 >= 600);
         if let (Some((file, args)), false) = (&cmd, sure) {
             self.push_row(0, What::Hit(Hit::Command(file.clone(), args.clone())), text.trim().to_string(), tr("Ausführen", "Run").into(), row.max(42.0));
         }
+        // the program itself is meant: first of all; only words of a title: after the programs
+        let (mine, other) = self.windows_for(&q);
+        self.push_windows(mine, row);
         if !apps.is_empty() {
             self.push_head(0, tr("Programme", "Programs"), What::Nothing);
             for (_, t, n, d) in apps.into_iter().take(8) {
@@ -854,6 +890,7 @@ impl App {
                 self.push_row(0, What::Hit(Hit::App(t)), n, sub, row);
             }
         }
+        self.push_windows(other, row);
         if self.cfg.find_settings {
             let mut v: Vec<(i32, Hit, String)> = Vec::new();
             for (uri, de, en, more) in search::SETTINGS {
@@ -912,6 +949,7 @@ impl App {
                 self.finder.start(folders, self.main, crate::app::WM_FILES);
             }
             self.want_tasks();
+            self.windows = if self.cfg.find_windows && !self.demo { crate::opened::list() } else { Vec::new() };
         }
         self.menu.panes[0].at = 0.0;
         self.build();
@@ -1079,6 +1117,7 @@ impl App {
                     Hit::File(p, false) if admin && runs(&p) => Go::Admin(p),
                     Hit::File(p, _) => Go::Open(p),
                     Hit::Sum(s) => Go::Copy(s),
+                    Hit::Window(h, pid, _) => Go::Front(h, pid),
                     Hit::Command(f, a) if a.is_empty() && admin => Go::Admin(f),
                     Hit::Command(f, a) if admin => Go::RunAdmin(f, a),
                     Hit::Command(f, a) => Go::Run(f, a),
@@ -2110,7 +2149,7 @@ impl App {
                 let ir = rc(x, b.y, icon, b.h);
                 match &c.what {
                     What::App(..) | What::Stack(_) => self.draw_pin(&c, ir, icon, t),
-                    What::Hit(Hit::App(a)) => self.draw_icon(a, ir, icon, t),
+                    What::Hit(Hit::App(a) | Hit::Window(_, _, a)) => self.draw_icon(a, ir, icon, t),
                     What::Side(n) => {
                         let target = self.cfg.side.get(*n).map(|s| s.target.clone()).unwrap_or_default();
                         self.draw_icon(&target, ir, icon, t);
@@ -2137,7 +2176,7 @@ impl App {
                 let folder = matches!(c.what, What::Folder(_) | What::Stack(_));
                 let menu = matches!(c.what, What::Side(n) if self.cfg.side.get(n).is_some_and(|s| s.menu));
                 let tx = x + icon + 12.0;
-                let tw = b.right() - tx - if arrow || folder || menu { 34.0 } else if c.new { 24.0 } else { 10.0 };
+                let tw = b.right() - tx - if arrow || folder || menu || matches!(c.what, What::Hit(Hit::Window(..))) { 34.0 } else if c.new { 24.0 } else { 10.0 };
                 if renaming {
                     self.draw_rename(rc(tx, b.y + 2.0, tw, b.h - 4.0), f(13.0), t);
                 } else if c.sub.is_empty() {
@@ -2146,6 +2185,9 @@ impl App {
                     let m = b.y + b.h / 2.0;
                     self.gfx.text(&c.label, rc(tx, m - 18.0, tw, 19.0), f(13.0), ink, Al::L);
                     self.gfx.text(&c.sub, rc(tx, m, tw, 16.0), f(11.0), t.text2, Al::L);
+                }
+                if matches!(c.what, What::Hit(Hit::Window(..))) {
+                    self.gfx.glyph('\u{E8A7}', rc(b.right() - 34.0, b.y, 28.0, b.h), 12.0, t.text2);
                 }
                 if arrow || menu {
                     self.gfx.glyph('\u{E76C}', rc(b.right() - 34.0, b.y, 28.0, b.h), 11.0, t.text2);
