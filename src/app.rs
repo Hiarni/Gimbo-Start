@@ -237,6 +237,9 @@ pub struct App {
     tries: i32,
     /// how often Windows' own menu was looked for without being in front yet
     native: isize,
+    told: Option<(bool, Instant)>,
+    /// the screen to open on, when what was in front there no longer is
+    screen: Option<isize>,
     fresh: bool,
 }
 
@@ -321,6 +324,8 @@ impl App {
             hovered: None,
             tries: 0,
             native: 0,
+            told: None,
+            screen: None,
             cfg,
         })
     }
@@ -372,6 +377,10 @@ impl App {
     /// Whether all programs were open. (List and tiles have no such view.)
     fn all_left(&self) -> bool {
         if self.cfg.layout == Layout::Tiles { self.usage.all } else { self.menu.view == View::All }
+    }
+    /// Which message about Windows' own menu was followed last, and how long ago.
+    fn told(&self) -> Option<(bool, u128)> {
+        self.told.map(|(e, t)| (e, t.elapsed().as_millis()))
     }
     /// The menu opened by itself a moment ago: a click or key on its way then is not meant to close it.
     fn just_opened(&self) -> bool {
@@ -1190,16 +1199,12 @@ fn placement(c: &Config, mon: &RECT, work: &RECT, button: Option<(RECT, RECT)>, 
     (x, y)
 }
 
-fn full_screen_game() -> bool {
-    unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
-}
-
 /// `tray`: the taskbar whose button was clicked; None = by keyboard.
 pub fn toggle(tray: Option<isize>) {
     let Some((shown, quiet)) = peek(|a| (a.menu.shown, a.cfg.quiet_fullscreen)) else { return };
     if shown {
         hide();
-    } else if !(tray.is_none() && quiet && full_screen_game()) {
+    } else if !(tray.is_none() && quiet && hook::full_screen_game()) {
         show(tray, View::Home);
     }
 }
@@ -1209,7 +1214,7 @@ pub fn show(tray: Option<isize>, view: View) {
     let ready = peek(|a| {
         let found = a.bar.as_ref().map(|b| b.found()).unwrap_or_default();
         unsafe {
-            let front = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+            let front = a.screen.map_or_else(|| MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY), |s| HMONITOR(s as *mut _));
             let on = crate::taskbar::monitor;
             // the taskbar clicked, else the one on the screen in use, else the main one
             let f = match tray {
@@ -1718,25 +1723,37 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 return LRESULT(1);
             }
             WM_NATIVE => {
-                if w.0 == 1 {
+                if w.0 != 0 {
                     // the key was pressed over a program with administrator rights; Windows' menu is
                     // closed already
-                    if peek(|a| a.just_opened()) != Some(true) {
-                        toggle(None);
-                        hurry();
+                    let _ = KillTimer(Some(h), T_NATIVE);
+                    if peek(|a| a.just_opened()) != Some(true) && peek(|a| hook::new_press(a.told(), true)) == Some(true) {
+                        peek(|a| a.screen = Some(l.0));
+                        // 2: over a game, asked before Windows' menu took its screen
+                        if w.0 == 1 || peek(|a| a.menu.shown || !a.cfg.quiet_fullscreen) == Some(true) {
+                            toggle(None);
+                            hurry();
+                        }
+                        peek(|a| {
+                            a.screen = None;
+                            a.told = Some((true, Instant::now()));
+                        });
                     }
                     return LRESULT(0);
                 }
                 // Windows' own menu came although the key is ours: we did not see the key
                 // (or somebody clicked Windows' button on a screen where it was left alone)
                 let meant = peek(|a| a.cfg.button && a.cfg.win_key && (a.cfg.button_all || !crate::taskbar::on_other_bar()));
-                if meant == Some(true) {
+                if meant == Some(true) && hook::ours() {
                     if hook::is_start(&hook::front_program()) {
                         hook::close_native();
                         // Windows may have dropped the hook
                         hook::renew();
-                        toggle(None);
-                        hurry();
+                        if peek(|a| hook::new_press(a.told(), false)) == Some(true) {
+                            toggle(None);
+                            hurry();
+                            peek(|a| a.told = Some((false, Instant::now())));
+                        }
                     } else if l.0 < 10 {
                         // it says so before it has the focus
                         SetTimer(Some(h), T_NATIVE, 20, None);

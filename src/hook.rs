@@ -28,10 +28,6 @@ pub static CTRL_ESC: AtomicBool = AtomicBool::new(false);
 pub static SHIFT_NATIVE: AtomicBool = AtomicBool::new(true);
 /// until then (ticks) Windows' own Start menu may open
 static NATIVE_OK: AtomicU64 = AtomicU64::new(0);
-/// when we closed it before it was drawn (ticks): its message then says nothing new
-static CLOSED: AtomicU64 = AtomicU64::new(0);
-/// it is on the screen
-static VISIBLE: AtomicBool = AtomicBool::new(false);
 
 /// What the hook remembers between two keys.
 #[derive(Default)]
@@ -46,6 +42,8 @@ pub enum Do {
     /// keep the key from everyone else
     Eat,
     EatOpen,
+    /// Windows' own menu is meant
+    Native,
     /// with a harmless key in between: Windows then does not see the Windows key as pressed alone
     Open,
 }
@@ -82,6 +80,9 @@ impl Keys {
             self.clean = false;
         }
         if vk == VK_ESCAPE {
+            if down && !n.ctrl_esc && n.ctrl && !n.shift && !n.alt {
+                return Do::Native;
+            }
             if down && n.ctrl_esc && n.ctrl && !n.shift && !n.alt && !self.win {
                 let first = !self.esc;
                 self.esc = true;
@@ -134,6 +135,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 };
                 match KEYS.with(|s| s.borrow_mut().step(vk, down, &n)) {
                     Do::Pass => {}
+                    Do::Native => allow_native(),
                     Do::Eat => return LRESULT(1),
                     Do::EatOpen => {
                         open();
@@ -157,26 +159,33 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 /// The Windows key went down where the hook hears nothing. Which keys follow is not to be seen
 /// there; what comes to the front tells.
 #[derive(Default)]
-struct Blind(Option<u64>);
+struct Blind(Option<Press>);
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Press {
+    /// when (ticks)
+    at: u64,
+    /// the screen that was in use
+    screen: isize,
+    /// a game had the whole screen
+    game: bool,
+}
 impl Blind {
     /// Longer ago it may have been anything.
     const LONG: u64 = 1500;
     /// Something came to the front. True: Windows' Start menu, by the Windows key alone.
-    /// `host`: it is the program of Windows' Start menu, which shows its search too. `other`: the
-    /// Windows key is still down, or a key or button was pressed that opens the search.
-    fn front(&mut self, now: u64, host: bool, other: bool) -> bool {
-        self.0.take().is_some_and(|t| now.saturating_sub(t) <= Self::LONG) && host && !other
+    /// `host`: it is the program of Windows' Start menu, which shows its search too. `held`: a key is
+    /// still down. The search comes at once (Win+S: 4 ms), the Start menu when the key is let go.
+    fn front(&mut self, now: u64, host: bool, held: bool) -> Option<Press> {
+        self.0.take().filter(|p| now.saturating_sub(p.at) <= Self::LONG && host && !held)
     }
 }
 thread_local! {
     static BLIND: std::cell::RefCell<Blind> = Default::default();
-    /// are the hot keys on?
-    static HOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// are the hot keys on, and did Windows take all of them?
+    static HOT: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
     /// timer and round of closing Windows' menu
     static CLOSING: std::cell::Cell<(usize, u32)> = const { std::cell::Cell::new((0, 0)) };
 }
-/// Keys and the button that open Windows' search.
-const SEARCH: [VIRTUAL_KEY; 3] = [VK_S, VK_Q, VK_LBUTTON];
 
 /// Is this one of the programs that show Windows' Start menu?
 pub fn is_start(program: &str) -> bool {
@@ -211,16 +220,20 @@ fn above(w: HWND) -> bool {
     pid != 0 && rights(pid).is_none_or(|r| Some(r) > rights(std::process::id()))
 }
 /// The hot keys only while they are needed: a hot key keeps the Windows key from the program in front.
-fn hot(on: bool) {
-    if HOT.replace(on) == on {
+fn hot(front: HWND) {
+    let on = WIN_KEY.load(Relaxed) && above(front);
+    if HOT.get().0 == on {
         return;
     }
+    let mut all = on;
     for (i, (m, k)) in [(MOD_WIN, VK_LWIN), (MOD_WIN, VK_RWIN), (MOD_WIN | MOD_SHIFT, VK_LWIN), (MOD_WIN | MOD_SHIFT, VK_RWIN)].into_iter().enumerate() {
         unsafe {
             // taken by another program: the last net is left
-            let _ = if on { RegisterHotKey(None, i as i32 + 1, m | MOD_NOREPEAT, k.0 as u32) } else { UnregisterHotKey(None, i as i32 + 1) };
+            // (held, it tells again and again: then it is not long ago when let go)
+            all &= if on { RegisterHotKey(None, i as i32 + 1, m, k.0 as u32) } else { UnregisterHotKey(None, i as i32 + 1) }.is_ok();
         }
     }
+    HOT.set((on, all));
 }
 /// The Windows key went down and the hook did not hear it.
 fn pressed(id: usize) {
@@ -228,12 +241,14 @@ fn pressed(id: usize) {
         return allow_native();
     }
     unsafe {
-        // from now on it counts whether they were pressed
-        for k in SEARCH {
-            GetAsyncKeyState(k.0 as i32);
-        }
-        BLIND.with(|b| b.borrow_mut().0 = Some(GetTickCount64()));
+        // asked while the program is still in front
+        let screen = windows::Win32::Graphics::Gdi::MonitorFromWindow(GetForegroundWindow(), windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY).0 as isize;
+        BLIND.with(|b| b.borrow_mut().0 = Some(Press { at: GetTickCount64(), screen, game: full_screen_game() }));
     }
+}
+/// A game has the whole screen for itself.
+pub fn full_screen_game() -> bool {
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
 }
 unsafe extern "system" fn came(_: windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, w: HWND, _: i32, _: i32, _: u32, _: u32) {
     unsafe {
@@ -241,26 +256,32 @@ unsafe extern "system" fn came(_: windows::Win32::UI::Accessibility::HWINEVENTHO
         let mut pid = 0;
         GetWindowThreadProcessId(w, Some(&mut pid));
         let host = is_start(&program(pid));
-        let other = [VK_LWIN, VK_RWIN].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0) || SEARCH.iter().fold(false, |o, k| GetAsyncKeyState(k.0 as i32) != 0 || o);
-        if BLIND.with(|b| b.borrow_mut().front(now, host, other)) && WIN_KEY.load(Relaxed) && now > NATIVE_OK.load(Relaxed) {
-            CLOSED.store(now, Relaxed);
+        let held = [VK_LWIN, VK_RWIN, VK_S, VK_Q, VK_LBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0);
+        let heard = BLIND.with(|b| b.borrow().0.is_some());
+        if let Some(p) = BLIND.with(|b| b.borrow_mut().front(now, host, held)).filter(|_| ours()) {
             close();
-            let _ = PostMessageW(Some(HWND(MAIN.load(Relaxed) as *mut _)), MSG_NATIVE.load(Relaxed) as u32, WPARAM(1), LPARAM(0));
+            let _ = PostMessageW(Some(HWND(MAIN.load(Relaxed) as *mut _)), MSG_NATIVE.load(Relaxed) as u32, WPARAM(if p.game { 2 } else { 1 }), LPARAM(p.screen));
+        } else if host && !heard && HOT.get().1 && !CTRL_ESC.load(Relaxed) {
+            // the Windows key would have been told: it was Ctrl+Esc, which is left to Windows
+            allow_native();
         }
-        hot(above(w));
+        hot(w);
     }
 }
 /// Closes Windows' Start menu, and looks a few times whether it is gone.
 fn close() {
     unsafe {
-        send(&[(VK_ESCAPE, false), (VK_ESCAPE, true)]);
+        // not our own menu, should that be in front by now
+        if is_start(&front_program()) {
+            send(&[(VK_ESCAPE, false), (VK_ESCAPE, true)]);
+        }
         let t = CLOSING.get().0;
         CLOSING.set((SetTimer(None, t, 60, None), 0));
     }
 }
 fn closing(id: usize) {
     let n = CLOSING.get().1 + 1;
-    if VISIBLE.load(Relaxed) && is_start(&front_program()) {
+    if is_start(&front_program()) {
         send(&[(VK_ESCAPE, false), (VK_ESCAPE, true)]);
     }
     if n < 6 {
@@ -296,7 +317,7 @@ pub fn start(main: HWND, toggle: u32, native: u32) {
         let mut h = set();
         SetTimer(None, 0, 60_000, None);
         let front = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(came), 0, 0, WINEVENT_OUTOFCONTEXT);
-        hot(above(GetForegroundWindow()));
+        hot(GetForegroundWindow());
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).0 > 0 {
             if m.message == WM_HOTKEY {
@@ -317,11 +338,11 @@ pub fn start(main: HWND, toggle: u32, native: u32) {
                 if m.message == WM_APP {
                     KEYS.with(|k| *k.borrow_mut() = Keys::default());
                     BLIND.with(|b| *b.borrow_mut() = Blind::default());
-                    hot(above(GetForegroundWindow()));
+                    hot(GetForegroundWindow());
                 }
             }
         }
-        hot(false);
+        // (the hot keys end with this thread)
         let _ = UnhookWinEvent(front);
         if let Some(o) = h {
             let _ = UnhookWindowsHookEx(o);
@@ -348,6 +369,17 @@ pub fn stop() {
 fn allow_native() {
     NATIVE_OK.store(unsafe { GetTickCount64() } + 1500, Relaxed);
 }
+/// Is Windows' own Start menu to give way to ours now?
+pub fn ours() -> bool {
+    WIN_KEY.load(Relaxed) && unsafe { GetTickCount64() } > NATIVE_OK.load(Relaxed)
+}
+/// One press of the key can be told twice: when Windows' menu took the focus (`early`) and when it
+/// was open, in any order. `last`: how long ago ours was opened or closed for such a message, and for
+/// which. True: this one is new.
+pub fn new_press(last: Option<(bool, u128)>, early: bool) -> bool {
+    // told early it is a press of its own, unless the other message was faster
+    last.is_none_or(|(was, ms)| ms > 400 || was && early)
+}
 /// Opens Windows' own Start menu.
 pub fn open_native() {
     allow_native();
@@ -365,9 +397,7 @@ impl IAppVisibilityEvents_Impl for Watch_Impl {
         Ok(())
     }
     fn LauncherVisibilityChange(&self, on: windows::core::BOOL) -> windows::core::Result<()> {
-        VISIBLE.store(on.as_bool(), Relaxed);
-        let now = unsafe { GetTickCount64() };
-        if on.as_bool() && WIN_KEY.load(Relaxed) && now > NATIVE_OK.load(Relaxed) && now > CLOSED.load(Relaxed) + 400 {
+        if on.as_bool() && ours() {
             unsafe {
                 let _ = PostMessageW(Some(HWND(MAIN.load(Relaxed) as *mut _)), MSG_NATIVE.load(Relaxed) as u32, WPARAM(0), LPARAM(0));
             }
@@ -464,17 +494,40 @@ mod tests {
     }
     #[test]
     fn unheard_key_opens_ours_only_alone() {
-        let press = |t| Blind(Some(t));
-        assert!(press(1000).front(1080, true, false));
+        let p = Press { at: 1000, screen: 7, game: false };
+        let press = || Blind(Some(p));
+        assert_eq!(press().front(1080, true, false), Some(p));
         // another program came first (Win+E), the search was meant (Win+S), too long ago, not pressed
-        let mut b = press(1000);
-        assert!(!b.front(1080, false, false) && !b.front(1200, true, false));
-        assert!(!press(1000).front(1080, true, true));
-        assert!(!press(1000).front(1000 + Blind::LONG + 1, true, false));
-        assert!(!Blind::default().front(1080, true, false));
+        let mut b = press();
+        assert!(b.front(1080, false, false).is_none() && b.front(1200, true, false).is_none());
+        assert!(press().front(1080, true, true).is_none());
+        assert!(press().front(1000 + Blind::LONG + 1, true, false).is_none());
+        assert!(Blind::default().front(1080, true, false).is_none());
         // once per press
-        let mut b = press(1000);
-        assert!(b.front(1080, true, false) && !b.front(1090, true, false));
+        let mut b = press();
+        assert!(b.front(1080, true, false).is_some() && b.front(1090, true, false).is_none());
+    }
+    #[test]
+    fn one_press_told_twice_counts_once() {
+        // (early, ms since the one before)
+        let run = |v: &[(bool, u128)]| {
+            let mut last: Option<bool> = None;
+            v.iter()
+                .filter(|(early, ms)| {
+                    let new = new_press(last.map(|w| (w, *ms)), *early);
+                    if new {
+                        last = Some(*early);
+                    }
+                    new
+                })
+                .count()
+        };
+        assert_eq!(run(&[(true, 0), (false, 15)]), 1);
+        assert_eq!(run(&[(false, 0), (true, 15)]), 1);
+        assert_eq!(run(&[(true, 0), (false, 15), (false, 40)]), 1);
+        // two quick presses, and one much later
+        assert_eq!(run(&[(true, 0), (true, 250)]), 2);
+        assert_eq!(run(&[(false, 0), (false, 900)]), 2);
     }
     #[test]
     fn our_own_rights_are_not_above_us() {
@@ -516,6 +569,8 @@ mod tests {
         let off = Now { win_key: false, ctrl_esc: false, ..now() };
         assert_eq!(k.step(VK_LWIN, true, &off), Do::Pass);
         assert_eq!(k.step(VK_LWIN, false, &off), Do::Pass);
-        assert_eq!(k.step(VK_ESCAPE, true, &Now { ctrl: true, ..off }), Do::Pass);
+        // Ctrl+Esc is left to Windows, and its menu then not taken for an unheard Windows key
+        assert_eq!(k.step(VK_ESCAPE, true, &Now { ctrl: true, ..off }), Do::Native);
+        assert_eq!(k.step(VK_ESCAPE, true, &Now { ctrl: true, shift: true, ..off }), Do::Pass);
     }
 }
