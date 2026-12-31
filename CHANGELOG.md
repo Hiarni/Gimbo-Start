@@ -12,6 +12,27 @@
 
 </div>
 
+## 1.2.1
+
+- **Nichts liegt mehr übereinander:** Der Scrollbalken hat in allen Ansichten einen eigenen Platz, statt auf Zeilen und Ordnern zu liegen
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Start@main/docs/badges/fix-de-7.svg" alt="7 Fehlerbehebungen – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-3B82F6?style=flat-square" alt="Menü"></picture> | Der Scrollbalken liegt nicht mehr auf der ausgewählten Zeile oder dem Rahmen eines offenen Ordners |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-3B82F6?style=flat-square" alt="Menü"></picture> | „Liste und Kacheln“: Lange Namen bleiben auch bei großen Symbolen in ihrer Kachel |
+| <picture><img src="https://img.shields.io/badge/Einstellungen-8B5CF6?style=flat-square" alt="Einstellungen"></picture> | Startknopf-Vorschau: „Maus darüber“ wird im schmalen Fenster nicht mehr abgeschnitten |
+| <picture><img src="https://img.shields.io/badge/Starten-EF4444?style=flat-square" alt="Starten"></picture> | „Immer als Administrator“: Apps, die das nicht können, starten jetzt ohne vorherige Fehlermeldung normal; ein fehlendes Programm meldet sich nur einmal |
+| <picture><img src="https://img.shields.io/badge/Symbolleiste-10B981?style=flat-square" alt="Symbolleiste"></picture> | Auch selbst hinzugefügte .msc-Dateien lassen sich immer als Administrator starten; Bildschirmleser sagen es dazu |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-3B82F6?style=flat-square" alt="Menü"></picture> | „Letzte Änderung zurück“ nimmt nach dem ersten Start nicht mehr alle automatisch angehefteten Programme weg |
+| <picture><img src="https://img.shields.io/badge/Anheften-10B981?style=flat-square" alt="Anheften"></picture> | Waren die Einstellungen beim Start gesperrt, meldet sich das Anheften aus dem Explorer, statt den Eintrag später zu verlieren |
+
+</details>
+
 ## 1.2.0
 
 - **Immer als Administrator starten:** Für jedes Programm in der Symbolleiste wählbar, in den Einstellungen oder per Rechtsklick; Windows fragt vor jedem Start nach

@@ -12,6 +12,27 @@
 
 </div>
 
+## 1.2.1
+
+- **Nothing overlaps any more:** The scroll bar has a place of its own in every view instead of lying on rows and folders
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Start@main/docs/badges/fix-en-7.svg" alt="7 bug fixes – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Menu-3B82F6?style=flat-square" alt="Menu"></picture> | The scroll bar no longer lies on the selected row or the frame of an open folder |
+| <picture><img src="https://img.shields.io/badge/Menu-3B82F6?style=flat-square" alt="Menu"></picture> | “List and tiles”: long names stay inside their tile with large icons too |
+| <picture><img src="https://img.shields.io/badge/Settings-8B5CF6?style=flat-square" alt="Settings"></picture> | Start button preview: “Pointed at” has enough room in a narrow window |
+| <picture><img src="https://img.shields.io/badge/Launching-EF4444?style=flat-square" alt="Launching"></picture> | “Always as administrator”: apps that cannot do it now start normally without an error first; a missing program reports itself only once |
+| <picture><img src="https://img.shields.io/badge/Side_bar-10B981?style=flat-square" alt="Side bar"></picture> | Added .msc files can always start as administrator too, and screen readers say so |
+| <picture><img src="https://img.shields.io/badge/Menu-3B82F6?style=flat-square" alt="Menu"></picture> | “Undo last change” no longer removes all automatically pinned programs after the first start |
+| <picture><img src="https://img.shields.io/badge/Pins-10B981?style=flat-square" alt="Pins"></picture> | If the settings were locked at the start, pinning from the Explorer now says so instead of losing the entry later |
+
+</details>
+
 ## 1.2.0
 
 - **Always start as administrator:** Can be chosen for every program in the side bar, in the settings or by right-click; Windows asks before every start
