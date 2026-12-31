@@ -2629,7 +2629,11 @@ pub fn perform(d: Do) {
                     // there already: that one is shown
                     match a.cfg.side.iter().position(|s| s.target.eq_ignore_ascii_case(&u)) {
                         Some(i) => a.open_entry(i),
-                        None => a.do_act(Act::SideAdd(u)),
+                        None => {
+                            a.do_act(Act::SideAdd(u));
+                            // the last one there is room for moves the page as well
+                            a.set.opened = Some(std::time::Instant::now());
+                        }
                     }
                     a.repaint_set();
                 }
