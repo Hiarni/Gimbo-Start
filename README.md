@@ -77,6 +77,10 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 
 ![Einen Eintrag der Symbolleiste gestalten: Name, Symbol aus der Sammlung, Farbe und Form](docs/screenshots/de/sammlung.png)
 
+**Normal oder als Administrator:** Für jedes Programm in der Leiste legst du fest, ob es immer mit Administratorrechten startet, in den Einstellungen oder per Rechtsklick. Windows fragt dabei wie gewohnt nach. Apps, die das nicht können, starten normal.
+
+![Einstellungen: Windows-Terminal startet aus der Symbolleiste immer als Administrator](docs/screenshots/de/adminstart.png)
+
 ## Nur zeigen, was du brauchst
 
 ![Dasselbe Menü ohne Knöpfe und Suchfeld, mit mehr Platz zwischen den Zeilen und als schlichtes Raster](docs/screenshots/de/teile.png)
@@ -114,7 +118,7 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 | **Im Explorer** | Rechtsklick → „An Gimbo Start anheften“ für Programme, Dateien, Ordner und Laufwerke; in den Einstellungen einzuschalten, in Windows 11 unter „Weitere Optionen anzeigen“ |
 | **Gruppen und Ordner** | Mit eigenem Namen, zuklappbar, auf Wunsch alles darin auf einmal starten |
 | **Alle Programme** | Von A bis Z mit ihren Ordnern; auf Wunsch die häufig verwendeten zuerst, neue tragen drei Tage lang einen Punkt; einzelne lassen sich ausblenden |
-| **Rechtsklick** | Als Administrator starten, im Ordner zeigen, zuletzt verwendete Dateien des Programms, Eigenschaften, deinstallieren |
+| **Rechtsklick** | Einmal oder immer als Administrator starten, im Ordner zeigen, zuletzt verwendete Dateien des Programms, Eigenschaften, deinstallieren |
 | **Suche** | Programme, Dateien, Windows-Einstellungen, Systemsteuerung und offene Fenster, verzeiht Tippfehler; rechnet, wandelt Einheiten um und startet Befehle; Dateivorschau daneben, wenn eingeschaltet |
 | **Gezielt suchen** | `!yt katzen` sucht direkt auf YouTube, `!` allein zeigt alle Kürzel, eigene kommen in den Einstellungen dazu; bei Dateien `ext:pdf`, `art:bild`, `größe:>10mb`, `geändert:woche` |
 | **Symbolleiste** | Ordner, Werkzeuge, Programme und Webseiten am Rand, frei gestaltbar; Ordner klappen auf Wunsch als Menü auf; was keinen Platz hat, liegt hinter „…“ |

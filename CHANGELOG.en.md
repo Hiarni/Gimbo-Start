@@ -12,6 +12,21 @@
 
 </div>
 
+## 1.2.0
+
+- **Always start as administrator:** Can be chosen for every program in the side bar, in the settings or by right-click; Windows asks before every start
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Start@main/docs/badges/fix-en-1.svg" alt="1 bug fix – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Side_bar-10B981?style=flat-square" alt="Side bar"></picture> | Declining the administrator prompt for Windows Terminal no longer brings up a second one for PowerShell |
+
+</details>
+
 ## 1.1.0
 
 - **Side bar designed freely:** six ready styles, plus colour, size, spacing, place and, if you like, names beside the icons

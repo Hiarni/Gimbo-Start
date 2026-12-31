@@ -77,6 +77,10 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 
 ![Designing an entry of the side bar: name, icon from the collection, colour and shape](docs/screenshots/en/sammlung.png)
 
+**Normally or as administrator:** For every program in the bar you decide whether it always starts with administrator rights, in the settings or by right-click. Windows asks as usual. Apps that cannot do it start normally.
+
+![Settings: Windows Terminal always starts as administrator from the side bar](docs/screenshots/en/adminstart.png)
+
 ## Show only what you need
 
 ![The same menu without buttons and search box, with more room between the rows, and as a plain grid](docs/screenshots/en/teile.png)
@@ -114,7 +118,7 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 | **In the Explorer** | Right-click → “Pin to Gimbo Start” for programs, files, folders and drives; switch it on in the settings, in Windows 11 it is below “Show more options” |
 | **Groups and folders** | With their own names, can be folded up, everything inside started at once if you like |
 | **All programs** | From A to Z with their folders; the most used ones first if you like, new ones carry a dot for three days; single ones can be hidden |
-| **Right-click** | Run as administrator, show in folder, recent files of the program, properties, uninstall |
+| **Right-click** | Run as administrator once or always, show in folder, recent files of the program, properties, uninstall |
 | **Search** | Programs, files, Windows settings, control panel and open windows, forgives typos; calculates, converts units and runs commands; file preview beside it if switched on |
 | **Search precisely** | `!yt cats` searches YouTube directly, `!` alone shows all shortcuts, add your own in the settings; for files `ext:pdf`, `kind:image`, `size:>10mb`, `modified:week` |
 | **Side bar** | Folders, tools, programs and web sites at the edge, designed freely; folders open as a menu if you like; whatever has no room is behind “…” |

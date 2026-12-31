@@ -12,6 +12,21 @@
 
 </div>
 
+## 1.2.0
+
+- **Immer als Administrator starten:** Für jedes Programm in der Symbolleiste wählbar, in den Einstellungen oder per Rechtsklick; Windows fragt vor jedem Start nach
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Start@main/docs/badges/fix-de-1.svg" alt="1 Fehlerbehebung – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Symbolleiste-10B981?style=flat-square" alt="Symbolleiste"></picture> | Wer beim Windows-Terminal die Nachfrage nach Administratorrechten ablehnt, wird nicht gleich noch einmal für PowerShell gefragt |
+
+</details>
+
 ## 1.1.0
 
 - **Symbolleiste frei gestaltbar:** sechs fertige Stile, dazu Farbe, Größe, Abstand, Platz und auf Wunsch Namen neben den Symbolen
