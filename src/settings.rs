@@ -57,6 +57,8 @@ pub enum Do {
     AddFolder,
     AddSearchFolder,
     PinIcon(At, String),
+    /// waits for the keys that shall start this
+    Grab(String),
     Export,
     Import,
     Reset,
@@ -106,6 +108,8 @@ pub struct Set {
     note: String,
     mouse: (f32, f32),
     find: String,
+    /// the next keys pressed become the shortcut of this
+    pub grab: Option<String>,
     /// the field being typed in
     edit: Option<(Txt, Field)>,
     /// what stood in it
@@ -490,6 +494,7 @@ impl App {
                             row('\u{E765}', tr("Strg+Esc", "Ctrl+Esc"), "", toggle(c.ctrl_esc, |c, v| c.ctrl_esc = v)),
                         ],
                     ),
+                    (tr("Eigene Tastenkürzel", "Own shortcuts").into(), self.key_rows()),
                     (
                         tr("Maus auf dem Startknopf", "Mouse on the start button").into(),
                         vec![
@@ -1328,6 +1333,7 @@ impl App {
     }
     fn set_run(&mut self, i: usize) {
         let Some((r, h)) = self.set.hot.get(i).cloned() else { return };
+        self.grab_end();
         let sure = matches!(&h, Hot::Act(Act::Do(Do::Reset)));
         if !sure && !matches!(&h, Hot::Act(Act::Do(Do::Fold(_)))) {
             self.set.sure = None;
@@ -1482,7 +1488,68 @@ impl App {
             self.begin_edit(id, &now);
         }
     }
+    /// The list of own shortcuts.
+    fn key_rows(&self) -> Vec<Row> {
+        let c = &self.cfg;
+        let mut v = Vec::new();
+        let wait = |t: &str| self.set.grab.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(t));
+        let press = || (tr("Tasten drücken …", "Press the keys …").to_string(), Act::Do(Do::Grab(String::new())), true);
+        for (i, h) in c.hotkeys.iter().enumerate() {
+            let taken = !self.demo && self.set.grab.is_none() && self.hot.get(i).is_some_and(|x| !x.1);
+            let b = if wait(&h.target) { press() } else { (crate::keys::shown(&h.keys), Act::Do(Do::Grab(h.target.clone())), false) };
+            let t = h.target.clone();
+            let mut r = row(' ', &self.app_name(&h.target), if taken { tr("Geht gerade nicht: Ein anderes Programm hat diese Tasten", "Does not work now: another program has these keys") } else { "" }, Ctl::Buttons(vec![b, (tr("Entfernen", "Remove").into(), Act::set(move |c| c.hotkeys.retain(|h| h.target != t)), false)]));
+            r.icon = h.target.clone();
+            v.push(r);
+        }
+        if let Some(g) = self.set.grab.as_ref().filter(|g| self.hotkey_of(g).is_none()) {
+            let mut r = row(' ', &self.app_name(g), "", Ctl::Buttons(vec![press()]));
+            r.icon = g.clone();
+            v.push(r);
+        }
+        if c.hotkeys.len() < crate::keys::MAX {
+            let mut free: Vec<Item> = Vec::new();
+            for p in c.pins.iter().flat_map(|g| &g.items).flat_map(|p| if p.is_folder() { p.items.iter().collect::<Vec<_>>() } else { vec![p] }) {
+                if self.hotkey_of(&p.target).is_none() && !free.iter().any(|i| i.icon == p.target) {
+                    free.push(Item { icon: p.target.clone(), ..Item::new(' ', &self.pin_label(p), Act::Do(Do::Grab(p.target.clone()))) });
+                }
+            }
+            v.push(row('\u{E710}', tr("Neues Tastenkürzel", "New shortcut"), tr("Startet eine Anheftung, ohne das Menü zu öffnen. Geht auch per Rechtsklick auf jedes Programm im Menü.", "Starts a pin without opening the menu. Also by right-clicking any program in the menu."), Ctl::Choice(tr("Auswählen", "Choose").into(), free)));
+        }
+        v
+    }
+    /// Keys pressed while a shortcut is waited for.
+    fn grab_key(&mut self, vk: VIRTUAL_KEY) {
+        let Some(t) = self.set.grab.clone() else { return };
+        if vk == VK_ESCAPE {
+            return self.grab_end();
+        }
+        self.set.note = match self.try_hotkey(&t, crate::keys::held(), vk.0) {
+            crate::keys::Try::More => return,
+            crate::keys::Try::No(s) => s,
+            crate::keys::Try::Yes(k) if !self.hotkey_free(&k) => format!("{}: {}", crate::keys::shown(&k), tr("Windows oder ein anderes Programm hat diese Tasten schon. Bitte andere nehmen.", "Windows or another program already has these keys. Please choose others.")),
+            crate::keys::Try::Yes(k) => {
+                self.set.note.clear();
+                self.set.grab = None;
+                return self.do_act(Act::set(move |c| c.give_hotkey(&t, k.clone())));
+            }
+        };
+        self.set.at = 0.0;
+        self.repaint_set();
+    }
+    fn grab_end(&mut self) {
+        if self.set.grab.take().is_some() {
+            self.set.note.clear();
+            if !self.demo {
+                self.set_hotkeys(true);
+            }
+            self.repaint_set();
+        }
+    }
     fn set_key(&mut self, vk: VIRTUAL_KEY) {
+        if self.set.grab.is_some() {
+            return self.grab_key(vk);
+        }
         let n = self.set.hot.len();
         let m = ui::mods();
         if vk == VK_F && m.ctrl && !m.alt {
@@ -1641,6 +1708,7 @@ pub fn open(page: usize) {
         if !h.is_invalid() {
             app::with(|a| {
                 a.set.page = page.min(8);
+                a.grab_end();
                 a.set.find.clear();
                 a.set.edit = None;
                 a.set.at = 0.0;
@@ -1719,6 +1787,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_ACTIVATE => {
                 if loword(w.0 as isize) == 0 {
+                    app::with(|a| a.grab_end());
                     // the menu may change the same text meanwhile
                     app::with(|a| {
                         if a.set.edit.as_ref().is_some_and(|e| e.0 != Txt::Find) {
@@ -1765,6 +1834,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     if a.popup.shown { a.popup_wheel(d) } else { a.set_scroll(-d * 72.0) }
                 });
             }
+            // Alt+Shift+B comes this way
+            WM_SYSKEYDOWN if app::with(|a| a.set.grab.is_some()) == Some(true) => {
+                app::with(|a| a.set_key(VIRTUAL_KEY(w.0 as u16)));
+            }
             WM_KEYDOWN => {
                 let vk = VIRTUAL_KEY(w.0 as u16);
                 // held down, Enter does not press again and again
@@ -1782,6 +1855,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_DESTROY => {
                 app::popup_hide();
                 app::with(|a| {
+                    a.grab_end();
                     a.set = Set::default();
                     // the sizes of the preview are not needed again
                     a.icons.reset();
@@ -1948,6 +2022,20 @@ pub fn perform(d: Do) {
                 set(&|c| if let Some(x) = c.at_mut(a).filter(|x| x.target == target) { x.icon = p.clone() });
             }
         }
+        Do::Grab(t) if t.is_empty() => {
+            app::with(|a| a.grab_end());
+        }
+        Do::Grab(t) => {
+            // asked for in the menu: the page is not open yet
+            if app::with(|a| a.set.h.is_invalid() || a.set.page != 5 || !a.set.find.is_empty()) == Some(true) {
+                open(5);
+            }
+            app::with(|a| {
+                a.set_hotkeys(false);
+                a.set.grab = Some(t);
+                a.repaint_set();
+            });
+        }
         Do::Export if app::with(|a| a.locked && !a.demo) == Some(true) => note(tr("Nicht gesichert: Deine Einstellungen konnten beim Start nicht gelesen werden, es wären nur die Vorgaben.", "Not saved: your settings could not be read at the start, it would only be the defaults.").into()),
         Do::Import | Do::Reset if app::with(|a| a.locked && !a.demo) == Some(true) => note(tr("Nichts geändert: Die Datei mit den Einstellungen war beim Start gesperrt, es würde nichts gespeichert. Bitte Gimbo Start neu starten.", "Nothing changed: the settings file was locked at the start, nothing would be saved. Please restart Gimbo Start.").into()),
         Do::Export => {
@@ -1994,7 +2082,7 @@ pub fn perform(d: Do) {
                     app::with(|a| a.set.sure = None);
                     return;
                 }
-                set(&|c| *c = Config { pins: std::mem::take(&mut c.pins), side: std::mem::take(&mut c.side), pages: std::mem::take(&mut c.pages), note: std::mem::take(&mut c.note), countdown: std::mem::take(&mut c.countdown), bangs: std::mem::take(&mut c.bangs), first_done: true, ..Default::default() });
+                set(&|c| *c = Config { pins: std::mem::take(&mut c.pins), side: std::mem::take(&mut c.side), pages: std::mem::take(&mut c.pages), note: std::mem::take(&mut c.note), countdown: std::mem::take(&mut c.countdown), bangs: std::mem::take(&mut c.bangs), hotkeys: std::mem::take(&mut c.hotkeys), first_done: true, ..Default::default() });
                 app::with(|a| a.set.sure = None);
                 note(format!("{} {}", tr("Alle Einstellungen stehen wieder am Anfang.", "All settings are back to the start."), tr(KEPT.0, KEPT.1)));
             }

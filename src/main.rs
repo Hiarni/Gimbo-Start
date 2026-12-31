@@ -7,6 +7,7 @@ mod cfg;
 mod gfx;
 mod hook;
 mod icons;
+mod keys;
 mod known;
 mod launch;
 mod looks;

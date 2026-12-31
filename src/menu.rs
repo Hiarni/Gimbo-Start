@@ -45,6 +45,8 @@ pub enum What {
     /// "Start all" of a folder of pins
     StartAll(At),
     Side(usize),
+    /// "…": the symbols from this one on have no room
+    Rest(usize),
     Hit(Hit),
     Group(usize),
     /// a tab, 0 = all groups
@@ -765,21 +767,30 @@ impl App {
             _ => 36.0,
         };
         let total: f32 = side.iter().map(len).sum();
+        // what a bar across cannot hold folds out behind "…"
+        let (mut shown, mut used) = (side.len(), total);
+        if across && total > p.w {
+            while shown > 0 && used + 40.0 > p.w || shown > 0 && side[shown - 1].target == "-" {
+                shown -= 1;
+                used -= len(&side[shown]);
+            }
+            used += 40.0;
+        }
         // icons stand at the end next to the power button, a list begins at the top
-        let mut at = if across { (p.w - total).max(0.0) } else if kind == Kind::Row { 0.0 } else { (p.h - total).max(0.0) };
+        let mut at = if across { (p.w - used).max(0.0) } else if kind == Kind::Row { 0.0 } else { (p.h - total).max(0.0) };
         if across && self.cfg.layout == Layout::Compact {
             at = 0.0;
         }
-        for (i, s) in side.iter().enumerate() {
+        for (i, s) in side.iter().enumerate().take(shown) {
             let l = len(s);
-            if across && at + l > p.w {
-                break;
-            }
             let r = if across { rc(p.x + at, p.y, l, p.h) } else { rc(p.x, p.y + at, p.w, l) };
             at += l;
             let line = s.target == "-";
             let label = if line { String::new() } else if s.name.is_empty() { self.app_name(&s.target) } else { s.name.clone() };
             self.menu.cells.push(Cell { r, pane: 2, kind: if line { Kind::Line } else { kind }, what: if line { What::Nothing } else { What::Side(i) }, label, ..Default::default() });
+        }
+        if shown < side.len() && p.w >= 40.0 {
+            self.menu.cells.push(Cell { r: rc(p.x + at, p.y, 40.0, p.h), pane: 2, kind, what: What::Rest(shown), label: tr("Mehr", "More").into(), ..Default::default() });
         }
     }
 
@@ -1100,6 +1111,10 @@ impl App {
                 }
                 self.build();
             }
+            What::Rest(n) => {
+                let v = self.rest_items(n);
+                self.open_popup(v, r, "");
+            }
             What::Side(n) => {
                 let Some(s) = self.cfg.side.get(n).cloned() else { return };
                 match known::folder_of(&s.target).filter(|_| s.menu) {
@@ -1389,6 +1404,7 @@ impl App {
             v.push(Item::new('\u{E774}', tr("Öffnen", "Open"), Act::Launch(t.into(), false)));
             v.push(Item::new('\u{E8C8}', tr("Adresse kopieren", "Copy address"), Act::Go(Go::Copy(t.into()))));
             v.push(self.pin_item(t).line());
+            v.push(self.key_item(t));
             if let Some(p) = pin {
                 self.arrange_items(v, p, t);
             }
@@ -1419,6 +1435,7 @@ impl App {
             v.push(Item::new('\u{E838}', tr("Im Ordner zeigen", "Show in folder"), Act::Go(Go::Show(t.into()))));
         }
         v.push(self.pin_item(t).line());
+        v.push(self.key_item(t));
         if let Some(p) = pin {
             self.arrange_items(v, p, t);
         }
@@ -1435,6 +1452,28 @@ impl App {
         }
     }
 
+    fn key_item(&self, t: &str) -> Item {
+        let l = match self.hotkey_of(t) {
+            Some(k) => format!("{}: {}", tr("Tastenkürzel", "Shortcut"), crate::keys::shown(k)),
+            None => tr("Tastenkürzel …", "Shortcut …").into(),
+        };
+        Item::new('\u{E765}', &l, Act::Do(crate::settings::Do::Grab(t.into())))
+    }
+    /// What the side bar has no room for.
+    fn rest_items(&self, from: usize) -> Vec<Item> {
+        let mut v = Vec::new();
+        let mut line = false;
+        for s in self.cfg.side.iter().skip(from) {
+            if s.target == "-" {
+                line = true;
+                continue;
+            }
+            let label = if s.name.is_empty() { self.app_name(&s.target) } else { s.name.clone() };
+            let act = known::folder_of(&s.target).filter(|_| s.menu).map_or_else(|| Act::Launch(s.target.clone(), false), Act::Drill);
+            v.push(Item { icon: s.target.clone(), sep: std::mem::take(&mut line), ..Item::new(' ', &label, act) });
+        }
+        v
+    }
     fn side_items(&mut self, v: &mut Vec<Item>, n: usize) {
         let Some(s) = self.cfg.side.get(n).cloned() else { return };
         v.push(Item::new('\u{E8E5}', tr("Öffnen", "Open"), Act::Launch(s.target.clone(), false)));
@@ -2109,6 +2148,9 @@ impl App {
             Kind::Icon => {
                 let b = r.inset(((r.w - 36.0) / 2.0).max(1.0), ((r.h - 34.0) / 2.0).max(1.0));
                 self.plate(b, rad, on, pressed, t);
+                if let What::Rest(_) = c.what {
+                    self.gfx.glyph('\u{E712}', b, 16.0, t.text);
+                }
                 if let What::Side(n) = c.what {
                     let target = self.cfg.side.get(n).map(|s| s.target.clone()).unwrap_or_default();
                     self.draw_icon(&target, b, 20.0, t);

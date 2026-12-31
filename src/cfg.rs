@@ -180,6 +180,8 @@ pub struct Config {
     pub button_all: bool,
 
     pub win_key: bool,
+    /// own shortcuts that start something
+    pub hotkeys: Vec<crate::keys::Hotkey>,
     pub ctrl_esc: bool,
     pub shift_native: bool,
     pub quiet_fullscreen: bool,
@@ -249,6 +251,7 @@ impl Default for Config {
             button_color: 0xF3A552,
             button_all: true,
             win_key: true,
+            hotkeys: Vec::new(),
             ctrl_esc: true,
             shift_native: true,
             quiet_fullscreen: false,

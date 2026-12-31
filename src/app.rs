@@ -154,6 +154,8 @@ pub struct App {
     pub tasks: Vec<search::Task>,
     /// open when the last letter was typed
     pub windows: Vec<crate::opened::Window>,
+    /// own shortcuts as told to Windows, and whether it took them
+    pub hot: Vec<(Option<(u32, u16)>, bool)>,
     asked_tasks: bool,
     pub finder: search::Finder,
     pub icons: Icons,
@@ -236,6 +238,7 @@ impl App {
             ready: false,
             tasks: Vec::new(),
             windows: Vec::new(),
+            hot: Vec::new(),
             asked_tasks: false,
             finder: search::Finder::new(),
             icons: Icons::new(main, WM_ICONS),
@@ -592,6 +595,7 @@ impl App {
             hook::WIN_KEY.store(self.cfg.win_key, Relaxed);
             hook::CTRL_ESC.store(self.cfg.ctrl_esc, Relaxed);
             hook::SHIFT_NATIVE.store(self.cfg.shift_native, Relaxed);
+            self.set_hotkeys(self.set.grab.is_none());
             self.load_button();
             // while its picture is on the way the button stays as it is
             if let Some(b) = self.bar.as_ref().filter(|_| !self.button_waits()) {
@@ -1408,6 +1412,9 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
         match m {
             WM_TOGGLE => toggle(None),
             WM_CLICK => click(w.0, l.0),
+            WM_HOTKEY => {
+                with(|a| a.hotkey_pressed(w.0));
+            }
             WM_CMD => match w.0 {
                 1 => toggle(None),
                 2 => crate::settings::open(0),
@@ -2117,6 +2124,31 @@ mod tests {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+    #[test]
+    fn a_full_side_bar_folds_out() {
+        for l in [Layout::Grid, Layout::Hub, Layout::Compact] {
+            for n in [0usize, 1, 5, 12, 13, 14, 30, 60] {
+                let mut a = demo(0);
+                a.cfg.layout = l;
+                a.cfg.side = (0..n).map(|i| crate::cfg::Side { target: if i % 5 == 4 { "-".into() } else { format!("C:\\p{i}.exe") }, name: String::new(), menu: false }).collect();
+                a.build();
+                let p = a.menu.panes[2].r;
+                let shown: Vec<_> = a.menu.cells.iter().filter(|c| matches!(c.what, What::Side(_))).collect();
+                let rest: Vec<_> = a.menu.cells.iter().filter_map(|c| if let What::Rest(i) = c.what { Some((i, c.r)) } else { None }).collect();
+                assert!(shown.iter().map(|c| c.r).chain(rest.iter().map(|r| r.1)).all(|r| r.x >= p.x - 0.1 && r.right() <= p.right() + 0.1), "{n}");
+                // each one is either in the bar or behind the dots, none in both
+                let hidden = rest.first().map_or(0, |r| a.cfg.side[r.0..].iter().filter(|s| s.target != "-").count());
+                assert_eq!(shown.len() + hidden, a.cfg.side.iter().filter(|s| s.target != "-").count(), "{n}");
+                assert!(rest.is_empty() || hidden > 0 && n > 5, "{n}");
+                if let Some(i) = a.menu.cells.iter().position(|c| matches!(c.what, What::Rest(_))) {
+                    a.menu.active = Some(crate::menu::Spot::Cell(i));
+                    a.menu_key(VK_RETURN);
+                    assert_eq!(a.popup.items.len(), hidden);
+                    assert!(!a.popup.items[0].label.is_empty() && matches!(a.popup.items[0].act, Act::Launch(..)));
                 }
             }
         }
