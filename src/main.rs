@@ -28,6 +28,7 @@ mod update;
 mod user;
 mod util;
 mod widgets;
+mod winget;
 
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::*;

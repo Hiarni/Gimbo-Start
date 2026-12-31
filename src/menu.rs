@@ -32,6 +32,8 @@ pub enum Hit {
     Fill(String),
     /// an open window, its process and its icon
     Window(isize, u32, String),
+    /// a program that could be installed: name and id
+    Install(String, String),
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -826,6 +828,10 @@ impl App {
         b.truncate(3);
         (a, b)
     }
+    /// Nothing found that could be started or worked out.
+    fn no_program(&self) -> bool {
+        !self.menu.cells.iter().any(|c| matches!(c.what, What::Hit(Hit::App(_) | Hit::Sum(_) | Hit::Command(..) | Hit::Site(_) | Hit::Fill(_))))
+    }
     fn push_windows(&mut self, v: Vec<crate::opened::Window>, row: f32) {
         if !v.is_empty() {
             self.push_head(0, tr("Geöffnet", "Open now"), What::Nothing);
@@ -934,6 +940,16 @@ impl App {
                 }
             }
         }
+        if self.cfg.find_install && self.no_program() {
+            let v = self.store.found(&text);
+            if !v.is_empty() {
+                self.push_head(0, tr("Installieren", "Install"), What::Nothing);
+            }
+            for p in v {
+                let sub = format!("{} · {}", p.id, tr("fragt vorher nach", "asks first"));
+                self.push_row(0, What::Hit(Hit::Install(p.name.clone(), p.id)), p.name, sub, row.max(42.0));
+            }
+        }
         if self.cfg.find_files && q.chars().count() >= 2 {
             self.push_files(&q, None, 12);
         }
@@ -975,6 +991,11 @@ impl App {
         }
         self.menu.panes[0].at = 0.0;
         self.build();
+        if self.cfg.find_install && !self.demo {
+            let t = self.menu.q.text();
+            let on = self.searching() && t.trim().chars().count() >= 3 && self.no_program();
+            self.store.ask(if on { &t } else { "" }, self.main.0 as isize, crate::app::WM_FILES);
+        }
         self.menu.active = if self.searching() { self.menu.cells.iter().position(|c| c.pane == 0 && selectable(c)).map(Spot::Cell) } else { None };
         self.menu.by_key = true;
         self.repaint_menu();
@@ -1156,6 +1177,13 @@ impl App {
                         return self.typed();
                     }
                     Hit::App(_) => return,
+                    Hit::Install(n, id) => {
+                        let v = vec![
+                            Item::new('\u{E896}', tr("Installieren", "Install"), Act::Go(Go::Run(crate::winget::path(), crate::winget::install(&id)))),
+                            Item::new('\u{E711}', tr("Abbrechen", "Cancel"), Act::Nothing),
+                        ];
+                        return self.open_popup(v, r, &format!("{n} · {id}"));
+                    }
                 };
                 self.fx.push(Fx::Hide);
                 self.fx.push(Fx::Go(g));
@@ -2226,6 +2254,7 @@ impl App {
                             Hit::Setting(_) => '\u{E713}',
                             Hit::Task(_) => '\u{E9E9}',
                             Hit::Sum(_) => '\u{E8EF}',
+                            Hit::Install(..) => '\u{E896}',
                             Hit::Command(..) => '\u{E756}',
                             Hit::Web | Hit::Site(_) | Hit::Fill(_) => '\u{E774}',
                             _ => ' ',
@@ -2233,7 +2262,7 @@ impl App {
                         if let Hit::File(p, _) = h {
                             self.draw_icon(p, ir, icon, t);
                         } else {
-                            self.gfx.glyph(g, ir, icon * 0.76, t.text2);
+                            self.gfx.glyph(g, ir, icon * 0.76, if matches!(h, Hit::Install(..)) { t.link } else { t.text2 });
                         }
                     }
                     _ => {}

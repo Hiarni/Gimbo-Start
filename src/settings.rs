@@ -474,6 +474,7 @@ impl App {
                         vec![
                             row('\u{E8A7}', tr("Offene Fenster", "Open windows"), tr("Wer den Namen eines laufenden Programms tippt, wechselt mit der Eingabetaste dorthin", "Type the name of a running program and Enter takes you to its window"), toggle(c.find_windows, |c, v| c.find_windows = v)),
                             row('\u{E713}', tr("Einstellungen von Windows", "Windows settings"), tr("Auch die Aufgaben der Systemsteuerung", "Including the tasks of the Control Panel"), toggle(c.find_settings, |c, v| c.find_settings = v)),
+                            row('\u{E896}', tr("Programme zum Installieren", "Programs to install"), if crate::winget::there() || self.demo { tr("Gibt es kein Programm mit diesem Namen, sucht winget von Windows danach. Installiert wird erst nach deinem Ja.", "When there is no program of this name, Windows’ winget looks for it. Installs only after your yes.") } else { tr("Dafür fehlt winget (App-Installer aus dem Microsoft Store)", "This needs winget (App Installer from the Microsoft Store)") }, toggle(c.find_install, |c, v| c.find_install = v)),
                             row('\u{E774}', tr("Suche im Web anbieten", "Offer a web search"), tr("Erst beim Auswählen geht dein Text an die Suchmaschine", "Your text goes to the search engine only when you choose it"), toggle(c.find_web, |c, v| c.find_web = v)),
                             row(' ', tr("Suchmaschine", "Search engine"), "", choice(c.engine, &en, |c, v| c.engine = v)).of(c.find_web),
                         ],

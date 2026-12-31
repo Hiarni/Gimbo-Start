@@ -165,6 +165,8 @@ pub struct Config {
     pub find_web: bool,
     /// windows open now are found too
     pub find_windows: bool,
+    /// programs winget could install
+    pub find_install: bool,
     pub engine: Engine,
     pub folders: Vec<String>,
     pub bangs: Vec<Bang>,
@@ -239,6 +241,7 @@ impl Default for Config {
             find_settings: true,
             find_web: true,
             find_windows: true,
+            find_install: false,
             engine: Engine::DuckDuckGo,
             bangs: Vec::new(),
             peek: false,

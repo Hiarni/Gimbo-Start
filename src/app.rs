@@ -173,6 +173,7 @@ pub struct App {
     pub old_look: Option<Box<Config>>,
     pub meter: crate::widgets::Meter,
     pub player: crate::player::Player,
+    pub store: crate::winget::Store,
     pub peek: crate::peek::Peek,
     texture_of: String,
     got_texture: Coming,
@@ -255,6 +256,7 @@ impl App {
             old_look: None,
             meter: Default::default(),
             player: Default::default(),
+            store: Default::default(),
             peek: Default::default(),
             texture_of: String::new(),
             got_texture: Default::default(),
@@ -1193,6 +1195,7 @@ pub fn hide() {
         a.menu.shown = false;
         a.meter.stop();
         a.player.close();
+        a.store.ask("", 0, 0);
         if let Some(b) = &a.bar {
             b.set_open(false);
         }
@@ -2198,6 +2201,37 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn installing_asks_first() {
+        use crate::menu::Hit;
+        let mut a = demo(0);
+        a.apps = vec![apps::App { target: "Editor.lnk".into(), name: "Editor".into(), key: "editor".into(), folder: String::new(), aumid: String::new() }];
+        a.cfg.find_files = false;
+        let pack = |n: &str| vec![crate::winget::Pack { name: n.into(), id: "A.B".into() }];
+        let at = |a: &App| a.menu.cells.iter().position(|c| matches!(c.what, What::Hit(Hit::Install(..))));
+        a.store.put("zebra", pack("Zebra"));
+        a.menu.q = Field::with("zebra");
+        a.build();
+        assert!(at(&a).is_none(), "off until switched on");
+        a.cfg.find_install = true;
+        a.build();
+        a.menu.active = at(&a).map(crate::menu::Spot::Cell);
+        a.menu_key(VK_RETURN);
+        // only the question, nothing started
+        assert!(!a.fx.iter().any(|x| matches!(x, Fx::Go(_))));
+        assert_eq!(a.popup.items.len(), 2);
+        a.popup_key(VK_DOWN);
+        a.popup_key(VK_RETURN);
+        assert!(a.fx.iter().any(|x| matches!(x, Fx::Go(Go::Run(_, p)) if p.contains("--id A.B --exact"))));
+        // there is a program of that name: nothing to install; and never for another text
+        a.store.put("edi", pack("Edi"));
+        a.menu.q = Field::with("edi");
+        a.build();
+        assert!(at(&a).is_none());
+        a.menu.q = Field::with("zebr");
+        a.build();
+        assert!(at(&a).is_none());
     }
     #[test]
     fn a_running_program_is_gone_back_to() {
