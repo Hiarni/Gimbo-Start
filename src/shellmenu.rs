@@ -8,7 +8,7 @@ use windows::Win32::Foundation::*;
 use windows::core::{PCWSTR, w};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::cfg::Config;
@@ -87,17 +87,32 @@ pub fn send(h: HWND, path: &str) -> bool {
     }
 }
 /// Tells that nothing was pinned: once, however many files were chosen.
-pub fn failed() {
+/// `turn`: what the others wait for, one after the other, when no copy runs.
+pub fn failed(turn: Option<HANDLE>) {
     util::log("--pin: not pinned");
-    // nobody has set the language here yet
-    crate::app::speak(crate::cfg::load().cfg.lang);
     unsafe {
         let m = CreateMutexW(None, true, w!("Local\\GimboStart-pin-failed"));
         if m.is_err() || GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
+        // nobody has set the language here yet
+        crate::app::speak(crate::cfg::load().cfg.lang);
         let t = util::wide(tr("Das ließ sich nicht anheften. Bitte Gimbo Start neu starten und noch einmal versuchen.", "This could not be pinned. Please restart Gimbo Start and try again."));
         MessageBoxW(None, PCWSTR(t.as_ptr()), w!("Gimbo Start"), MB_ICONINFORMATION | MB_SETFOREGROUND);
+        // read already: those still to fail must not say it again
+        let Some(turn) = turn else { return };
+        let mut quiet = 0;
+        for _ in 0..200 {
+            let free = WaitForSingleObject(turn, 0) != WAIT_TIMEOUT;
+            if free {
+                let _ = ReleaseMutex(turn);
+            }
+            quiet = if free { quiet + 1 } else { 0 };
+            if quiet > 3 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
     }
 }
 

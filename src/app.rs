@@ -681,6 +681,8 @@ impl App {
         if gone.is_empty() {
             return;
         }
+        // from the Explorer, only just now: it may be this one
+        self.pin_waiting();
         // these know their target by its place, and places change now
         self.finish_rename(true);
         self.end_side_name();

@@ -109,11 +109,12 @@ fn main() {
                 None => first && shellmenu::write(p),
             };
             // the next one of several files goes on meanwhile
-            if first && let Ok(m) = m {
+            let turn = m.ok().filter(|_| first);
+            if let Some(m) = turn {
                 let _ = ReleaseMutex(m);
             }
             if !done {
-                shellmenu::failed();
+                shellmenu::failed(turn);
             }
             return;
         }
