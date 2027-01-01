@@ -12,6 +12,59 @@
 
 </div>
 
+## 1.4.0
+
+- **Arbeitsumgebung:** Eine Gruppe startet alle ihre Programme zusammen und stellt jedes Fenster an seinen festen Platz, auch auf dem zweiten Bildschirm
+- **Später herunterfahren:** In 30 Minuten oder um 23 Uhr, mit Restzeit im Menü und einer Rückfrage kurz vorher; auch für Neustart, Energie sparen und Ruhezustand
+- **Eigene Designs:** Das jetzige Aussehen unter einem Namen merken, mit einem Klick wieder anziehen und als Datei weitergeben
+- **Tag und Nacht:** Zwei Designs im Wechsel, nach Uhrzeit oder zusammen mit dem hellen und dunklen Modus von Windows
+- **Symbolleiste je Seite:** Jede Seite kann ihre eigene Symbolleiste bekommen
+- **Selbsttest:** Prüft Windows-Taste, Startknopf, Start mit Windows, Anheftungen und mehr und behebt vieles mit einem Klick
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Start@main/docs/badges/fix-de-34.svg" alt="34 Fehlerbehebungen – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Startknopf-F59E0B?style=flat-square" alt="Startknopf"></picture> | Rechtsklick auf den Startknopf zeigt das Windows-Menü auch dann, wenn ein Programm mit Administratorrechten vorn ist |
+| <picture><img src="https://img.shields.io/badge/Startknopf-F59E0B?style=flat-square" alt="Startknopf"></picture> | Ein geändertes Aussehen direkt beim Start geht nicht mehr verloren |
+| <picture><img src="https://img.shields.io/badge/Startknopf-F59E0B?style=flat-square" alt="Startknopf"></picture> | Eigene Bilder mit drei Zuständen: kein fremder Strich mehr am Rand, und in Originalgröße immer scharf |
+| <picture><img src="https://img.shields.io/badge/Tasten-3B82F6?style=flat-square" alt="Tasten"></picture> | Strg+Esc etwas länger gehalten schließt das Menü nicht gleich wieder |
+| <picture><img src="https://img.shields.io/badge/Tasten-3B82F6?style=flat-square" alt="Tasten"></picture> | Im Remotedesktop oder einer virtuellen Maschine im Vollbild bleibt die Windows-Taste auf dem anderen PC |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-8B5CF6?style=flat-square" alt="Menü"></picture> | Uhr und Auslastung laufen sofort, wenn bei offenem Menü die Einteilung gewechselt wird |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-8B5CF6?style=flat-square" alt="Menü"></picture> | Alt+Ziffer auf einen Ordner in der Suche oder in „Alle Programme“ zeigt ihn jetzt wirklich |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-8B5CF6?style=flat-square" alt="Menü"></picture> | Persönliche Ordner auf einem Server, der gerade aus ist, halten das Menü nicht mehr auf |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-8B5CF6?style=flat-square" alt="Menü"></picture> | Ist der Explorer abgestürzt, öffnet sich das Menü unten statt am oberen Rand |
+| <picture><img src="https://img.shields.io/badge/Programme-10B981?style=flat-square" alt="Programme"></picture> | Lässt sich ein Unterordner des Startmenüs kurz nicht lesen, verschwinden seine Programme nicht mehr |
+| <picture><img src="https://img.shields.io/badge/Programme-10B981?style=flat-square" alt="Programme"></picture> | Liegt ein Startmenü-Ordner im Netz und ist erst später erreichbar, kommen seine Programme beim nächsten Öffnen zurück |
+| <picture><img src="https://img.shields.io/badge/Suche-14B8A6?style=flat-square" alt="Suche"></picture> | Dateien auf diesem PC erscheinen sofort, auch wenn ein Netzordner nicht antwortet; dieser wird genannt |
+| <picture><img src="https://img.shields.io/badge/Suche-14B8A6?style=flat-square" alt="Suche"></picture> | „datum:2026“ meint das Jahr, Größen verstehen TB und Tausenderpunkte |
+| <picture><img src="https://img.shields.io/badge/Suche-14B8A6?style=flat-square" alt="Suche"></picture> | Buchstaben wie Š, Č, Ł oder Ő werden auch ohne Häkchen gefunden, und ein Buchstabe zu viel am Wortende wird verziehen |
+| <picture><img src="https://img.shields.io/badge/Suche-14B8A6?style=flat-square" alt="Suche"></picture> | Der Rechner zeigt bei „100,1-100-0,1“ wirklich 0 und rechnet Daten und Adressbereiche nicht mehr aus |
+| <picture><img src="https://img.shields.io/badge/Suche-14B8A6?style=flat-square" alt="Suche"></picture> | Von zwei Anheftungen gleichen Namens werden beide gefunden, mit dem Ordner daneben |
+| <picture><img src="https://img.shields.io/badge/Suche-14B8A6?style=flat-square" alt="Suche"></picture> | Eine abgebrochene Dateisuche meldet ihre Ordner nicht mehr in der nächsten |
+| <picture><img src="https://img.shields.io/badge/Anheften-D946EF?style=flat-square" alt="Anheften"></picture> | Anheften aus dem Explorer vor dem ersten fertigen Start verhindert die Übernahme der ersten Programme nicht mehr |
+| <picture><img src="https://img.shields.io/badge/Symbolleiste-E5A00D?style=flat-square" alt="Symbolleiste"></picture> | „In die Symbolleiste“ wird nur noch angeboten, wenn dort Platz ist |
+| <picture><img src="https://img.shields.io/badge/Bilder-EC4899?style=flat-square" alt="Bilder"></picture> | Ein sehr großes oder weit entferntes Bild als Hintergrund oder Knopf hält die Fenster nicht mehr an |
+| <picture><img src="https://img.shields.io/badge/Bilder-EC4899?style=flat-square" alt="Bilder"></picture> | Gescannte TIFF-Bilder stehen in der Vorschau aufrecht, und GIFs werden ganz gezeigt |
+| <picture><img src="https://img.shields.io/badge/Sicherung-64748B?style=flat-square" alt="Sicherung"></picture> | Bilder aus dem Ordner von Gimbo Start gehen mit in die Sicherung, fehlende werden beim Wiederherstellen genannt |
+| <picture><img src="https://img.shields.io/badge/Sicherung-64748B?style=flat-square" alt="Sicherung"></picture> | Rückgängig führt nach dem Wiederherstellen nicht mehr in den Stand davor |
+| <picture><img src="https://img.shields.io/badge/Einstellungen-6366F1?style=flat-square" alt="Einstellungen"></picture> | Eine schreibgeschützte Datei mit den Einstellungen hält das Menü nicht mehr auf |
+| <picture><img src="https://img.shields.io/badge/Einstellungen-6366F1?style=flat-square" alt="Einstellungen"></picture> | Startet eine ältere Version, bleiben die Einstellungen der neueren als Datei erhalten |
+| <picture><img src="https://img.shields.io/badge/Start-84CC16?style=flat-square" alt="Start"></picture> | `--quit` kurz nach dem Anmelden gilt bis zur nächsten Anmeldung |
+| <picture><img src="https://img.shields.io/badge/Update-0EA5E9?style=flat-square" alt="Update"></picture> | Wird Gimbo Start genau beim Austausch beendet, bleibt immer ein lauffähiges Programm zurück |
+| <picture><img src="https://img.shields.io/badge/Update-0EA5E9?style=flat-square" alt="Update"></picture> | Ist die gefundene Version schon durch eine neuere ersetzt, wird gleich die neuere geladen statt eines Fehlers |
+| <picture><img src="https://img.shields.io/badge/Update-0EA5E9?style=flat-square" alt="Update"></picture> | Ohne Netz wird am selben Tag noch einmal nach Updates gesucht |
+| <picture><img src="https://img.shields.io/badge/Update-0EA5E9?style=flat-square" alt="Update"></picture> | Beim Tauschen wartet Gimbo Start, bis der Virenscanner fertig ist |
+| <picture><img src="https://img.shields.io/badge/Update-0EA5E9?style=flat-square" alt="Update"></picture> | „Zuletzt geprüft“ stimmt auch, nachdem die Uhr falsch ging |
+| <picture><img src="https://img.shields.io/badge/Setup-EF4444?style=flat-square" alt="Setup"></picture> | Startet das Setup, während Gimbo Start nach dem Anmelden noch auf das Laufwerk mit den Einstellungen wartet, beendet es Gimbo Start jetzt, statt an der gesperrten Datei zu scheitern |
+| <picture><img src="https://img.shields.io/badge/Setup-EF4444?style=flat-square" alt="Setup"></picture> | Das Deinstallieren lässt eine portable Kopie an einem anderen Ort unberührt |
+| <picture><img src="https://img.shields.io/badge/Setup-EF4444?style=flat-square" alt="Setup"></picture> | Die mitgelieferten Lizenztexte enthalten keine kaputten Zeichen mehr |
+
+</details>
+
 ## 1.3.2
 
 - **Programme und Symbole sofort da:** Das Menü öffnet sich mit fertiger Liste und fertigen Symbolen, statt sie nach und nach zu laden

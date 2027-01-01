@@ -12,6 +12,59 @@
 
 </div>
 
+## 1.4.0
+
+- **Workspace:** A group starts all its programs together and puts every window in its fixed place, on the second screen too
+- **Shut down later:** In 30 minutes or at 11 pm, with the time left in the menu and a question shortly before; also for restart, sleep and hibernate
+- **Your own designs:** Keep the present look under a name, put it on again with one click and pass it on as a file
+- **Day and night:** Two designs taking turns, by the clock or together with the light and dark mode of Windows
+- **A side bar for each page:** Every page can have a side bar of its own
+- **Self-test:** Checks the Windows key, the start button, the start with Windows, pins and more, and fixes many things with one click
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Start@main/docs/badges/fix-en-34.svg" alt="34 bug fixes – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Start_button-F59E0B?style=flat-square" alt="Start button"></picture> | A right click on the start button shows the Windows menu even when a program with administrator rights is in front |
+| <picture><img src="https://img.shields.io/badge/Start_button-F59E0B?style=flat-square" alt="Start button"></picture> | A look changed right at the start is no longer lost |
+| <picture><img src="https://img.shields.io/badge/Start_button-F59E0B?style=flat-square" alt="Start button"></picture> | Own pictures with three states: no stray line at the edge any more, and always sharp at their own size |
+| <picture><img src="https://img.shields.io/badge/Keys-3B82F6?style=flat-square" alt="Keys"></picture> | Holding Ctrl+Esc a little longer no longer closes the menu again |
+| <picture><img src="https://img.shields.io/badge/Keys-3B82F6?style=flat-square" alt="Keys"></picture> | In a full-screen remote desktop or virtual machine the Windows key stays with the other PC |
+| <picture><img src="https://img.shields.io/badge/Menu-8B5CF6?style=flat-square" alt="Menu"></picture> | Clock and load run at once when the layout is changed while the menu is open |
+| <picture><img src="https://img.shields.io/badge/Menu-8B5CF6?style=flat-square" alt="Menu"></picture> | Alt+digit on a folder in the search or in “All apps” now really shows it |
+| <picture><img src="https://img.shields.io/badge/Menu-8B5CF6?style=flat-square" alt="Menu"></picture> | Personal folders on a server that is switched off no longer hold up the menu |
+| <picture><img src="https://img.shields.io/badge/Menu-8B5CF6?style=flat-square" alt="Menu"></picture> | While the Explorer is gone the menu opens at the bottom instead of the top edge |
+| <picture><img src="https://img.shields.io/badge/Programs-10B981?style=flat-square" alt="Programs"></picture> | If a subfolder of the Start menu cannot be read for a moment, its programs no longer disappear |
+| <picture><img src="https://img.shields.io/badge/Programs-10B981?style=flat-square" alt="Programs"></picture> | If a Start menu folder in the network can only be reached later, its programs come back the next time the menu opens |
+| <picture><img src="https://img.shields.io/badge/Search-14B8A6?style=flat-square" alt="Search"></picture> | Files on this PC appear at once even when a network folder does not answer; that one is named |
+| <picture><img src="https://img.shields.io/badge/Search-14B8A6?style=flat-square" alt="Search"></picture> | “date:2026” means the year, sizes understand TB and thousands separators |
+| <picture><img src="https://img.shields.io/badge/Search-14B8A6?style=flat-square" alt="Search"></picture> | Letters such as Š, Č, Ł or Ő are found without their marks, and one letter too many at the end of a word is forgiven |
+| <picture><img src="https://img.shields.io/badge/Search-14B8A6?style=flat-square" alt="Search"></picture> | The calculator really shows 0 for “100.1-100-0.1” and no longer works out dates and address ranges |
+| <picture><img src="https://img.shields.io/badge/Search-14B8A6?style=flat-square" alt="Search"></picture> | Of two pins with the same name both are found, with the folder beside them |
+| <picture><img src="https://img.shields.io/badge/Search-14B8A6?style=flat-square" alt="Search"></picture> | A file search that was broken off no longer reports its folders in the next one |
+| <picture><img src="https://img.shields.io/badge/Pinning-D946EF?style=flat-square" alt="Pinning"></picture> | Pinning from Explorer before the first complete start no longer keeps the first programs from being taken over |
+| <picture><img src="https://img.shields.io/badge/Side_bar-E5A00D?style=flat-square" alt="Side bar"></picture> | “Add to side bar” is only offered while there is room |
+| <picture><img src="https://img.shields.io/badge/Pictures-EC4899?style=flat-square" alt="Pictures"></picture> | A very large or far away picture for the background or the button no longer freezes the windows |
+| <picture><img src="https://img.shields.io/badge/Pictures-EC4899?style=flat-square" alt="Pictures"></picture> | Scanned TIFF pictures stand upright in the preview, and GIFs are shown whole |
+| <picture><img src="https://img.shields.io/badge/Backup-64748B?style=flat-square" alt="Backup"></picture> | Pictures from the folder of Gimbo Start go along in the backup, missing ones are named when restoring |
+| <picture><img src="https://img.shields.io/badge/Backup-64748B?style=flat-square" alt="Backup"></picture> | After restoring, undo no longer leads into the state before |
+| <picture><img src="https://img.shields.io/badge/Settings-6366F1?style=flat-square" alt="Settings"></picture> | A write-protected settings file no longer holds up the menu |
+| <picture><img src="https://img.shields.io/badge/Settings-6366F1?style=flat-square" alt="Settings"></picture> | When an older version starts, the settings of the newer one are kept as a file |
+| <picture><img src="https://img.shields.io/badge/Start-84CC16?style=flat-square" alt="Start"></picture> | `--quit` right after signing in counts until the next sign-in |
+| <picture><img src="https://img.shields.io/badge/Update-0EA5E9?style=flat-square" alt="Update"></picture> | If Gimbo Start ends right while it is being replaced, a working program is always left |
+| <picture><img src="https://img.shields.io/badge/Update-0EA5E9?style=flat-square" alt="Update"></picture> | If the version found has already been replaced by a newer one, that one is loaded at once instead of an error |
+| <picture><img src="https://img.shields.io/badge/Update-0EA5E9?style=flat-square" alt="Update"></picture> | Without a network, updates are looked for again the same day |
+| <picture><img src="https://img.shields.io/badge/Update-0EA5E9?style=flat-square" alt="Update"></picture> | When replacing itself Gimbo Start waits until the virus scanner is done |
+| <picture><img src="https://img.shields.io/badge/Update-0EA5E9?style=flat-square" alt="Update"></picture> | “Last checked” is right even after the clock had been wrong |
+| <picture><img src="https://img.shields.io/badge/Setup-EF4444?style=flat-square" alt="Setup"></picture> | If the setup runs while Gimbo Start is still waiting for the drive with its settings after signing in, it now ends Gimbo Start instead of failing on the locked file |
+| <picture><img src="https://img.shields.io/badge/Setup-EF4444?style=flat-square" alt="Setup"></picture> | Uninstalling leaves a portable copy elsewhere untouched |
+| <picture><img src="https://img.shields.io/badge/Setup-EF4444?style=flat-square" alt="Setup"></picture> | The licence texts that come along no longer contain broken characters |
+
+</details>
+
 ## 1.3.2
 
 - **Programs and icons at once:** The menu opens with its list and icons ready instead of loading them bit by bit
