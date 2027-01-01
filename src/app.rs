@@ -3010,6 +3010,26 @@ mod tests {
         }
     }
     #[test]
+    fn two_pins_of_one_name_are_both_found() {
+        use crate::menu::{Hit, What};
+        let mut a = demo(0);
+        for t in [r"C:\Kunde A\Rechnungen", r"C:\Kunde B\Rechnungen", r"C:\Kunde A\Rechnungen"] {
+            a.cfg.pin(t);
+        }
+        // a shortcut of a program that is listed already is not another one
+        a.apps = vec![store("Werkzeug", "Menü", "Werkzeug.lnk")];
+        a.cfg.pin(r"C:\Desktop\Werkzeug.lnk");
+        let mut hits = |q: &str| {
+            a.menu.q.clear();
+            a.menu.q.insert(q);
+            a.build();
+            a.menu.cells.iter().filter_map(|c| if let What::Hit(Hit::App(t)) = &c.what { Some((t.clone(), c.sub.clone())) } else { None }).collect::<Vec<_>>()
+        };
+        let v = hits("rechnungen");
+        assert!(v.len() == 2 && v[0].0 != v[1].0 && v.iter().all(|x| x.1.starts_with("Kunde ")), "{v:?}");
+        assert_eq!(hits("werkzeug").len(), 1);
+    }
+    #[test]
     fn a_hidden_program_shows_up_nowhere_but_in_the_search() {
         let app = |n: &str, d: &str| apps::App { target: format!("{n}.lnk"), name: n.into(), key: util::fold(n), folder: d.into(), aumid: String::new(), also: Vec::new() };
         let mut a = demo(0);

@@ -1049,12 +1049,17 @@ impl App {
             .filter_map(|a| Some((search::score(&q, &a.key)? + (self.usage.weight(&a.target, now) * 30.0).min(150.0) as i32, a.target.clone(), a.name.clone(), a.folder.clone())))
             .collect();
         // pins may lead to programs outside the Start menu, or carry an own name
+        let listed = apps.len();
         for p in self.cfg.all_pins().filter(|p| self.cfg.find_hidden || !self.cfg.is_hidden(&p.target)) {
             let n = self.pin_label(p);
             let k = util::fold(&n);
-            if !apps.iter().any(|a| util::fold(&a.2) == k) {
+            // a shortcut of the same name is the same program; two folders of one name are two
+            let f = std::path::Path::new(&p.target);
+            let program = f.extension().is_none_or(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("exe")) && !(f.is_absolute() && f.extension().is_none());
+            if !apps.iter().enumerate().any(|(i, a)| a.1.eq_ignore_ascii_case(&p.target) || (i < listed && program) && util::fold(&a.2) == k) {
                 if let Some(s) = search::score(&q, &k) {
-                    apps.push((s, p.target.clone(), n, String::new()));
+                    let d = f.parent().and_then(|d| d.file_name()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+                    apps.push((s, p.target.clone(), n, d));
                 }
             }
         }
@@ -1214,7 +1219,9 @@ impl App {
         self.build();
         if self.cfg.find_install && !self.demo {
             let t = self.menu.q.text();
-            let on = self.searching() && t.trim().chars().count() >= 3 && self.no_program();
+            // (with conditions it is files that are wanted)
+            let files = self.cfg.find_files && search::filter(&t, util::unix_now(), 0).is_some();
+            let on = self.searching() && t.trim().chars().count() >= 3 && !files && self.no_program();
             self.store.ask(if on { &t } else { "" }, self.main.0 as isize, crate::app::WM_FILES);
         }
         self.menu.active = if self.searching() { self.menu.cells.iter().position(|c| c.pane == 0 && selectable(c)).map(Spot::Cell) } else { None };

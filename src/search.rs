@@ -846,7 +846,13 @@ impl Finder {
                             Err(e) => {
                                 // what was asked for and does not answer is named
                                 if depth == 0 && crate::apps::passing(&e, &d) {
-                                    files.lock().unwrap().lost.push(d.file_name().unwrap_or(d.as_os_str()).to_string_lossy().into_owned());
+                                    let n = d.file_name().unwrap_or(d.as_os_str()).to_string_lossy().into_owned();
+                                    // (it may have taken so long that the next search has begun)
+                                    let mut g = files.lock().unwrap();
+                                    if turn.load(Ordering::SeqCst) != my {
+                                        return;
+                                    }
+                                    g.lost.push(n);
                                 }
                                 continue;
                             }
