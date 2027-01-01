@@ -33,6 +33,8 @@ pub enum Hit {
     Fill(String),
     /// shutting down and the like at a later time
     Later(PowerDo, crate::later::When),
+    /// a group whose programs have their places
+    Scene(usize),
     /// an open window, its process and its icon
     Window(isize, u32, String),
     /// a program that could be installed: name and id
@@ -983,7 +985,7 @@ impl App {
         }
         // one found only by a guess at a typing mistake may well be another one
         let sure = |c: &Cell| search::score(&q, &util::fold(&c.label)).is_none_or(|s| s >= 200);
-        !self.menu.cells.iter().any(|c| matches!(c.what, What::Hit(Hit::App(_))) && sure(c) || matches!(c.what, What::Hit(Hit::Sum(_) | Hit::Command(..) | Hit::Site(_) | Hit::Fill(_) | Hit::Later(..))))
+        !self.menu.cells.iter().any(|c| matches!(c.what, What::Hit(Hit::App(_))) && sure(c) || matches!(c.what, What::Hit(Hit::Sum(_) | Hit::Command(..) | Hit::Site(_) | Hit::Fill(_) | Hit::Later(..) | Hit::Scene(_))))
     }
     fn push_windows(&mut self, v: Vec<crate::opened::Window>, row: f32) {
         if !v.is_empty() {
@@ -1034,6 +1036,13 @@ impl App {
                 self.push_row(0, What::Nothing, tr("Nichts gefunden", "Nothing found").into(), String::new(), 60.0).kind = Kind::Hint;
             }
             return;
+        }
+        // a group by its name, where its programs have places
+        for g in 0..self.cfg.pins.len() {
+            let name = self.cfg.pins[g].name.clone();
+            if self.is_scene(g) && search::score(&q, &util::fold(&name)).is_some_and(|s| s >= 340) {
+                self.push_row(0, What::Hit(Hit::Scene(g)), name, tr("Arbeitsumgebung starten", "Start workspace").into(), row.max(42.0));
+            }
         }
         let mut apps: Vec<(i32, String, String, String)> = self
             .apps
@@ -1332,10 +1341,14 @@ impl App {
         }
     }
 
+    /// It was started from here: for "most used".
+    pub fn count(&mut self, target: &str) {
+        self.usage.hit(target, util::unix_now());
+        self.fx.push(Fx::SaveUsage);
+    }
     fn start(&mut self, target: &str, g: Go) {
         if !matches!(g, Go::Properties(_) | Go::Show(_)) {
-            self.usage.hit(target, util::unix_now());
-            self.fx.push(Fx::SaveUsage);
+            self.count(target);
         }
         self.fx.push(Fx::Hide);
         self.fx.push(Fx::Go(g));
@@ -1393,6 +1406,7 @@ impl App {
                         self.typed();
                         return self.do_act(Act::LaterSet(p, w));
                     }
+                    Hit::Scene(g) => return self.do_act(Act::SceneStart(g)),
                     Hit::App(_) => return,
                     Hit::Install(n, id) => {
                         let v = vec![
@@ -1659,10 +1673,19 @@ impl App {
                     What::Side(n) => self.side_items(&mut v, n),
                     What::Group(g) => {
                         let n = self.cfg.pins.get(g).map_or(0, |g| g.items.iter().filter(|p| !p.is_folder()).count());
-                        if (2..=MANY).contains(&n) {
+                        let scene = self.is_scene(g);
+                        if scene && n <= MANY {
+                            v.push(Item::new('\u{E768}', &format!("{} ({n})", tr("Arbeitsumgebung starten", "Start workspace")), Act::SceneStart(g)));
+                        } else if (2..=MANY).contains(&n) {
                             v.push(Item::new('\u{E768}', &format!("{} ({n})", tr("Alle starten", "Start all")), Act::LaunchAll(g)));
                         }
-                        v.push(Item::new('\u{E8AC}', tr("Umbenennen", "Rename"), Act::RenameGroup(g)));
+                        if (1..=MANY).contains(&n) {
+                            v.push(Item::new('\u{E7C4}', tr("Fensterplätze merken …", "Keep window places …"), Act::SceneKeep(g)));
+                        }
+                        if scene {
+                            v.push(Item::new('\u{E72C}', tr("Fensterplätze vergessen", "Forget window places"), Act::SceneForget(g)));
+                        }
+                        v.push(Item::new('\u{E8AC}', tr("Umbenennen", "Rename"), Act::RenameGroup(g)).line());
                         if self.group_above(g).is_some() {
                             v.push(Item::new('\u{E70E}', tr("Nach oben", "Move up"), Act::GroupUp(g)));
                         }
@@ -1760,6 +1783,9 @@ impl App {
             v.push(Item::new('\u{E8F4}', tr("Aus dem Ordner nehmen", "Take out of the folder"), Act::OutOfStack(a)));
         } else {
             v.push(Item::new('\u{E8F4}', tr("In neuen Ordner", "Into a new folder"), Act::NewStack(a)));
+            if web_address(target).is_none() {
+                v.push(Item::new('\u{E7C4}', tr("Fensterplatz in der Gruppe …", "Window place in the group …"), Act::RoomMenu(a)));
+            }
         }
         if self.cfg.pins.iter().map(|g| g.items.len()).sum::<usize>() > 1 || a.j.is_some() {
             v.push(Item::new('\u{E8B3}', tr("In neue Gruppe", "Into a new group"), Act::NewGroup(a)));
@@ -2744,6 +2770,7 @@ impl App {
                             Hit::Install(..) => '\u{E896}',
                             Hit::Command(..) => '\u{E756}',
                             Hit::Later(..) => '\u{E916}',
+                            Hit::Scene(_) => '\u{E768}',
                             Hit::Fill(s) if !s.starts_with('!') => '\u{E916}',
                             Hit::Web | Hit::Site(_) | Hit::Fill(_) => '\u{E774}',
                             _ => ' ',

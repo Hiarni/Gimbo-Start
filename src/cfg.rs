@@ -57,6 +57,9 @@ pub struct Pin {
     /// a folder of pins; it has no target of its own
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Pin>,
+    /// where its window goes when its group is started
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<crate::scene::Room>,
 }
 impl Pin {
     pub fn is_folder(&self) -> bool {
@@ -420,6 +423,7 @@ impl Config {
         self.pages.retain(|p| p.id != 0 && !ids.contains(&p.id) && ids.len() < MAX_PAGES && { ids.push(p.id); true });
         for g in &mut self.pins {
             for p in &mut g.items {
+                p.room = p.room.take().and_then(|r| r.tidy());
                 // a program is no folder, and folders do not lie in folders
                 if !p.is_folder() {
                     p.items.clear();

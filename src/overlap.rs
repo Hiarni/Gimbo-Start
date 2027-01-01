@@ -375,8 +375,26 @@ mod tests {
         let mut out = Vec::new();
         let mut a = full(Layout::Slim);
         a.build();
-        for i in 0..a.menu.cells.len() {
-            a.context(Some(Spot::Cell(i)), a.spot_rect(Spot::Cell(i)));
+        for (n, p) in a.cfg.pins[0].items.iter_mut().enumerate().filter(|p| !p.1.is_folder()) {
+            p.room = Some(crate::scene::zones()[n % 11].1.clone());
+        }
+        let n = a.menu.cells.len();
+        for i in 0..n + 2 {
+            if i < n {
+                a.context(Some(Spot::Cell(i)), a.spot_rect(Spot::Cell(i)));
+            } else {
+                // the places to choose from, and what was kept
+                let g = a.cfg.pins[0].items.iter().position(|p| !p.is_folder()).unwrap();
+                a.room_menu(crate::cfg::at(0, g));
+                if i > n {
+                    let v = a.cfg.pins[0].items.iter().filter(|p| !p.is_folder()).enumerate().map(|(n, p)| (p.target.clone(), p.room.clone().filter(|_| n % 2 == 0))).collect();
+                    *a.got_rooms.lock().unwrap() = Some(crate::scene::Kept::new(a.popup.asked, 0, v));
+                    a.popup.shown = true;
+                    a.rooms_came();
+                    a.popup.shown = false;
+                    assert!(a.popup.items.len() > 1);
+                }
+            }
             for low in [false, true] {
                 a.popup.scale = 1.0;
                 a.popup.hgt = if low { 200.0 } else { a.popup.full };

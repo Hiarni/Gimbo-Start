@@ -97,6 +97,14 @@ unsafe fn app_id(h: HWND) -> Option<String> {
     }
 }
 
+/// The process a window belongs to; 0: it is gone.
+pub fn owner(h: HWND) -> u32 {
+    let mut p = 0;
+    unsafe {
+        GetWindowThreadProcessId(h, Some(&mut p));
+    }
+    p
+}
 /// Brings a window to the front, unless it has been closed meanwhile.
 pub fn front(h: isize, pid: u32) -> bool {
     unsafe {

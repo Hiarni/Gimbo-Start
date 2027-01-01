@@ -22,6 +22,8 @@ pub struct Item {
     pub icon: String,
     /// an entry of the side bar, drawn as it looks there
     pub side: Option<crate::cfg::Side>,
+    /// a place on the screen, drawn in small
+    pub room: Option<crate::scene::Room>,
     pub label: String,
     pub act: Act,
     /// a line above
@@ -32,7 +34,7 @@ pub struct Item {
 }
 impl Item {
     pub fn new(glyph: char, label: &str, act: Act) -> Item {
-        Item { glyph, icon: String::new(), side: None, label: label.into(), act, sep: false, on: None, dot: false }
+        Item { glyph, icon: String::new(), side: None, room: None, label: label.into(), act, sep: false, on: None, dot: false }
     }
     pub fn line(mut self) -> Item {
         self.sep = true;
@@ -324,7 +326,7 @@ impl App {
     pub fn popup_act(&mut self, i: usize) {
         let Some(it) = self.popup.items.get(i).cloned() else { return };
         // (these show the next choices in the same window)
-        let stays = matches!(it.act, Act::Drill(_) | Act::Back | Act::PowerMenu | Act::DesignMenu | Act::LaterWhat | Act::LaterWhen(_) | Act::LaterAsk | Act::DeleteLink(_)) || matches!(it.act, Act::Power(p, _) if self.asks_first(p));
+        let stays = matches!(it.act, Act::Drill(_) | Act::Back | Act::PowerMenu | Act::DesignMenu | Act::SceneKeep(_) | Act::RoomMenu(_) | Act::RoomScreen(..) | Act::LaterWhat | Act::LaterWhen(_) | Act::LaterAsk | Act::DeleteLink(_)) || matches!(it.act, Act::Power(p, _) if self.asks_first(p));
         if !stays {
             self.fx.push(Fx::PopupHide);
         }
@@ -388,6 +390,13 @@ impl App {
             let ir = rc(r.x + 6.0, r.y, 24.0, r.h);
             if let Some(e) = &it.side {
                 self.draw_side(e, ir, 16.0, 1.0, &t);
+            } else if let Some(p) = &it.room {
+                let b = rc(ir.x + 2.0, ir.y + (ir.h - 14.0) / 2.0, 20.0, 14.0);
+                let c = if it.on == Some(true) { t.link } else { t.text2 };
+                self.gfx.frame(b, 2.0, c.a(0.7), 1.0);
+                let part = |v: i32, n: f32| (v.clamp(0, 10_000) as f32 / 10_000.0) * n;
+                let (x, y) = (part(p.x, 16.0), part(p.y, 10.0));
+                self.gfx.round(rc(b.x + 2.0 + x, b.y + 2.0 + y, (part(p.x + p.w, 16.0) - x).max(2.0), (part(p.y + p.h, 10.0) - y).max(2.0)), 0.5, c);
             } else if it.icon.is_empty() {
                 let g = if it.on == Some(true) { '\u{E73E}' } else { it.glyph };
                 self.gfx.glyph(g, ir, 14.0, if it.on == Some(true) { t.link } else { t.text2 });

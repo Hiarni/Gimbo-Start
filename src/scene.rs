@@ -1,0 +1,601 @@
+//! A group of programs as a place to work: each opens its window where it belongs on the screen.
+//! Nothing of it runs on its own; after a start the new windows are looked for, for a while.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, PCWSTR};
+
+use crate::app::{Act, App, Fx};
+use crate::cfg::{At, Pin};
+use crate::launch::Go;
+use crate::opened::{self, Window};
+use crate::popup::Item;
+use crate::util::{self, tr};
+
+/// Where a window stands: on which screen, and in ten thousandths of the room free there.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Room {
+    /// empty: the main screen
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub screen: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    /// filling the screen
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub full: bool,
+}
+const ALL: i32 = 10_000;
+impl Room {
+    fn of(x: i32, y: i32, w: i32, h: i32) -> Room {
+        Room { x, y, w, h, ..Default::default() }
+    }
+    /// Values out of a damaged file; None when there is nothing sensible left.
+    pub fn tidy(&self) -> Option<Room> {
+        if self.full {
+            return Some(Room { full: true, screen: self.screen.clone(), ..Room::of(0, 0, ALL, ALL) });
+        }
+        (self.w > 0 && self.h > 0).then(|| {
+            let (w, h) = (self.w.clamp(500, 2 * ALL), self.h.clamp(500, 2 * ALL));
+            // some of it stays to be seen
+            Room { x: self.x.clamp(300 - w, ALL - 300), y: self.y.clamp(-300, ALL - 300), w, h, ..self.clone() }
+        })
+    }
+    fn on(&self, a: &RECT) -> RECT {
+        let (w, h) = ((a.right - a.left) as i64, (a.bottom - a.top) as i64);
+        let p = |v: i32, n: i64| (v as i64 * n + ALL as i64 / 2).div_euclid(ALL as i64) as i32;
+        RECT { left: a.left + p(self.x, w), top: a.top + p(self.y, h), right: a.left + p(self.x + self.w, w), bottom: a.top + p(self.y + self.h, h) }
+    }
+    fn from(r: &RECT, s: &Screen) -> Room {
+        let (w, h) = (((s.work.right - s.work.left) as i64).max(1), ((s.work.bottom - s.work.top) as i64).max(1));
+        let p = |v: i32, n: i64| ((v as i64 * ALL as i64 + n / 2).div_euclid(n)) as i32;
+        Room { screen: s.id.clone(), ..Room::of(p(r.left - s.work.left, w), p(r.top - s.work.top, h), p(r.right - r.left, w), p(r.bottom - r.top, h)) }
+    }
+}
+
+/// The places there are to choose from.
+pub fn zones() -> [(&'static str, Room); 11] {
+    let (half, third) = (ALL / 2, ALL / 3);
+    [
+        (tr("Ganzer Bildschirm", "Whole screen"), Room { full: true, ..Room::of(0, 0, ALL, ALL) }),
+        (tr("Linke Hälfte", "Left half"), Room::of(0, 0, half, ALL)),
+        (tr("Rechte Hälfte", "Right half"), Room::of(half, 0, half, ALL)),
+        (tr("Links oben", "Top left"), Room::of(0, 0, half, half)),
+        (tr("Rechts oben", "Top right"), Room::of(half, 0, half, half)),
+        (tr("Links unten", "Bottom left"), Room::of(0, half, half, half)),
+        (tr("Rechts unten", "Bottom right"), Room::of(half, half, half, half)),
+        (tr("Linkes Drittel", "Left third"), Room::of(0, 0, third, ALL)),
+        (tr("Mittleres Drittel", "Middle third"), Room::of(third, 0, third, ALL)),
+        (tr("Rechtes Drittel", "Right third"), Room::of(2 * third, 0, ALL - 2 * third, ALL)),
+        (tr("Groß in der Mitte", "Large in the middle"), Room::of(1500, 1000, 7000, 8000)),
+    ]
+}
+
+// ---------------------------------------------------------------- screens
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Screen {
+    /// stays the same when screens are switched on in another order
+    pub id: String,
+    pub work: RECT,
+    main: bool,
+    m: isize,
+}
+/// The main one first, then from left to right.
+pub fn screens() -> Vec<Screen> {
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
+        unsafe {
+            let v = &mut *(l.0 as *mut Vec<Screen>);
+            let mut i = MONITORINFOEXW::default();
+            i.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            if GetMonitorInfoW(m, &mut i as *mut _ as *mut MONITORINFO).as_bool() {
+                let mut d = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+                // 1: the name of the screen itself, not of its place
+                let id = if EnumDisplayDevicesW(PCWSTR(i.szDevice.as_ptr()), 0, &mut d, 1).as_bool() { util::from_wide(&d.DeviceID) } else { String::new() };
+                let id = if id.is_empty() { util::from_wide(&i.szDevice) } else { id };
+                v.push(Screen { id, work: i.monitorInfo.rcWork, main: i.monitorInfo.dwFlags & 1 != 0, m: m.0 as isize });
+            }
+        }
+        true.into()
+    }
+    let mut v: Vec<Screen> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut v as *mut _ as isize));
+    }
+    v.sort_by_key(|s| (!s.main, s.work.left, s.work.top));
+    v
+}
+/// The screen a place means; one that is not connected: the main one.
+fn screen_of<'a>(v: &'a [Screen], id: &str) -> Option<&'a Screen> {
+    v.iter().find(|s| s.id == id && !id.is_empty()).or(v.first())
+}
+
+// ---------------------------------------------------------------- whose window is it?
+
+/// A program of the group and what is known about it.
+#[derive(Clone, Debug, Default)]
+pub struct Job {
+    pub target: String,
+    /// as Windows calls it
+    pub name: String,
+    pub aumid: String,
+    pub room: Option<Room>,
+}
+#[derive(Default, Debug)]
+struct Who {
+    /// the program file, in lower case; empty for folders and files
+    exe: String,
+    aumid: String,
+    name: String,
+    /// a folder, or a file some program opens: known by the title only
+    title: String,
+    folder: bool,
+}
+fn who(j: &Job) -> Who {
+    let mut w = Who { aumid: if crate::apps::is_packaged(&j.target) { j.target.clone() } else { j.aumid.clone() }, name: util::fold(&j.name), ..Default::default() };
+    if crate::apps::is_packaged(&j.target) {
+        return w;
+    }
+    let t = crate::known::folder_of(&j.target).map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(|| crate::apps::resolve(&j.target).unwrap_or_default());
+    let p = Path::new(&t);
+    if t.to_lowercase().ends_with(".exe") {
+        w.exe = t.to_lowercase();
+    } else if util::is_dir(p) {
+        (w.folder, w.title) = (true, util::fold(&p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(t)));
+    } else if p.is_absolute() && p.extension().is_some() {
+        w.title = util::fold(&p.file_stem().unwrap_or_default().to_string_lossy());
+    }
+    w
+}
+/// How surely the window belongs to it; 0: not at all.
+fn fits(k: &Who, w: &Window) -> u8 {
+    let prog = w.icon.to_lowercase();
+    let explorer = prog.ends_with(r"\explorer.exe");
+    if !k.title.is_empty() {
+        let same = w.key == k.title || w.key.strip_prefix(&k.title).is_some_and(|r| r.starts_with([' ', '.'])) || k.title.chars().count() > 3 && !k.folder && w.key.contains(&k.title);
+        return if same && explorer == k.folder { 4 } else { 0 };
+    }
+    if !k.aumid.is_empty() && w.icon.eq_ignore_ascii_case(&k.aumid) {
+        return 4;
+    }
+    if !k.exe.is_empty() {
+        if prog == k.exe {
+            return 4;
+        }
+        // one that only starts the real one, which lies below it
+        let home = Path::new(&k.exe).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        let shared = [r"\windows", r"\system32", r"\syswow64", r"\program files", r"\program files (x86)", r"\programs", r"\bin"].iter().any(|s| home.ends_with(s));
+        if !shared && home.matches('\\').count() > 1 && prog.strip_prefix(&home).is_some_and(|r| r.starts_with('\\')) {
+            return 3;
+        }
+    }
+    // what Windows hands on to an app of the same name, as with its editor
+    let stem = util::fold(&Path::new(&k.exe).file_stem().unwrap_or_default().to_string_lossy());
+    let is = |n: &str| !n.is_empty() && (w.name == n || w.tail == n);
+    if !explorer && (is(&k.name) || is(&stem)) { 2 } else { 0 }
+}
+/// The best window for each, none given twice. `free`: which may be taken.
+fn deal(who: &[(usize, &Who)], v: &[Window], free: impl Fn(&Window) -> bool) -> Vec<(usize, usize)> {
+    let mut all: Vec<(u8, usize, usize)> = who.iter().flat_map(|(j, k)| v.iter().enumerate().map(|(i, w)| (fits(k, w), *j, i))).filter(|x| x.0 > 0 && free(&v[x.2])).collect();
+    // (of equals the program first in the group, and the window used last)
+    all.sort_by_key(|x| (255 - x.0, x.1, x.2));
+    let (mut jobs, mut wins, mut out) = (HashSet::new(), HashSet::new(), Vec::new());
+    for (_, j, i) in all {
+        if !jobs.contains(&j) && !wins.contains(&i) {
+            jobs.insert(j);
+            wins.insert(i);
+            out.push((j, i));
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- windows and places
+
+/// As it is seen: Windows counts an invisible edge around it as well.
+fn seen(h: HWND) -> Option<(RECT, RECT)> {
+    unsafe {
+        let (mut all, mut see) = (RECT::default(), RECT::default());
+        GetWindowRect(h, &mut all).ok()?;
+        let ok = DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut see as *mut _ as *mut _, size_of::<RECT>() as u32).is_ok();
+        // (one on its way to another screen may tell nonsense)
+        let near = |a: i32, b: i32| (a - b).abs() < 64;
+        let sane = ok && near(all.left, see.left) && near(all.top, see.top) && near(all.right, see.right) && near(all.bottom, see.bottom);
+        Some((all, if sane { see } else { all }))
+    }
+}
+/// Where a window stands now, folded up or not.
+fn room_of(h: HWND, v: &[Screen]) -> Option<Room> {
+    unsafe {
+        let m = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        let s = v.iter().find(|s| s.m == m.0 as isize)?;
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        let down = IsIconic(h).as_bool();
+        if down {
+            GetWindowPlacement(h, &mut p).ok()?;
+        }
+        if IsZoomed(h).as_bool() || down && p.flags.contains(WPF_RESTORETOMAXIMIZED) {
+            return Some(Room { full: true, screen: s.id.clone(), ..Room::of(0, 0, ALL, ALL) });
+        }
+        let r = if down { p.rcNormalPosition } else { seen(h)?.1 };
+        Room::from(&r, s).tidy()
+    }
+}
+/// Puts a window to its place. True: it stands there already.
+fn put(h: HWND, room: &Room, v: &[Screen]) -> bool {
+    let Some(s) = screen_of(v, &room.screen) else { return true };
+    unsafe {
+        let here = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize == s.m;
+        let (big, down) = (IsZoomed(h).as_bool(), IsIconic(h).as_bool());
+        if room.full && big && here {
+            return true;
+        }
+        if big || down {
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+        }
+        let Some((all, see)) = seen(h) else { return true };
+        // filling a screen begins on that screen
+        let to = if room.full { Room::of(1500, 1500, 7000, 7000).on(&s.work) } else { room.on(&s.work) };
+        let sizes = GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0;
+        let near = |a: i32, b: i32| (a - b).abs() <= 3;
+        let there = !big && !down && near(see.left, to.left) && near(see.top, to.top) && (!sizes || near(see.right, to.right) && near(see.bottom, to.bottom));
+        if there && !room.full {
+            return true;
+        }
+        let edge = if big || down { [0; 4] } else { [see.left - all.left, see.top - all.top, all.right - see.right, all.bottom - see.bottom] };
+        let (x, y) = (to.left - edge[0], to.top - edge[1]);
+        let how = SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | if sizes { SET_WINDOW_POS_FLAGS(0) } else { SWP_NOSIZE };
+        // (refused by a program with administrator rights: that one stays where it is)
+        let r = SetWindowPos(h, None, x, y, to.right + edge[2] - x, to.bottom + edge[3] - y, how);
+        if room.full && GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_MAXIMIZEBOX.0 != 0 {
+            let _ = ShowWindowAsync(h, SW_MAXIMIZE);
+        }
+        r.is_err()
+    }
+}
+/// A window to work in, not the picture a program shows while it starts.
+fn proper(h: HWND) -> bool {
+    unsafe {
+        let s = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+        (s & WS_CAPTION.0 == WS_CAPTION.0 || s & WS_THICKFRAME.0 != 0) && !IsHungAppWindow(h).as_bool()
+    }
+}
+
+// ---------------------------------------------------------------- starting
+
+/// A later start ends the waiting of the one before.
+static TURN: AtomicU32 = AtomicU32::new(0);
+const PATIENCE: Duration = Duration::from_secs(45);
+/// A program that puts its window where it was the last time does so within this time.
+const SETTLED: Duration = Duration::from_secs(3);
+
+struct Seat {
+    room: Room,
+    who: Who,
+    /// its window, since when, and how often it was put there
+    at: Option<(HWND, u32, Instant, u32)>,
+    done: bool,
+}
+/// Starts what is not open yet and puts every window to its place.
+pub fn start(jobs: Vec<Job>) {
+    let turn = TURN.fetch_add(1, Relaxed) + 1;
+    if util::dry() {
+        return util::log(&format!("dry: scene {jobs:?}"));
+    }
+    util::spawn_com("scene", move || {
+        let before = opened::list();
+        let known: Vec<Who> = jobs.iter().map(who).collect();
+        let all: Vec<(usize, &Who)> = known.iter().enumerate().collect();
+        let open = deal(&all, &before, |w| proper(HWND(w.h as *mut _)));
+        for (i, j) in jobs.iter().enumerate() {
+            if !open.iter().any(|o| o.0 == i) {
+                crate::launch::go(Go::Open(j.target.clone()));
+            }
+        }
+        let mut seats: Vec<Seat> = Vec::new();
+        for (i, (j, who)) in jobs.into_iter().zip(known).enumerate() {
+            let Some(room) = j.room else { continue };
+            let at = open.iter().find(|o| o.0 == i).map(|o| (HWND(before[o.1].h as *mut _), before[o.1].pid, Instant::now(), 0));
+            seats.push(Seat { room, who, at, done: false });
+        }
+        let old: HashSet<isize> = before.iter().map(|w| w.h).collect();
+        wait(seats, old, turn);
+    });
+}
+fn wait(mut seats: Vec<Seat>, old: HashSet<isize>, turn: u32) {
+    let begin = Instant::now();
+    while seats.iter().any(|s| !s.done) && begin.elapsed() < PATIENCE && TURN.load(Relaxed) == turn {
+        // whoever moves a window right now knows where it belongs
+        let held = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+        let v = screens();
+        for s in seats.iter_mut().filter(|s| !s.done) {
+            let Some((h, pid, since, n)) = s.at else { continue };
+            if opened::owner(h) != pid {
+                // only the window to sign in, or to load: the real one is still to come
+                s.at = None;
+                continue;
+            }
+            if held && n > 0 {
+                s.done = true;
+            } else if !held && n < 6 && !put(h, &s.room, &v) {
+                s.at = Some((h, pid, since, n + 1));
+            } else if since.elapsed() > SETTLED {
+                s.done = true;
+            }
+        }
+        let empty: Vec<(usize, &Who)> = seats.iter().enumerate().filter(|s| !s.1.done && s.1.at.is_none()).map(|(i, s)| (i, &s.who)).collect();
+        if !empty.is_empty() {
+            let taken: HashSet<isize> = seats.iter().filter_map(|s| s.at.map(|a| a.0.0 as isize)).collect();
+            let now = opened::list();
+            let found = deal(&empty, &now, |w| !old.contains(&w.h) && !taken.contains(&w.h) && proper(HWND(w.h as *mut _)));
+            for (i, w) in found {
+                seats[i].at = Some((HWND(now[w].h as *mut _), now[w].pid, Instant::now(), 0));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+// ---------------------------------------------------------------- remembering
+
+/// The places read for a group: which question it answers, the group by its first program and its
+/// name, and where each program stands (None: it has no window now).
+pub struct Kept {
+    turn: u32,
+    g: usize,
+    rooms: Vec<(String, Option<Room>)>,
+}
+
+#[cfg(test)]
+impl Kept {
+    pub fn new(turn: u32, g: usize, rooms: Vec<(String, Option<Room>)>) -> Kept {
+        Kept { turn, g, rooms }
+    }
+}
+
+impl App {
+    fn jobs(&self, v: &[Pin]) -> Vec<Job> {
+        v.iter()
+            .filter(|p| !p.is_folder())
+            .map(|p| {
+                let a = self.find_app(&p.target);
+                Job { target: p.target.clone(), name: a.map_or_else(|| self.app_name(&p.target), |a| a.name.clone()), aumid: a.map(|a| a.aumid.clone()).unwrap_or_default(), room: p.room.clone() }
+            })
+            .collect()
+    }
+    /// Do the programs of this group have places?
+    pub fn is_scene(&self, g: usize) -> bool {
+        self.cfg.pins.get(g).is_some_and(|g| g.items.iter().any(|p| p.room.is_some()))
+    }
+    pub fn scene_start(&mut self, g: usize) {
+        let jobs = self.cfg.pins.get(g).map(|g| self.jobs(&g.items)).unwrap_or_default();
+        for j in &jobs {
+            self.count(&j.target);
+        }
+        self.fx.push(Fx::Hide);
+        self.fx.push(Fx::Scene(jobs));
+    }
+    /// Reads where the windows of a group stand now; the answer comes as a message.
+    pub fn scene_keep(&mut self, g: usize) {
+        let Some(jobs) = self.cfg.pins.get(g).map(|g| self.jobs(&g.items)) else { return };
+        self.next_choice(vec![Item::new('\u{E7C4}', tr("Die Fenster werden angesehen …", "Looking at the windows …"), Act::Nothing)], tr("Fensterplätze", "Window places"));
+        let (turn, slot, h) = (self.popup.asked, self.got_rooms.clone(), self.main.0 as isize);
+        if self.demo {
+            return;
+        }
+        util::spawn_com("places", move || {
+            let (v, s) = (opened::list(), screens());
+            let known: Vec<Who> = jobs.iter().map(who).collect();
+            let all: Vec<(usize, &Who)> = known.iter().enumerate().collect();
+            let found = deal(&all, &v, |w| proper(HWND(w.h as *mut _)));
+            let rooms = jobs.iter().enumerate().map(|(i, j)| (j.target.clone(), found.iter().find(|f| f.0 == i).and_then(|f| room_of(HWND(v[f.1].h as *mut _), &s)))).collect();
+            *slot.lock().unwrap() = Some(Kept { turn, g, rooms });
+            crate::app::post(h, crate::app::WM_SCENE, 0);
+        });
+    }
+    pub fn rooms_came(&mut self) {
+        let Some(k) = self.got_rooms.lock().unwrap().take() else { return };
+        // closed or gone elsewhere meanwhile: nothing changes behind anybody's back
+        if k.turn != self.popup.asked || !self.popup.shown {
+            return;
+        }
+        let Some(g) = self.cfg.pins.get_mut(k.g).filter(|g| k.rooms.iter().all(|r| g.items.iter().any(|p| p.target == r.0))) else { return };
+        let n = k.rooms.iter().filter(|r| r.1.is_some()).count();
+        for (t, r) in &k.rooms {
+            if let (Some(p), Some(r)) = (g.items.iter_mut().find(|p| p.target == *t), r) {
+                p.room = Some(r.clone());
+            }
+        }
+        let rows = g.items.clone();
+        if n > 0 {
+            self.changed();
+        }
+        let mut v: Vec<Item> = rows
+            .iter()
+            .filter(|p| !p.is_folder())
+            .map(|p| {
+                let open = k.rooms.iter().any(|r| r.0 == p.target && r.1.is_some());
+                let l = self.pin_label(p);
+                Item { room: p.room.clone(), ..Item::new('\u{E711}', &if open { l } else if p.room.is_some() { format!("{l} ({})", tr("wie bisher", "as before")) } else { format!("{l} ({})", tr("nicht offen", "not open")) }, Act::Nothing) }
+            })
+            .collect();
+        v.push(Item::new('\u{E73E}', if n > 0 { tr("Gut so", "Fine") } else { tr("Erst die Fenster öffnen und hinstellen", "First open the windows and arrange them") }, Act::Cancel).line());
+        let title = format!("{}: {n} {} {}", tr("Plätze gemerkt", "Places kept"), tr("von", "of"), k.rooms.len());
+        self.fill_popup(v, &title);
+    }
+
+    /// Where the window of a pinned program goes when its group is started.
+    pub fn room_menu(&mut self, a: At) {
+        let Some(p) = self.cfg.at(a).cloned() else { return };
+        let now = p.room.clone();
+        let on = now.as_ref().map(|r| r.screen.clone()).unwrap_or_default();
+        let screens = if self.demo { Vec::new() } else { screens() };
+        let here = screen_of(&screens, &on).map(|s| s.id.clone());
+        let set = |r: Option<Room>| Act::RoomSet(a, p.target.clone(), r);
+        let same = |x: &Room, y: &Room| (x.x - y.x).abs() < 60 && (x.y - y.y).abs() < 60 && (x.w - y.w).abs() < 60 && (x.h - y.h).abs() < 60 && x.full == y.full;
+        let mut v: Vec<Item> = zones().into_iter().map(|(n, r)| Item { room: Some(r.clone()), on: Some(now.as_ref().is_some_and(|x| same(x, &r))), ..Item::new(' ', n, set(Some(Room { screen: on.clone(), ..r }))) }).collect();
+        if let Some(r) = now.as_ref().filter(|r| !zones().iter().any(|z| same(&z.1, r))) {
+            v.insert(0, Item { room: Some(r.clone()), on: Some(true), ..Item::new(' ', tr("Gemerkter Platz", "Kept place"), set(Some(r.clone()))) });
+        }
+        if screens.len() > 1 {
+            for (i, s) in screens.iter().enumerate() {
+                let r = Room { screen: if s.main { String::new() } else { s.id.clone() }, ..now.clone().unwrap_or_else(|| zones()[0].1.clone()) };
+                let mut it = Item::new('\u{E7F4}', &format!("{} {}{}", tr("Bildschirm", "Screen"), i + 1, if s.main { tr(" (Haupt)", " (main)") } else { "" }), Act::RoomScreen(a, p.target.clone(), r)).check(now.is_some() && here.as_ref() == Some(&s.id));
+                it.sep = i == 0;
+                v.push(it);
+            }
+        }
+        if now.is_some() {
+            v.push(Item::new('\u{E711}', tr("Kein fester Platz", "No fixed place"), set(None)).line());
+        }
+        self.next_choice(v, &self.pin_label(&p));
+    }
+    pub fn room_set(&mut self, a: At, target: &str, r: Option<Room>) {
+        if let Some(p) = self.cfg.at_mut(a).filter(|p| p.target == target) {
+            p.room = r;
+            self.changed();
+        }
+    }
+    pub fn scene_forget(&mut self, g: usize) {
+        if let Some(g) = self.cfg.pins.get_mut(g) {
+            g.items.iter_mut().for_each(|p| p.room = None);
+            self.changed();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::opened::window;
+
+    #[test]
+    fn a_place_survives_the_way_there_and_back() {
+        for work in [RECT { left: 0, top: 0, right: 1920, bottom: 1032 }, RECT { left: -2560, top: -200, right: 0, bottom: 1192 }, RECT { left: 1920, top: 0, right: 5760, bottom: 2112 }] {
+            let s = Screen { id: "s".into(), work, main: true, m: 1 };
+            for (n, z) in zones() {
+                let r = z.on(&work);
+                assert!(r.left >= work.left && r.right <= work.right + 1 && r.top >= work.top && r.bottom <= work.bottom + 1, "{n} {r:?}");
+                let back = Room::from(&r, &s).on(&work);
+                assert!((back.left - r.left).abs() < 2 && (back.right - r.right).abs() < 2 && (back.bottom - r.bottom).abs() < 2, "{n}");
+            }
+            // the halves meet and fill the screen
+            let (l, r) = (zones()[1].1.on(&work), zones()[2].1.on(&work));
+            assert!(l.right == r.left && l.left == work.left && r.right == work.right);
+        }
+        // nonsense from a file
+        assert!(Room::default().tidy().is_none() && Room::of(0, 0, -5, 3).tidy().is_none());
+        let r = Room::of(i32::MIN / 2, i32::MAX / 2, i32::MAX, 1).tidy().unwrap();
+        assert!(r.x + r.w >= 300 && r.y < ALL && r.h == 500, "{r:?}");
+        assert_eq!(Room { full: true, ..Room::of(-9, 9, 0, 0) }.tidy().unwrap().w, ALL);
+    }
+    #[test]
+    fn whose_window_it_is() {
+        let exe = |p: &str| Who { exe: p.to_lowercase(), ..Default::default() };
+        let w = |p: &str, t: &str| window(1, 2, t.into(), p.into(), p);
+        // itself; the one it starts, which lies below it; not any other in a folder for all
+        assert_eq!(fits(&exe(r"C:\A\Editor.exe"), &w(r"c:\a\editor.EXE", "x")), 4);
+        assert_eq!(fits(&exe(r"C:\Users\x\AppData\Local\Discord\Update.exe"), &w(r"C:\Users\x\AppData\Local\Discord\app-1.0\Discord.exe", "Discord")), 3);
+        assert_eq!(fits(&exe(r"C:\Windows\System32\cmd.exe"), &w(r"C:\Windows\System32\notepad.exe", "x")), 0);
+        assert_eq!(fits(&exe(r"C:\Windows\notepad.exe"), &w(r"C:\Windows\System32\mspaint.exe", "x")), 0);
+        assert_eq!(fits(&exe(r"D:\tool.exe"), &w(r"D:\andere\b.exe", "x")), 0);
+        assert_eq!(fits(&exe(r"C:\Windows\System32\notepad.exe"), &window(1, 2, "x".into(), "Fam!App".into(), r"C:\Program Files\WindowsApps\Fam\Notepad.exe")), 2);
+        // an app of the Store by its id, and by name where nothing else is known
+        let app = Who { aumid: "Fam!App".into(), name: "rechner".into(), ..Default::default() };
+        assert_eq!(fits(&app, &window(1, 2, "Rechner".into(), "fam!app".into(), "")), 4);
+        assert_eq!(fits(&app, &window(1, 2, "Rechner".into(), r"C:\x\calc.exe".into(), r"C:\x\calc.exe")), 2);
+        // a folder is a window of the Explorer with its name; a file is part of some title
+        let dir = Who { title: "projekte".into(), folder: true, ..Default::default() };
+        assert!(fits(&dir, &w(r"C:\Windows\explorer.exe", "Projekte – Explorer")) > 0 && fits(&dir, &w(r"C:\Windows\explorer.exe", "Projekte")) > 0);
+        assert_eq!(fits(&dir, &w(r"C:\b\browser.exe", "Projekte")) + fits(&dir, &w(r"C:\Windows\explorer.exe", "Projekte2")), 0);
+        let doc = Who { title: "haushalt 2027".into(), ..Default::default() };
+        assert!(fits(&doc, &w(r"C:\o\calc.exe", "Haushalt 2027.ods - Calc")) > 0);
+    }
+    #[test]
+    fn every_window_goes_to_one_program_only() {
+        let (a, b) = (Who { exe: r"c:\a\e.exe".into(), ..Default::default() }, Who { exe: r"c:\a\e.exe".into(), ..Default::default() });
+        let other = Who { name: "e".into(), ..Default::default() };
+        let v = [window(1, 1, "eins".into(), r"C:\a\e.exe".into(), r"C:\a\e.exe"), window(2, 1, "zwei".into(), r"C:\a\e.exe".into(), r"C:\a\e.exe")];
+        assert_eq!(deal(&[(0, &a), (1, &b)], &v, |_| true), [(0, 0), (1, 1)]);
+        // the surer one first, and nothing for the third
+        assert_eq!(deal(&[(0, &other), (1, &a)], &v[..1], |_| true), [(1, 0)]);
+        assert!(deal(&[(0, &a)], &v, |_| false).is_empty());
+    }
+    /// Opens two small programs of Windows for real: only by hand, `-- --ignored live_scene`.
+    #[test]
+    #[ignore]
+    fn live_scene() {
+        let job = |t: &str, z: usize| Job { target: t.into(), room: Some(zones()[z].1.clone()), ..Default::default() };
+        let (v, old) = (screens(), opened::list());
+        let jobs = || vec![job(r"C:\Windows\System32\msinfo32.exe", 2), job(r"C:\Windows\System32\charmap.exe", 3)];
+        let new = || opened::list().into_iter().filter(|w| !old.iter().any(|o| o.h == w.h)).collect::<Vec<_>>();
+        let show = |n: &str| new().iter().for_each(|w| println!("{n}: {} {:?} {:?}", w.title, room_of(HWND(w.h as *mut _), &v), seen(HWND(w.h as *mut _)).map(|s| s.1)));
+        println!("{v:?}");
+        start(jobs());
+        std::thread::sleep(Duration::from_secs(6));
+        show("started");
+        let n = new();
+        // the second time nothing is started, and what was moved goes back
+        for w in &n {
+            put(HWND(w.h as *mut _), &zones()[6].1, &v);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        show("moved");
+        start(jobs());
+        std::thread::sleep(Duration::from_secs(4));
+        show("again");
+        let m = new();
+        for w in &m {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(w.h as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        assert!(n.len() == 2 && m.len() == 2);
+    }
+    #[test]
+    fn a_real_window_goes_to_its_place() {
+        unsafe extern "system" fn p(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+        let v = screens();
+        let Some(s) = v.first().cloned() else { return };
+        assert!(s.main && !s.id.is_empty() && v.iter().filter(|s| s.main).count() == 1);
+        unsafe {
+            crate::ui::register(windows::core::w!("GimboStartSceneTest"), Some(p), false);
+            // (never shown: where it is counts all the same)
+            let h = CreateWindowExW(WS_EX_TOOLWINDOW, windows::core::w!("GimboStartSceneTest"), windows::core::w!("x"), WS_OVERLAPPEDWINDOW, 50, 60, 500, 400, None, None, None, None).unwrap();
+            assert!(proper(h) && opened::owner(h) == std::process::id());
+            let turn = || {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+            };
+            for z in [1usize, 6, 10] {
+                let r = zones()[z].1.clone();
+                let mut n = 0;
+                while !put(h, &r, &v) && n < 5 {
+                    turn();
+                    n += 1;
+                }
+                assert!((1..5).contains(&n), "{z}: {n}");
+                let got = room_of(h, &v).unwrap();
+                let (a, b) = (got.on(&s.work), r.on(&s.work));
+                assert!((a.left - b.left).abs() <= 4 && (a.right - b.right).abs() <= 4 && (a.bottom - b.bottom).abs() <= 4, "{z}: {a:?} {b:?}");
+            }
+            let _ = DestroyWindow(h);
+            assert_eq!(opened::owner(h), 0);
+        }
+    }
+}

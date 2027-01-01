@@ -49,6 +49,7 @@ pub const WM_PEEK: u32 = WM_APP + 13;
 pub const WM_SAY: u32 = WM_APP + 14;
 /// a shortcut was deleted
 pub const WM_GONE: u32 = WM_APP + 15;
+pub const WM_SCENE: u32 = WM_APP + 16;
 
 const T_SAVE: usize = 1;
 const T_SCAN: usize = 2;
@@ -108,6 +109,14 @@ pub enum Act {
     GroupUp(usize),
     /// every program of a group
     LaunchAll(usize),
+    /// the same with every window in its place; remembers the places; forgets them
+    SceneStart(usize),
+    SceneKeep(usize),
+    SceneForget(usize),
+    /// the place of one program: what there is, the one chosen, on another screen
+    RoomMenu(At),
+    RoomSet(At, String, Option<crate::scene::Room>),
+    RoomScreen(At, String, crate::scene::Room),
     /// folders of pins: around one, apart, out of it, start all
     NewStack(At),
     Unstack(At),
@@ -159,6 +168,7 @@ pub enum Fx {
     Apply,
     Hide,
     Go(Go),
+    Scene(Vec<crate::scene::Job>),
     Power(PowerDo, bool),
     PopupShow,
     PopupHide,
@@ -240,6 +250,7 @@ pub struct App {
     button: Option<Arc<Img>>,
     button_of: String,
     got_button: Coming,
+    pub got_rooms: Arc<Mutex<Option<crate::scene::Kept>>>,
     pub got_thumbs: Arc<Mutex<Vec<(String, Option<Img>)>>>,
     asked_button: bool,
     got_user: Arc<Mutex<Option<User>>>,
@@ -345,6 +356,7 @@ impl App {
             button: None,
             button_of: String::new(),
             got_button: Default::default(),
+            got_rooms: Default::default(),
             got_thumbs: Default::default(),
             asked_button: false,
             got_user: Default::default(),
@@ -697,6 +709,15 @@ impl App {
                     self.cfg.pins.swap(g, to);
                     self.changed();
                 }
+            }
+            Act::SceneStart(g) => self.scene_start(g),
+            Act::SceneKeep(g) => self.scene_keep(g),
+            Act::SceneForget(g) => self.scene_forget(g),
+            Act::RoomMenu(a) => self.room_menu(a),
+            Act::RoomSet(a, t, r) => self.room_set(a, &t, r),
+            Act::RoomScreen(a, t, r) => {
+                self.room_set(a, &t, Some(r));
+                self.room_menu(a);
             }
             Act::LaunchAll(g) => {
                 // folders are left alone: opening them all at once is hardly meant
@@ -1206,6 +1227,7 @@ fn exec(x: Fx) {
         }
         Fx::Hide => hide(),
         Fx::Go(g) => launch::go(g),
+        Fx::Scene(v) => crate::scene::start(v),
         Fx::Power(p, u) => {
             save();
             launch::power(p, u);
@@ -2001,6 +2023,9 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 with(|a| a.more_files());
             }
             WM_PEEK => crate::peek::came(w.0 == 1),
+            WM_SCENE => {
+                with(|a| a.rooms_came());
+            }
             WM_FOLDER => {
                 with(|a| a.folder_ready());
             }
@@ -3694,6 +3719,85 @@ mod tests {
             a.do_act(Act::Undo);
             assert!(a.cfg.own_bar(work) && a.bar().iter().all(|s| s.target != "C:\\werkzeug.exe"));
         }
+    }
+    #[test]
+    fn a_group_as_a_place_to_work() {
+        use crate::menu::{Hit, Spot, What};
+        use crate::scene::zones;
+        let mut a = demo(3);
+        a.cfg.pins[0].name = "Büro".into();
+        a.cfg.pins[0].items[2] = crate::cfg::Pin { name: "Mappe".into(), items: vec![crate::cfg::Pin { target: "demo!9".into(), ..Default::default() }], ..Default::default() };
+        a.kept = keep_of(&a.cfg);
+        let has = |a: &App, f: fn(&Act) -> bool| a.popup.items.iter().any(|i| f(&i.act));
+        let head = |a: &mut App| {
+            a.build();
+            let i = a.menu.cells.iter().position(|c| c.what == What::Group(0)).unwrap();
+            a.context(Some(Spot::Cell(i)), a.spot_rect(Spot::Cell(i)));
+        };
+        // without a place everything is as before
+        head(&mut a);
+        assert!(has(&a, |x| matches!(x, Act::LaunchAll(0))) && has(&a, |x| matches!(x, Act::SceneKeep(0))) && !has(&a, |x| matches!(x, Act::SceneStart(_) | Act::SceneForget(_))));
+        assert!(!serde_json::to_string(&a.cfg).unwrap().contains("\"room\""));
+        // a place out of the list; another screen keeps the part of it
+        let pin = crate::cfg::at(0, 1);
+        a.do_act(Act::RoomMenu(pin));
+        assert!(a.popup.items.len() == zones().len() && a.popup.items.iter().all(|i| i.on == Some(false)));
+        let i = a.popup.items.iter().position(|i| i.label == zones()[2].0).unwrap();
+        a.popup_act(i);
+        assert_eq!(a.cfg.at(pin).unwrap().room.as_ref(), Some(&zones()[2].1));
+        a.do_act(Act::RoomMenu(pin));
+        assert!(a.popup.items.iter().filter(|i| i.on == Some(true)).map(|i| i.label.as_str()).eq([zones()[2].0]) && matches!(a.popup.items.last().unwrap().act, Act::RoomSet(_, _, None)));
+        // the pin is another one by now: nothing happens
+        a.do_act(Act::RoomSet(pin, "demo!0".into(), None));
+        assert!(a.cfg.at(pin).unwrap().room.is_some());
+        // starting: every program once, the folder not; counted as used
+        head(&mut a);
+        assert!(has(&a, |x| matches!(x, Act::SceneStart(0))) && !has(&a, |x| matches!(x, Act::LaunchAll(_))));
+        a.fx.clear();
+        a.do_act(Act::SceneStart(0));
+        let Some(Fx::Scene(v)) = a.fx.iter().find(|f| matches!(f, Fx::Scene(_))) else { panic!() };
+        assert!(v.iter().map(|j| j.target.as_str()).eq(["demo!0", "demo!1"]) && v[0].room.is_none() && v[1].room.is_some());
+        assert!(a.fx.iter().any(|f| matches!(f, Fx::Hide)) && a.usage.weight("demo!1", util::unix_now()) > 0.0);
+        // found by its name
+        a.menu.q.insert("büro");
+        a.typed();
+        assert!(a.menu.cells.iter().any(|c| c.what == What::Hit(Hit::Scene(0))));
+        a.menu.q.clear();
+        a.typed();
+        // written, read, undone
+        let c: Config = serde_json::from_str(&serde_json::to_string(&a.cfg).unwrap()).unwrap();
+        assert!(c == a.cfg);
+        a.do_act(Act::SceneForget(0));
+        assert!(!a.is_scene(0));
+        a.do_act(Act::Undo);
+        assert!(a.is_scene(0));
+        // groups and pins that are gone
+        for x in [Act::SceneStart(9), Act::SceneKeep(9), Act::SceneForget(9), Act::RoomMenu(crate::cfg::at(9, 9)), Act::RoomSet(crate::cfg::at(9, 9), String::new(), None)] {
+            a.do_act(x);
+        }
+    }
+    #[test]
+    fn places_read_late_change_nothing() {
+        use crate::scene::{Kept, zones};
+        let mut a = demo(2);
+        let z = zones()[1].1.clone();
+        let send = |a: &mut App, turn: u32, t: &str| {
+            *a.got_rooms.lock().unwrap() = Some(Kept::new(turn, 0, vec![("demo!0".into(), Some(z.clone())), (t.into(), None)]));
+            a.rooms_came();
+        };
+        a.do_act(Act::SceneKeep(0));
+        let turn = a.popup.asked;
+        // closed meanwhile; an older question; a program that has left the group
+        send(&mut a, turn, "demo!1");
+        a.popup.shown = true;
+        send(&mut a, turn - 1, "demo!1");
+        send(&mut a, turn, "demo!7");
+        assert!(!a.is_scene(0));
+        // one window was open, the other keeps what it had
+        a.cfg.pins[0].items[1].room = Some(zones()[4].1.clone());
+        send(&mut a, turn, "demo!1");
+        assert!(a.cfg.pins[0].items[0].room.as_ref() == Some(&z) && a.cfg.pins[0].items[1].room.as_ref() == Some(&zones()[4].1));
+        assert!(a.popup.items.len() == 3 && a.popup.title.contains('1') && a.popup.title.contains('2'));
     }
     #[test]
     fn the_settings_change_the_side_bar_they_show() {

@@ -345,6 +345,44 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
             s.save(&name("spaeter"))?;
         }
 
+        // a group as a place to work: the places of its programs, and what a start makes of it
+        if want("arbeitsumgebung") {
+            use crate::scene::zones;
+            let mut a = fresh()?;
+            let rest = a.cfg.pins[0].items.split_off(5);
+            a.cfg.pins[0].name = tr("Büro", "Office").into();
+            for (p, z) in a.cfg.pins[0].items.iter_mut().zip([1, 4, 6]) {
+                p.room = Some(zones()[z].1.clone());
+            }
+            a.cfg.pins.push(Group { name: tr("Abends", "Evening").into(), items: rest.into_iter().take(4).collect(), ..Default::default() });
+            let (w, h) = (1000.0, 620.0);
+            let mut s = wall(&mut a, w, h, 0)?;
+            s.bar(&mut a, Style::Arrows, 2.0, w, h);
+            let mut m = a.demo_menu(520.0)?;
+            let g = a.menu.cells.iter().position(|c| c.what == What::Group(0)).ok_or("group")?;
+            a.menu.active = Some(Spot::Cell(g));
+            a.draw_menu(&m, false);
+            let (mut x, y) = (20.0, h - 54.0 - a.menu.hgt);
+            s.put(&mut m, x, y, radius(&a), a.border(), a.cfg.glass);
+            x += a.menu.w - 40.0;
+            let r = a.spot_rect(Spot::Cell(g));
+            for i in 0..2 {
+                if i == 0 {
+                    a.context(Some(Spot::Cell(g)), r);
+                } else {
+                    a.room_menu(crate::cfg::at(0, 0));
+                }
+                let on = if i == 0 { 0 } else { 1 };
+                (a.popup.scale, a.popup.hgt, a.popup.theme, a.popup.active) = (Z, a.popup.full, Some(a.mtheme), Some(on));
+                let mut p = Surface::new((a.popup.w * Z).round() as i32, (a.popup.hgt * Z).round() as i32).ok_or("surface")?;
+                a.draw_popup(&p);
+                s.put(&mut p, x, (h - 60.0 - a.popup.hgt).min(y + r.y + 6.0), 8.0, a.border(), Glass::Solid);
+                x += a.popup.w + 14.0;
+            }
+            a.popup.shown = false;
+            s.save(&name("arbeitsumgebung"))?;
+        }
+
         // deleting an entry of the list: the menu, and the question that follows
         if want("loeschen") {
             let mut a = fresh()?;

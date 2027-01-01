@@ -24,6 +24,7 @@ mod pictures;
 mod player;
 mod popup;
 mod say;
+mod scene;
 mod search;
 mod settings;
 mod shellmenu;
