@@ -167,7 +167,7 @@ impl Taskbar {
 
 // ---------------------------------------------------------------- where the button is
 
-fn class(h: HWND) -> String {
+pub fn class(h: HWND) -> String {
     let mut b = [0u16; 64];
     unsafe { GetClassNameW(h, &mut b) };
     util::from_wide(&b)

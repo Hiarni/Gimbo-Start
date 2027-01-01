@@ -240,8 +240,9 @@ fn above(w: HWND) -> bool {
 }
 /// The hot keys only while they are needed: a hot key keeps the Windows key from the program in front.
 fn hot(front: HWND) {
-    let on = WIN_KEY.load(Relaxed) && above(front);
-    if HOT.get().0 == on {
+    let was = HOT.get().0;
+    let on = WIN_KEY.load(Relaxed) && needed(was, || above(front), || matches!(crate::taskbar::class(front).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"));
+    if was == on {
         return;
     }
     let mut all = on;
@@ -254,6 +255,10 @@ fn hot(front: HWND) {
         }
     }
     HOT.set((on, all));
+}
+/// The taskbar does not tell: coming from a program with more rights the hook may still hear nothing there.
+fn needed(was: bool, above: impl Fn() -> bool, bar: impl Fn() -> bool) -> bool {
+    above() || was && bar()
 }
 /// The Windows key went down and the hook did not hear it.
 fn pressed(id: usize) {
@@ -278,8 +283,15 @@ unsafe extern "system" fn came(_: windows::Win32::UI::Accessibility::HWINEVENTHO
         let mut pid = 0;
         GetWindowThreadProcessId(w, Some(&mut pid));
         let host = is_start(&program(pid));
-        if !host && w.0 as isize != OWN.load(Relaxed) {
+        // after Alt+Tab these messages come in the wrong order: what is in front now counts
+        let f = GetForegroundWindow();
+        let f = if f.is_invalid() { w } else { f };
+        let other = |x: HWND| x.0 as isize != OWN.load(Relaxed);
+        if !host && other(w) {
             UNDER.store(w.0 as isize, Relaxed);
+        }
+        if f != w && other(f) && !is_start(&front_program()) {
+            UNDER.store(f.0 as isize, Relaxed);
         }
         let held = [VK_LWIN, VK_RWIN, VK_S, VK_Q, VK_LBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0);
         match BLIND.with(|b| b.borrow_mut().front(now, host, held, HOT.get().1, CTRL_ESC.load(Relaxed))) {
@@ -295,7 +307,7 @@ unsafe extern "system" fn came(_: windows::Win32::UI::Accessibility::HWINEVENTHO
         }
         // (after the message, so whoever waits for it finds it)
         HEARD.store(0, Relaxed);
-        hot(w);
+        hot(f);
     }
 }
 /// Closes Windows' Start menu, and looks a few times whether it is gone. (A key that arrives before it is
@@ -424,6 +436,16 @@ pub fn new_press(last: Option<(bool, u128)>, early: bool) -> bool {
     // told early it is a press of its own, unless the other message was faster
     last.is_none_or(|(was, ms)| ms > 400 || was && early)
 }
+/// Windows' menu, when it opened and closed last (ticks).
+static OPENED: AtomicU64 = AtomicU64::new(0);
+static CLOSED: AtomicU64 = AtomicU64::new(0);
+/// Did Windows' menu close and open again in the last `ms`? That takes another press of the key.
+pub fn reopened(ms: u128) -> bool {
+    anew(unsafe { GetTickCount64() }.saturating_sub(ms as u64), CLOSED.load(Relaxed), OPENED.load(Relaxed))
+}
+fn anew(since: u64, closed: u64, opened: u64) -> bool {
+    closed > since && opened > closed
+}
 /// Our menu lost the focus. `ms`: how long ago it was opened in place of Windows' own. That one, closing,
 /// gives the focus back to the program that had it, and does so twice: nobody meant to leave our menu.
 /// `meant`: a mouse button or the key of Windows' search is down, so somebody did. `to`: who has it now.
@@ -467,6 +489,7 @@ impl IAppVisibilityEvents_Impl for Watch_Impl {
         Ok(())
     }
     fn LauncherVisibilityChange(&self, on: windows::core::BOOL) -> windows::core::Result<()> {
+        if on.as_bool() { &OPENED } else { &CLOSED }.store(unsafe { GetTickCount64() }, Relaxed);
         if on.as_bool() && ours() {
             unsafe {
                 let _ = PostMessageW(Some(HWND(MAIN.load(Relaxed) as *mut _)), MSG_NATIVE.load(Relaxed) as u32, WPARAM(0), LPARAM(0));
@@ -629,6 +652,24 @@ mod tests {
         assert!(!given_back(Some(120), false, Other));
         assert!(clicked_unseen(400, false, true));
         assert!(!clicked_unseen(400, true, true) && !clicked_unseen(100, false, true) && !clicked_unseen(400, false, false));
+    }
+    /// As recorded: three presses within a second, the taskbar in front.
+    #[test]
+    fn a_quick_second_press_is_one() {
+        // (ours opened at 18703 for the first)
+        assert!(!anew(18703, 0, 18672) && !anew(18703, 18750, 18672));
+        assert!(anew(18703, 18750, 19125));
+        // ours closed for it at 19160
+        assert!(!anew(19160, 19156, 19125));
+        assert!(anew(19160, 19170, 19437));
+        // the message of the same press comes after the hot key told of it
+        assert!(!anew(24797, 24000, 24812));
+    }
+    #[test]
+    fn the_taskbar_keeps_the_hot_keys() {
+        for (was, above, bar, want) in [(true, false, true, true), (false, false, true, false), (true, false, false, false), (false, true, false, true)] {
+            assert!(needed(was, || above, || bar) == want);
+        }
     }
     #[test]
     fn our_own_rights_are_not_above_us() {

@@ -1867,10 +1867,11 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                             hook::close_native();
                             // Windows may have dropped the hook
                             hook::renew();
-                            if just_in_place() {
+                            let again = peek(|a| a.told().is_some_and(|(_, ms)| hook::reopened(ms))) == Some(true);
+                            if !again && just_in_place() {
                                 // a busy PC: still the same press
                                 hurry();
-                            } else if peek(|a| hook::new_press(a.told(), false)) == Some(true) {
+                            } else if again || peek(|a| hook::new_press(a.told(), false)) == Some(true) {
                                 let over = at_mouse();
                                 toggle(None);
                                 in_place(over);
