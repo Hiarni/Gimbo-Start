@@ -400,6 +400,13 @@ pub struct Notice {
     down: Option<usize>,
 }
 
+impl Notice {
+    /// It asks, or has to tell something nobody has read yet.
+    pub fn busy(&self) -> bool {
+        self.shown || self.failed.is_some()
+    }
+}
+
 const W: f32 = 372.0;
 const H: f32 = 132.0;
 

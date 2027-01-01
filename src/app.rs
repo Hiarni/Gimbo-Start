@@ -2423,6 +2423,9 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
         a.peek.h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GimboStartPeek"), w!(""), WS_POPUP, 0, 0, 10, 10, Some(a.menu.h), None, None, None)?;
         a.notice.h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GimboStartNotice"), w!("Gimbo Start"), WS_POPUP, 0, 0, 10, 10, None, None, None, None)?;
         a.later_kept();
+        if a.usage.now_by(update::current(), &crate::cfg::path()) {
+            a.fx.push(Fx::SaveUsage);
+        }
         a.day_now();
         hook::OWN.store(a.menu.h.0 as isize, Relaxed);
         a.apply();
@@ -3311,7 +3314,13 @@ mod tests {
         // the update waits for what is not written yet
         a.dirty.0 = true;
         assert!(!a.may_restart() && !a.quiet(500));
-        // also for what failed a moment ago
+        // also for what nobody has read yet
+        a.dirty.0 = false;
+        assert!(a.quiet(500));
+        a.notice.failed = Some((PowerDo::Shutdown, "x".into()));
+        assert!(!a.quiet(500));
+        a.notice.failed = None;
+        // and for what failed a moment ago
         (a.dirty.0, a.save_at) = (false, Some(Instant::now()));
         assert!(!a.may_restart());
         a.save_at = None;

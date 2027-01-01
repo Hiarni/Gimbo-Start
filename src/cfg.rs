@@ -906,6 +906,8 @@ pub struct Usage {
     pub update_answered: u64,
     /// the newer version found, for after a restart
     pub update_found: String,
+    /// the program that wrote this
+    pub version: String,
     /// where the menu was left
     pub page: u32,
     pub all: bool,
@@ -924,6 +926,20 @@ pub struct Usage {
 const NEW_FOR: u64 = 3 * 86_400;
 
 impl Usage {
+    /// Notes which version is at work now. The settings of a newer one are kept beside before this one
+    /// leaves out what it does not know. True: to be saved.
+    pub fn now_by(&mut self, now: crate::update::Ver, config: &std::path::Path) -> bool {
+        let v = crate::update::ver_text(now);
+        if self.version == v {
+            return false;
+        }
+        if crate::update::parse_version(&self.version).is_some_and(|w| w > now) {
+            util::log(&format!("settings of the newer version {}: kept as config.newer.json", self.version));
+            let _ = std::fs::copy(config, config.with_extension("newer.json"));
+        }
+        self.version = v;
+        true
+    }
     pub fn load() -> Usage {
         Usage::load_from(&util::home_dir().join("state.json"))
     }
@@ -995,6 +1011,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+    #[test]
+    fn settings_of_a_newer_version_are_kept() {
+        let d = dir("neuer");
+        let c = d.join("config.json");
+        std::fs::write(&c, r#"{"rows":9,"spaeter":1}"#).unwrap();
+        let mut u = Usage::default();
+        // from before versions were noted, the same again, and up
+        assert!(u.now_by((1, 4, 0), &c) && !u.now_by((1, 4, 0), &c) && u.now_by((1, 5, 0), &c));
+        assert!(!d.join("config.newer.json").exists());
+        // and down
+        assert!(u.now_by((1, 4, 0), &c) && u.version == "1.4.0");
+        assert!(std::fs::read_to_string(d.join("config.newer.json")).unwrap().contains("spaeter"));
+        let _ = std::fs::remove_dir_all(&d);
     }
     fn with(names: &[&[&str]]) -> Config {
         Config { pins: names.iter().map(|g| Group { items: g.iter().map(|t| Pin { target: t.to_string(), ..Default::default() }).collect(), ..Default::default() }).collect(), ..Default::default() }

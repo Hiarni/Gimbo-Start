@@ -326,11 +326,12 @@ pub fn take_back(state: &Shared) -> bool {
 fn back(old: &Path, exe: &Path) -> std::io::Result<()> {
     let mut aside = exe.as_os_str().to_owned();
     aside.push(".new");
+    let aside = PathBuf::from(aside);
     // the virus scanner may have taken the new one away
-    let moved = std::fs::rename(exe, &aside).is_ok();
-    std::fs::rename(old, exe).inspect_err(|_| {
+    let moved = util::rename(exe, &aside).is_ok();
+    util::rename(old, exe).inspect_err(|_| {
         if moved {
-            let _ = std::fs::rename(&aside, exe);
+            let _ = util::rename(&aside, exe);
         }
     })
 }
@@ -471,6 +472,9 @@ fn swap(new: &Path, exe: &Path) -> Result<PathBuf, String> {
         let _ = std::fs::remove_file(&fresh);
         return Err("ending".into());
     }
+    // a virus scanner looks at what is new: until it is done the present one stays in its place, so
+    // that there is a program at any moment but the shortest
+    wait_free(&fresh);
     if let Err(e) = util::rename(exe, &old) {
         let _ = std::fs::remove_file(&fresh);
         return Err(e.to_string());
@@ -496,6 +500,18 @@ fn set_display_version(v: &str) {
 
 fn same_dir(a: &str, b: &str) -> bool {
     a.trim_end_matches('\\').eq_ignore_ascii_case(b.trim_end_matches('\\'))
+}
+
+/// Waits until nobody holds the file any more, for two seconds at most.
+fn wait_free(p: &Path) {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x1_0000;
+    for _ in 0..40 {
+        match std::fs::OpenOptions::new().access_mode(DELETE).share_mode(0).open(p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(std::time::Duration::from_millis(50)),
+            _ => return,
+        }
+    }
 }
 
 /// What an update left behind: "GimboStart.exe.new", ".old", ".<n>.old".
@@ -705,6 +721,31 @@ mod tests {
         back(&old, &exe).unwrap();
         assert_eq!(read(&exe), "alt");
         assert!(back(&d.join("weg"), &exe).is_err() && read(&exe) == "alt");
+        // the virus scanner holds the new one for a moment: before it is put in place, and after
+        use std::os::windows::fs::OpenOptionsExt;
+        let hold = |p: PathBuf| {
+            let (tell, told) = std::sync::mpsc::channel();
+            let t = std::thread::spawn(move || {
+                let f = (0..200).find_map(|_| std::fs::OpenOptions::new().read(true).share_mode(0).open(&p).map_err(|_| std::thread::sleep(std::time::Duration::from_millis(2))).ok());
+                let _ = tell.send(f.is_some());
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            });
+            (t, told)
+        };
+        let old = swap(&new, &exe).unwrap();
+        let (t, told) = hold(exe.clone());
+        assert!(told.recv().unwrap());
+        back(&old, &exe).unwrap();
+        t.join().unwrap();
+        assert_eq!(read(&exe), "alt");
+        let f = d.join("gehalten.exe");
+        std::fs::write(&f, "x").unwrap();
+        let (t, told) = hold(f.clone());
+        assert!(told.recv().unwrap());
+        let now = std::time::Instant::now();
+        wait_free(&f);
+        assert!((150..1500).contains(&now.elapsed().as_millis()));
+        t.join().unwrap();
         let _ = std::fs::remove_dir_all(d);
     }
     #[test]

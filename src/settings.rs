@@ -896,7 +896,7 @@ impl App {
         let c = &self.cfg;
         let (status, checked) = {
             let s = self.update.lock().unwrap();
-            (s.status.clone(), s.checked.max(self.usage.update_answered))
+            (s.status.clone(), last_answer(s.checked, self.usage.update_answered, util::unix_now()))
         };
         let mut sub = match &status {
             Status::Idle if checked > 0 => format!("{} {}", tr("Zuletzt geprüft:", "Last checked:"), when(checked)),
@@ -2420,6 +2420,10 @@ fn value(set: Rc<dyn Fn(&mut Config, u32)>, n: u32) -> Change {
 fn link(p: &str) -> Act {
     Act::Go(Go::Run(format!("https://github.com/{}{p}", update::REPO), String::new()))
 }
+/// When GitHub answered last, now or before this start; a time to come says nothing.
+fn last_answer(now_known: u64, kept: u64, now: u64) -> u64 {
+    if now_known > 0 { now_known } else if kept > now + 60 { 0 } else { kept }
+}
 fn when(t: u64) -> String {
     let m = util::unix_now().saturating_sub(t) / 60;
     match m {
@@ -3212,7 +3216,7 @@ impl App {
     }
     /// Nobody would notice if the program started anew now, and nothing would be lost.
     pub fn quiet(&self, idle: u32) -> bool {
-        !self.menu.shown && self.set.h.is_invalid() && idle > 120 && self.may_restart()
+        !self.menu.shown && self.set.h.is_invalid() && idle > 120 && !self.notice.busy() && self.may_restart()
     }
     /// The place of an entry of the side bar may have changed: its name is no longer being typed.
     pub fn end_side_name(&mut self) {
@@ -3224,6 +3228,11 @@ impl App {
 
 // ---------------------------------------------------------------- updates
 
+/// Is it time to ask for a newer version? Once a day, but every hour while no answer came, and soon
+/// when one is known already. (A time to come: the clock was wrong once.)
+fn due(now: u64, checked: u64, answered: u64, known: bool) -> bool {
+    now.abs_diff(checked) > if known { 900 } else if answered < checked { 3600 } else { 86_400 }
+}
 /// Every minute: is it time to look, is there a quiet moment to install?
 pub fn update_tick() {
     let ready = app::with(|a| {
@@ -3243,9 +3252,7 @@ pub fn update_tick() {
                 update::fetch(&a.update, r, a.main, app::WM_UPDATE, false);
             }
             (Updates::Auto, Status::Staged(..)) => return a.quiet(idle_secs()) && update::place_staged(&a.update),
-            // (a time to come: the clock was wrong once)
-            (_, Status::Idle | Status::Current | Status::Failed(_) | Status::Available(_)) if now.abs_diff(a.usage.update_checked) > if known { 900 } else { 86_400 } => {
-                // once a day, whatever comes of it: no storm of requests while offline
+            (_, Status::Idle | Status::Current | Status::Failed(_) | Status::Available(_)) if due(now, a.usage.update_checked, a.usage.update_answered, known) => {
                 a.usage.update_checked = now;
                 a.fx.push(Fx::SaveUsage);
                 update::check(&a.update, a.main, app::WM_UPDATE, true);
@@ -3283,7 +3290,8 @@ pub fn update_changed() {
             a.usage.update_found = f;
             a.fx.push(Fx::SaveUsage);
         }
-        if at > a.usage.update_answered {
+        // (not "later than": the clock may have been ahead)
+        if at != 0 && at != a.usage.update_answered {
             a.usage.update_answered = at;
             a.fx.push(Fx::SaveUsage);
         }
@@ -3308,7 +3316,7 @@ fn restart() {
             util::log(&format!("restart: {e}"));
             app::with(|a| {
                 let back = update::take_back(&a.update);
-                a.update.lock().unwrap().status = Status::Failed(if back { tr("Die neue Version ließ sich nicht starten, die bisherige bleibt", "The new version could not be started, the present one stays") } else { tr("Neustart fehlgeschlagen, bitte von Hand starten", "Restart failed, please start it by hand") }.into());
+                a.update.lock().unwrap().status = Status::Failed(if back { tr("Die neue Version ließ sich nicht starten, die bisherige bleibt", "The new version could not be started, the present one stays") } else { tr("Die neue Version ist da und läuft ab dem nächsten Start von Gimbo Start", "The new version is in place and runs from the next start of Gimbo Start") }.into());
                 a.repaint_set();
             });
         }
@@ -3318,6 +3326,19 @@ fn restart() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn when_to_look_for_a_newer_version() {
+        let t = 2_000_000_000;
+        assert!(due(t, 0, 0, false));
+        // answered: once a day
+        assert!(!due(t + 80_000, t, t + 1, false) && due(t + 86_401, t, t + 1, false));
+        // offline then: an hour later
+        assert!(!due(t + 3_500, t, t - 90_000, false) && due(t + 3_700, t, t - 90_000, false));
+        assert!(due(t + 901, t, t, true) && !due(t + 800, t, t, true));
+        // the clock had been ahead
+        assert!(due(t, t + 900_000, t + 900_001, false));
+        assert_eq!((last_answer(0, t + 900_000, t), last_answer(0, t - 5, t), last_answer(t, t + 900_000, t)), (0, t - 5, t));
+    }
     #[test]
     fn backup_only_of_this_program() {
         let mut c = Config { rows: 9, ..Default::default() };
