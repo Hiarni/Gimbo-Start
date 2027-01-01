@@ -546,6 +546,19 @@ mod tests {
         .unwrap();
     }
     #[test]
+    fn a_shortcut_into_the_network_waits_there() {
+        use super::*;
+        let mut i = Icons::new(HWND(1 as *mut _), 0);
+        // (nobody fetches: what waits stays as it is)
+        i.q.iter().for_each(|q| q.0.lock().unwrap().workers = WORKERS);
+        let k = (r"C:\a.lnk".to_string(), 24);
+        i.get(&k.0, 24);
+        i.q[0].0.lock().unwrap().todo.clear();
+        assert!(!i.take(vec![(k.clone(), Got::Far)]));
+        assert!(i.asked.contains(&k) && i.wanted.contains(&k) && i.q[0].0.lock().unwrap().todo.is_empty());
+        assert_eq!(i.q[1].0.lock().unwrap().todo, [k]);
+    }
+    #[test]
     fn another_size_drops_what_waits_for_the_old_one() {
         use super::*;
         let mut i = Icons::new(HWND(1 as *mut _), 0);

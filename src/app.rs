@@ -219,6 +219,7 @@ pub struct App {
     got_button: Coming,
     asked_button: bool,
     got_user: Arc<Mutex<Option<User>>>,
+    /// how often opening the menu asked for the full name, and when it was asked for last
     user_tries: (u32, Option<Instant>),
     asked_user: bool,
     pub user: User,
@@ -942,9 +943,14 @@ impl App {
         });
         self.ask_user();
     }
+    /// Opening the menu: is the full name to be asked for again?
+    fn name_due(&self) -> bool {
+        let (n, t) = self.user_tries;
+        !self.user.full && n < 10 && t.is_some_and(|t| t.elapsed().as_secs() > 60)
+    }
     /// On its own thread: it may ask the network.
     fn ask_user(&mut self) {
-        self.user_tries = (self.user_tries.0 + 1, Some(Instant::now()));
+        self.user_tries.1 = Some(Instant::now());
         if !std::mem::replace(&mut self.asked_user, true) {
             let (slot, h) = (self.got_user.clone(), self.main.0 as isize);
             util::spawn_com("user", move || {
@@ -1283,8 +1289,8 @@ pub fn show(tray: Option<isize>, view: View) {
             a.icons.again();
             a.instead = None;
             // right after signing in the company may not have told it (many accounts have none)
-            let (n, t) = a.user_tries;
-            if !a.demo && !a.user.full && n < 10 && t.is_some_and(|t| t.elapsed().as_secs() > 60) {
+            if !a.demo && a.name_due() {
+                a.user_tries.0 += 1;
                 a.ask_user();
             }
             a.menu.limit = (work.bottom - work.top) as f32 / k - 2.0 * a.cfg.gap as f32 - 4.0;
@@ -1674,10 +1680,10 @@ fn slide(h: HWND) {
     }
 }
 
-/// The menu was opened in place of Windows' own.
-fn in_place() {
+/// The menu was opened in place of Windows' own. `over`: what the mouse was over before.
+fn in_place(over: HWND) {
     let u = hook::under();
-    let on = at_mouse().0 as isize == u;
+    let on = over.0 as isize == u;
     peek(|a| a.instead = a.menu.shown.then(|| (Instant::now(), u, on)));
     hurry();
 }
@@ -1841,8 +1847,9 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                         peek(|a| a.screen = Some(l.0));
                         // 2: over a game, asked before Windows' menu took its screen
                         if peek(|a| !a.just_opened() && (w.0 == 1 || a.menu.shown || !a.cfg.quiet_fullscreen)) == Some(true) {
+                            let over = at_mouse();
                             toggle(None);
-                            in_place();
+                            in_place(over);
                         }
                         peek(|a| {
                             a.screen = None;
@@ -1864,8 +1871,9 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                                 // a busy PC: still the same press
                                 hurry();
                             } else if peek(|a| hook::new_press(a.told(), false)) == Some(true) {
+                                let over = at_mouse();
                                 toggle(None);
-                                in_place();
+                                in_place(over);
                                 peek(|a| a.told = Some((false, Instant::now())));
                             }
                         }
@@ -2083,6 +2091,8 @@ fn enlist(h: HWND, anew: bool) {
     let mut a = ASKED.take();
     if anew {
         (a.shell, a.tries) = (false, 0);
+        // a list is read after this, and tells whether the network answers
+        FOLDERS_READ.store(false, Relaxed);
     }
     if anew || a.native.is_none() {
         a.native = hook::watch_native(a.native.take());
@@ -2305,6 +2315,24 @@ mod tests {
         assert_eq!(state(), (false, None, Some(false)));
         take();
     }
+    /// Many lists may be read before the company answers: opening the menu still asks.
+    #[test]
+    fn the_full_name_is_asked_for_when_the_menu_opens() {
+        let mut a = demo(0);
+        let ago = |s| Instant::now().checked_sub(std::time::Duration::from_secs(s));
+        assert!(!a.name_due());
+        for _ in 0..10 {
+            a.ask_user();
+        }
+        assert!(!a.name_due());
+        a.user_tries.1 = ago(61);
+        assert!(a.name_due());
+        a.user_tries.0 = 10;
+        assert!(!a.name_due());
+        a.user_tries.0 = 0;
+        a.user.full = true;
+        assert!(!a.name_due());
+    }
     /// The Esc for Windows' menu may arrive in ours; typed, it closes it.
     #[test]
     fn the_esc_for_windows_is_not_for_us() {
@@ -2340,7 +2368,7 @@ mod tests {
         put(a);
         let lose = || unsafe { menu_proc(HWND::default(), WM_ACTIVATE, WPARAM(0), LPARAM(0)) };
         let shown = || peek(|a| a.menu.shown) == Some(true);
-        in_place();
+        in_place(HWND::default());
         lose();
         lose();
         assert!(shown() && peek(|a| a.tries) == Some(-30));
