@@ -2177,11 +2177,13 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                     // whatever ends Windows now: the next start begins anew
                     with(|a| a.later_set(None));
                     save();
+                    crate::update::settle();
                 }
             }
             WM_DESTROY => {
                 hide();
                 save();
+                crate::update::settle();
                 hook::stop();
                 peek(|a| a.bar.take()).flatten().map(|b| b.stop());
                 PostQuitMessage(0);
@@ -2214,6 +2216,7 @@ fn click(kind: usize, tray: isize) {
         }
         2 => {
             hide();
+            hook::to_bar(tray);
             hook::open_quick();
         }
         4 => crate::settings::open(0),
@@ -2227,6 +2230,7 @@ fn click(kind: usize, tray: isize) {
             Middle::TaskManager => launch::go(Go::Open("known:taskmgr".into())),
             Middle::Windows => {
                 hide();
+                hook::to_bar(tray);
                 hook::open_native();
             }
         },

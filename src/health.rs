@@ -2,7 +2,6 @@
 //! asked to, on a thread of its own.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::app::{Act, App};
@@ -65,8 +64,6 @@ pub enum Entry {
 /// What the app knows, taken along to the other thread.
 struct Ask {
     cfg: Config,
-    /// read after the wait: it may just have been looked for anew
-    found: Option<Arc<Mutex<Vec<taskbar::Found>>>>,
     locked: bool,
     programs: usize,
     listed: bool,
@@ -85,8 +82,8 @@ impl Ask {
         };
         let main = |h: isize| taskbar::class(windows::Win32::Foundation::HWND(h as *mut _)) == "Shell_TrayWnd";
         let bars = taskbar::trays().into_iter().filter(|t| c.button_all || main(t.0 as isize)).count();
-        let found = self.found.as_ref().map(|f| f.lock().unwrap().clone()).unwrap_or_default();
-        let have = found.iter().filter(|f| c.button_all || main(f.tray)).count();
+        // (ours, not those of Windows that were found)
+        let have = taskbar::with_button().into_iter().filter(|t| c.button_all || main(*t)).count();
         let auto = crate::settings::autostart_how();
         let mut v = vec![
             Check::Key(key),
@@ -170,7 +167,7 @@ impl App {
             return;
         }
         let turn = self.set.asked;
-        let ask = Ask { cfg: self.cfg.clone(), found: self.bar.as_ref().map(|b| b.finds()), locked: self.locked, programs: self.apps.len(), listed: self.listed };
+        let ask = Ask { cfg: self.cfg.clone(), locked: self.locked, programs: self.apps.len(), listed: self.listed };
         let (slot, h) = (self.got_checks.clone(), self.main.0 as isize);
         util::spawn_com("check", move || {
             std::thread::sleep(Duration::from_millis(after));

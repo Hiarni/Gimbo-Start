@@ -94,13 +94,16 @@ impl Keys {
             self.clean = false;
         }
         if vk == VK_ESCAPE {
+            // held on after Ctrl was let go: still the same press, and its end is kept too
+            if down && self.esc {
+                return Do::Eat;
+            }
             if down && !n.ctrl_esc && n.ctrl && !n.shift && !n.alt {
                 return Do::Native;
             }
             if down && n.ctrl_esc && n.ctrl && !n.shift && !n.alt && !self.win {
-                let first = !self.esc;
                 self.esc = true;
-                return if first { Do::EatOpen } else { Do::Eat };
+                return Do::EatOpen;
             }
             if !down && self.esc {
                 self.esc = false;
@@ -377,6 +380,13 @@ thread_local! {
 pub fn is_start(program: &str) -> bool {
     matches!(program, "startmenuexperiencehost.exe" | "searchhost.exe" | "searchapp.exe")
 }
+/// A program that passes the keys on to another computer. It puts a hook of its own before ours.
+fn passes_on(program: &str) -> bool {
+    matches!(
+        program,
+        "mstsc.exe" | "msrdc.exe" | "msrdcw.exe" | "windows365.exe" | "vmconnect.exe" | "vmware.exe" | "vmplayer.exe" | "vmware-vmx.exe" | "vmrc.exe" | "vmware-view.exe" | "virtualboxvm.exe" | "wfica32.exe" | "cdviewer.exe" | "teamviewer.exe" | "anydesk.exe" | "rustdesk.exe" | "parsecd.exe" | "moonlight.exe"
+    )
+}
 /// How much a program may do; None if it does not even tell.
 fn rights(pid: u32) -> Option<u32> {
     use windows::Win32::Security::*;
@@ -457,6 +467,10 @@ fn needed(what: What, high: bool) -> (bool, bool) {
 fn pressed(id: usize) {
     if id > 2 && SHIFT_NATIVE.load(Relaxed) {
         return allow_native();
+    }
+    // sent by ourselves for Windows' own menu
+    if !ours() {
+        return;
     }
     unsafe {
         // asked while the program is still in front
@@ -589,6 +603,8 @@ pub fn start(main: HWND, toggle: u32, native: u32) {
                 lent();
             } else if m.message == WM_TIMER && m.wParam.0 == CLOSING.get().0 {
                 closing(m.wParam.0);
+            } else if m.message == WM_TIMER && passes_on(&front_program()) {
+                // a new hook of ours would come before its own, and the key be ours from then on
             } else if m.message == WM_TIMER || m.message == WM_APP {
                 // the new one first, so no key falls in between
                 let n = set();
@@ -718,6 +734,15 @@ pub fn front(under: isize) -> Front {
     let f = unsafe { GetForegroundWindow() };
     if f.is_invalid() || f.0 as isize == under || listening() || is_start(&front_program()) { Front::Before } else { Front::Other }
 }
+/// Keys sent do not get past a program with more rights in front. Clicked was the taskbar, so it comes to
+/// the front, as with Windows' own button.
+pub fn to_bar(tray: isize) {
+    unsafe {
+        if above(GetForegroundWindow()) {
+            let _ = SetForegroundWindow(HWND(tray as *mut _));
+        }
+    }
+}
 /// Opens Windows' own Start menu.
 pub fn open_native() {
     allow_native();
@@ -725,6 +750,7 @@ pub fn open_native() {
 }
 /// The menu of the right mouse button on Start (Win+X).
 pub fn open_quick() {
+    allow_native();
     send(&[(VK_LWIN, false), (VK_X, false), (VK_X, true), (VK_LWIN, true)]);
 }
 
@@ -791,6 +817,10 @@ pub fn program(pid: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn programs_that_pass_the_keys_on() {
+        assert!(passes_on("mstsc.exe") && passes_on("vmconnect.exe") && !passes_on("explorer.exe") && !passes_on(""));
+    }
     fn now() -> Now {
         Now { held: false, shift: false, ctrl: false, alt: false, win_key: true, ctrl_esc: true, shift_native: true }
     }
@@ -1010,6 +1040,8 @@ mod tests {
         let c = Now { ctrl: true, ..now() };
         assert_eq!(k.step(VK_ESCAPE, true, &c), Do::EatOpen);
         assert_eq!(k.step(VK_ESCAPE, true, &c), Do::Eat);
+        // Ctrl let go first
+        assert_eq!(k.step(VK_ESCAPE, true, &now()), Do::Eat);
         assert_eq!(k.step(VK_ESCAPE, false, &now()), Do::Eat);
         assert_eq!(k.step(VK_ESCAPE, true, &now()), Do::Pass);
         // Shift+Win opens ours when Windows' own is not wanted, the task manager stays

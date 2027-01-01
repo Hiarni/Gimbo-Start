@@ -92,6 +92,11 @@ pub struct Taskbar {
     look: Arc<Mutex<Look>>,
     found: Arc<Mutex<Vec<Found>>>,
 }
+/// taskbars that have our button
+static OURS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+pub fn with_button() -> Vec<isize> {
+    OURS.lock().unwrap().clone()
+}
 
 static CONTROL: AtomicIsize = AtomicIsize::new(0);
 static MAIN: AtomicIsize = AtomicIsize::new(0);
@@ -158,10 +163,6 @@ impl Taskbar {
     }
     pub fn found(&self) -> Vec<Found> {
         self.found.lock().unwrap().clone()
-    }
-    /// The same for later: what was found by then.
-    pub fn finds(&self) -> Arc<Mutex<Vec<Found>>> {
-        self.found.clone()
     }
     pub fn stop(&self) {
         let h = CONTROL.load(Relaxed);
@@ -527,6 +528,8 @@ fn windows_thread(look: Arc<Mutex<Look>>, found: Arc<Mutex<Vec<Found>>>, ask: Se
         // the Explorer has fewer rights than a copy run as administrator
         let _ = ChangeWindowMessageFilterEx(h, created, MSGFLT_ALLOW, None);
         CONTROL.store(h.0 as isize, Relaxed);
+        // what was changed until now nobody could tell it
+        tell(WM_LOOK);
         SetTimer(Some(h), T_SLOW, 5000, None);
         SetTimer(Some(h), T_LOOK, CALM, None);
         with(|s| s.listen());
@@ -791,6 +794,7 @@ impl State {
                 }
             }
         }
+        *OURS.lock().unwrap() = self.v.iter().map(|b| b.f.tray).collect();
         self.draw_all();
     }
 
