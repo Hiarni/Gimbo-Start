@@ -106,7 +106,12 @@ impl Config {
         let id = self.designs.iter().map(|d| d.id).max().unwrap_or(OWN - 1).max(OWN - 1).checked_add(1)?;
         let name = Some(neat(name)).filter(|n| !n.is_empty()).unwrap_or_else(|| tr("Mein Design", "My design").into());
         let free = |n: &str| !self.designs.iter().any(|d| d.name.eq_ignore_ascii_case(n));
-        let name = if free(&name) { name } else { (2..).map(|i| format!("{name} {i}")).find(|n| free(n))? };
+        // (the number has to fit in as well)
+        let more = |i: u32| {
+            let n = format!(" {i}");
+            name.chars().take(LONGEST - n.len()).collect::<String>().trim_end().to_string() + &n
+        };
+        let name = if free(&name) { name } else { (2..).map(more).find(|n| free(n))? };
         self.designs.push(Design { id, name, look });
         Some(id)
     }
@@ -392,7 +397,12 @@ pub fn read(from: &Path, dir: &Path) -> Result<(String, Look, bool), String> {
     if f.app != KIND {
         return Err(none());
     }
-    let (mut look, mut whole): (Look, bool) = crate::cfg::read(f.look).ok_or_else(none)?;
+    // only what there is: mending takes its time with every name it does not know
+    let (mut raw, known) = (f.look, serde_json::to_value(Look::default()).unwrap_or_default());
+    if let Some(o) = raw.as_object_mut() {
+        o.retain(|k, _| known.get(k).is_some());
+    }
+    let (mut look, mut whole): (Look, bool) = crate::cfg::read(raw).ok_or_else(none)?;
     look.tidy();
     // paths of somebody else's PC lead nowhere, or to where they should not
     look.picture.clear();
@@ -584,6 +594,31 @@ mod tests {
             assert!(read(&f, &to).is_err(), "{bad}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn names_it_does_not_know_cost_no_time() {
+        let dir = std::env::temp_dir().join(format!("gimbo-start-viele-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut look = serde_json::json!({ "rows": "kaputt" });
+        for i in 0..100_000 {
+            look[format!("x{i}")] = 1.into();
+        }
+        let p = dir.join("d.json");
+        std::fs::write(&p, serde_json::to_vec(&serde_json::json!({ "app": KIND, "name": "Voll", "look": look })).unwrap()).unwrap();
+        let at = std::time::Instant::now();
+        let r = read(&p, &dir);
+        assert!(r.is_ok() && at.elapsed().as_secs() < 2, "{:?}", at.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn the_number_of_a_second_one_fits_in() {
+        let mut c = Config::default();
+        let long = "ä".repeat(LONGEST);
+        for _ in 0..3 {
+            c.keep_design(&long, Look::default());
+        }
+        let v: Vec<&str> = c.designs.iter().map(|d| d.name.as_str()).collect();
+        assert!(v[0] == long && v[1].ends_with("ä 2") && v[2].ends_with("ä 3") && v.iter().all(|n| n.chars().count() == LONGEST), "{v:?}");
     }
     #[test]
     fn no_more_than_there_is_room_for() {

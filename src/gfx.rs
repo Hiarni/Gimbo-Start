@@ -550,7 +550,8 @@ pub fn load_picture(path: &str, max: u32) -> Option<Img> {
         let fr = best?.1;
         let (mut w, mut h) = (0u32, 0u32);
         fr.GetSize(&mut w, &mut h).ok()?;
-        if w == 0 || h == 0 {
+        // (a small file can unfold into more than any camera takes)
+        if w == 0 || h == 0 || w as u64 * h as u64 > 250_000_000 {
             return None;
         }
         let turn = orientation(&fr);
@@ -685,6 +686,29 @@ mod tests {
             assert_eq!((i.w, i.h), (16, 32));
             let (top, low) = (i.px[8 + 16 * 4], i.px[8 + 16 * 28]);
             assert!(top >> 16 & 255 > 200 && top & 255 < 60 && low & 255 > 200 && low >> 16 & 255 < 60, "{top:x} {low:x}");
+            std::fs::remove_file(&p).unwrap();
+        })
+        .join()
+        .unwrap();
+    }
+    #[test]
+    fn a_small_file_that_unfolds_into_gigabytes_is_refused() {
+        std::thread::spawn(|| {
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
+            let p = std::env::temp_dir().join(format!("gimbo-start-gross-{}.bmp", std::process::id()));
+            // one bit each, 60,000 x 60,000 as its head says
+            let mut b = Vec::from(*b"BM");
+            for n in [62u32, 0, 62, 40, 60_000, 60_000, 1 | 1 << 16, 0, 0, 0, 0, 2, 0, 0, 0xFF_FFFF] {
+                b.extend(n.to_le_bytes());
+            }
+            b.resize(4096, 0);
+            std::fs::write(&p, &b).unwrap();
+            let at = std::time::Instant::now();
+            assert!(load_picture(&p.to_string_lossy(), 32).is_none() && at.elapsed().as_millis() < 500);
+            // the same with a size that is fine
+            (b[18..22].copy_from_slice(&64u32.to_le_bytes()), b[22..26].copy_from_slice(&64u32.to_le_bytes()));
+            std::fs::write(&p, &b).unwrap();
+            assert!(load_picture(&p.to_string_lossy(), 32).is_some());
             std::fs::remove_file(&p).unwrap();
         })
         .join()

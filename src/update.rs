@@ -273,13 +273,24 @@ pub fn fetch(state: &Shared, rel: Release, hwnd: HWND, msg: u32, now: bool) {
     };
     let (st, h) = (state.clone(), hwnd.0 as isize);
     spawn("update-load", move || {
-        let r = stage(&st, &rel, h, msg, &stop).and_then(|exe| if now { put_in_place(&exe).map(|old| { st.lock().unwrap().old = Some(old); Status::Placed }) } else { Ok(Status::Staged(rel, exe)) });
+        let r = or_newer(rel, |r| stage(&st, r, h, msg, &stop), || if stop.load(Ordering::Relaxed) { None } else { fetch_latest().ok().flatten() });
+        let r = r.and_then(|(rel, exe)| if now { put_in_place(&exe).map(|old| { st.lock().unwrap().old = Some(old); Status::Placed }) } else { Ok(Status::Staged(rel, exe)) });
         st.lock().unwrap().status = r.unwrap_or_else(|e| {
             util::log(&format!("update: {e}"));
             Status::Failed(e)
         });
         crate::app::post(h, msg, 0);
     });
+}
+/// Found some time ago, a newer one may have taken its place since, and then this one is gone.
+fn or_newer<T>(rel: Release, mut get: impl FnMut(&Release) -> Result<T, String>, latest: impl FnOnce() -> Option<Release>) -> Result<(Release, T), String> {
+    match get(&rel) {
+        Ok(t) => Ok((rel, t)),
+        Err(e) => match latest().filter(|n| n.version > rel.version) {
+            Some(n) => get(&n).map(|t| (n, t)),
+            None => Err(e),
+        },
+    }
 }
 pub fn cancel(state: &Shared) {
     state.lock().unwrap().stop.store(true, Ordering::Relaxed);
@@ -422,9 +433,17 @@ fn put_in_place(new: &Path) -> Result<PathBuf, String> {
     Ok(old)
 }
 
+/// Held while there may be no program in its place.
+static SWAPPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static ENDING: AtomicBool = AtomicBool::new(false);
+/// Before ending: waits for a swap to be over, and lets none begin.
+pub fn settle() {
+    ENDING.store(true, Ordering::SeqCst);
+    drop(SWAPPING.lock());
+}
 /// Copies the new program beside the running one (".new"), then only renames: the running one
-/// aside (".old", Windows allows that), the new one in its place. Ended halfway, at worst a
-/// ".new" is left over. On any error the old one comes back. Returns where the old one lies.
+/// aside (".old", Windows allows that), the new one in its place. Ending waits for that, see `settle`.
+/// On any error the old one comes back. Returns where the old one lies.
 fn swap(new: &Path, exe: &Path) -> Result<PathBuf, String> {
     let with = |x: &str| {
         let mut n = exe.as_os_str().to_owned();
@@ -446,6 +465,11 @@ fn swap(new: &Path, exe: &Path) -> Result<PathBuf, String> {
     while old.exists() && std::fs::remove_file(&old).is_err() {
         old = with(&format!(".{k}.old"));
         k += 1;
+    }
+    let _held = SWAPPING.lock();
+    if ENDING.load(Ordering::SeqCst) {
+        let _ = std::fs::remove_file(&fresh);
+        return Err("ending".into());
     }
     if let Err(e) = util::rename(exe, &old) {
         let _ = std::fs::remove_file(&fresh);
@@ -586,6 +610,17 @@ mod tests {
         // installed meanwhile, never found, or on its way
         assert_eq!((hint(&Status::Idle, &ver_text(current()), Updates::Notify), hint(&Status::Idle, "", Updates::Notify)), (None, None));
         assert_eq!((hint(&Status::Current, "99.0.0", Updates::Notify), hint(&Status::Installing, "99.0.0", Updates::Notify)), (None, None));
+    }
+    #[test]
+    fn a_version_replaced_since_it_was_found_gives_way_to_the_newer_one() {
+        let r = |v: u32| Release { version: (v, 0, 0), zip_name: String::new(), zip_url: String::new(), size: 0, sha256: None, signed: true, news: Vec::new() };
+        let get = |gone: u32| move |r: &Release| if r.version.0 == gone { Err("HTTP 404".to_string()) } else { Ok(r.version.0) };
+        let show = |x: Result<(Release, u32), String>| x.map(|(r, n)| (r.version.0, n));
+        assert_eq!(show(or_newer(r(2), get(9), || unreachable!())), Ok((2, 2)));
+        assert_eq!(show(or_newer(r(2), get(2), || Some(r(3)))), Ok((3, 3)));
+        for n in [None, Some(r(2)), Some(r(1))] {
+            assert_eq!(show(or_newer(r(2), get(2), || n)), Err("HTTP 404".into()));
+        }
     }
     #[test]
     fn swap_and_undo() {

@@ -42,7 +42,7 @@ if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 Copy-Item $exe $dist
 # one licence file: ours and those of the crates in the exe
-(Get-Content -Raw (Join-Path $root 'LICENSE')) + "`r`n" + (Get-Content -Raw (Join-Path $root 'THIRD-PARTY-NOTICES.txt')) | Set-Content -Encoding utf8 (Join-Path $dist 'LICENSE.txt')
+(Get-Content -Raw -Encoding UTF8 (Join-Path $root 'LICENSE')) + "`r`n" + (Get-Content -Raw -Encoding UTF8 (Join-Path $root 'THIRD-PARTY-NOTICES.txt')) | Set-Content -Encoding utf8 (Join-Path $dist 'LICENSE.txt')
 
 # the name the update check looks for: "-v<version>" and "Portable"
 $zip = Join-Path $root "dist\Gimbo-Start-v$version-Portable-win-x64.zip"

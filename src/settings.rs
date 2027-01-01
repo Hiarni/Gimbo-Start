@@ -3017,6 +3017,7 @@ pub fn perform(d: Do) {
                 });
             }
         }
+        Do::DesignOpen if c.designs.len() >= crate::designs::MAX => note(tr("Mehr Designs gehen nicht, erst eines entfernen", "No more designs are possible, remove one first").into()),
         Do::DesignOpen => {
             if let Some(p) = pick(h, tr("Design aus einer Datei", "Design from a file"), Pick::Json) {
                 match crate::designs::read(std::path::Path::new(&p), &util::home_dir().join("Bilder")) {

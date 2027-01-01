@@ -93,10 +93,7 @@ Filename: "{app}\{#AppExe}"; Parameters: "--autostart"; Flags: nowait; Check: St
 ; the same entry as the switch in the app
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "GimboStart"; ValueData: """{app}\{#AppExe}"" --autostart"; Tasks: autostart; Check: AutostartAsked
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "GimboStart"; Flags: deletevalue; Tasks: not autostart; Check: AutostartAsked
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "GimboStart"; Flags: uninsdeletevalue
-; "Pin to Gimbo Start" in the Explorer, switched on in the app
-Root: HKCU; Subkey: "Software\Classes\AllFilesystemObjects\shell\GimboStart.Pin"; ValueType: none; Flags: dontcreatekey uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\Drive\shell\GimboStart.Pin"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+; (removed in ForgetUs: a portable copy may have taken it over)
 
 [UninstallRun]
 ; the task that starts it right after signing in
@@ -187,12 +184,38 @@ begin
     Result := CustomMessage('StillRunning');
 end;
 
+{ The start with Windows and "Pin to Gimbo Start" in the Explorer, as far as they lead to this copy }
+function Ours(Key, Name: String): Boolean;
+var
+  S: String;
+begin
+  Result := RegQueryStringValue(HKCU, Key, Name, S) and (Pos(Lowercase(ExpandConstant('"{app}\{#AppExe}"')), Lowercase(S)) = 1);
+end;
+
+procedure ForgetUs();
+var
+  Run, Shell: String;
+begin
+  Run := 'Software\Microsoft\Windows\CurrentVersion\Run';
+  if Ours(Run, 'GimboStart') then
+    RegDeleteValue(HKCU, Run, 'GimboStart');
+  Shell := 'Software\Classes\AllFilesystemObjects\shell\GimboStart.Pin';
+  if Ours(Shell + '\command', '') then
+    RegDeleteKeyIncludingSubkeys(HKCU, Shell);
+  Shell := 'Software\Classes\Drive\shell\GimboStart.Pin';
+  if Ours(Shell + '\command', '') then
+    RegDeleteKeyIncludingSubkeys(HKCU, Shell);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Dir: String;
 begin
   if CurUninstallStep = usUninstall then
+  begin
     EndApp();
+    ForgetUs();
+  end;
   if CurUninstallStep <> usPostUninstall then
     Exit;
   Dir := ExpandConstant('{userappdata}\GimboStart');
