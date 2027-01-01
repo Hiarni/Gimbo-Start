@@ -92,8 +92,11 @@ fn main() {
             }
         }
     }
-    if has("--autostart") {
-        early::wait();
+    if cmd == 3 {
+        early::leave();
+    }
+    if has("--autostart") && !early::wait() {
+        return;
     }
     unsafe {
         // one per user session; a second home folder (tests) counts as another program

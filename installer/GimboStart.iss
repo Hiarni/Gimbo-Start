@@ -111,6 +111,10 @@ Type: filesandordirs; Name: "{localappdata}\GimboStart\update"
 Type: dirifempty; Name: "{localappdata}\GimboStart"
 
 [Code]
+const
+  { the second one: started with Windows, it still waits for the drive of its settings }
+  Running = 'Local\GimboStart,Local\GimboStart-Wait';
+
 var
   Known, Shown, WasRunning: Boolean;
 
@@ -154,7 +158,7 @@ var
 begin
   Exe := ExpandConstant('{app}\{#AppExe}');
   Result := True;
-  WasRunning := CheckForMutexes('Local\GimboStart');
+  WasRunning := CheckForMutexes(Running);
   if not WasRunning then
     Exit;
   { A portable copy runs from elsewhere: the new program tells it to end }
@@ -168,12 +172,12 @@ begin
   Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
   for I := 1 to 50 do
   begin
-    if not CheckForMutexes('Local\GimboStart') then
+    if not CheckForMutexes(Running) then
       Break;
     Sleep(100);
   end;
   Sleep(300);
-  Result := not CheckForMutexes('Local\GimboStart');
+  Result := not CheckForMutexes(Running);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

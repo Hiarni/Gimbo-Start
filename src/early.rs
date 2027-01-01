@@ -185,12 +185,57 @@ pub fn wanted() {
 fn settings_there() -> bool {
     !crate::cfg::away(&util::home_dir())
 }
-/// Started with Windows: waits for the drive of the settings, two minutes at most.
-pub fn wait() {
-    let t = std::time::Instant::now();
-    while !settings_there() && t.elapsed().as_secs() < 120 {
-        unsafe { Sleep(250) };
+#[derive(PartialEq, Debug)]
+enum Waited {
+    Ready,
+    TooLong,
+    /// a setup or `--quit` wants it gone
+    Leave,
+}
+/// Meanwhile the setup sees the mutex (it finds no window yet, and the file is in use), and `leave`
+/// ends the waiting.
+fn hold_on(ready: impl Fn() -> bool, every: u32, most: u64, tail: &str) -> Waited {
+    unsafe {
+        let here = CreateMutexW(None, false, PCWSTR(util::wide(&format!(r"Local\GimboStart-Wait{tail}")).as_ptr()));
+        let go = CreateEventW(None, true, false, PCWSTR(util::wide(&format!(r"Local\GimboStart-Leave{tail}")).as_ptr()));
+        let t = std::time::Instant::now();
+        let r = loop {
+            if ready() {
+                break Waited::Ready;
+            }
+            if t.elapsed().as_secs() >= most {
+                break Waited::TooLong;
+            }
+            match &go {
+                Ok(e) if WaitForSingleObject(*e, every) == WAIT_OBJECT_0 => break Waited::Leave,
+                Ok(_) => {}
+                Err(_) => Sleep(every),
+            }
+        };
+        for h in [here, go].into_iter().flatten() {
+            let _ = CloseHandle(h);
+        }
+        r
     }
+}
+/// Ends the copies that are still waiting.
+pub fn leave() {
+    leave_at(tail());
+}
+fn leave_at(tail: &str) {
+    unsafe {
+        if let Ok(e) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(util::wide(&format!(r"Local\GimboStart-Leave{tail}")).as_ptr())) {
+            let _ = SetEvent(e);
+            let _ = CloseHandle(e);
+        }
+    }
+}
+fn tail() -> &'static str {
+    if std::env::var_os("GIMBO_START_HOME").is_some() { "-test" } else { "" }
+}
+/// Started with Windows: waits for the drive of the settings, two minutes at most. false: it is to end.
+pub fn wait() -> bool {
+    settings_there() || hold_on(settings_there, 250, 120, tail()) != Waited::Leave
 }
 
 /// Started by the task: waits for the taskbar and starts the program itself.
@@ -199,16 +244,12 @@ pub fn run() {
         return;
     }
     // (two minutes: the task is ended after five)
-    let t = std::time::Instant::now();
-    while t.elapsed().as_secs() < 120 {
-        if unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_ok() && settings_there() {
-            // if not, Windows' list starts it in a moment
-            if let Err(e) = by_explorer(&format!("\"{}\" --autostart", util::exe_path().display())) {
-                util::log(&format!("early start: {e}"));
-            }
-            return;
+    let ready = || unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_ok() && settings_there();
+    if hold_on(ready, 50, 120, tail()) == Waited::Ready {
+        // if not, Windows' list starts it in a moment
+        if let Err(e) = by_explorer(&format!("\"{}\" --autostart", util::exe_path().display())) {
+            util::log(&format!("early start: {e}"));
         }
-        unsafe { Sleep(50) };
     }
 }
 
@@ -233,6 +274,28 @@ mod tests {
         assert_eq!((later(59), later(61)), (Todo::Nothing, Todo::Write));
         let x = x.replace("EndBoundary", "Nichts");
         assert_eq!(todo(true, Some(&x), r"C:\A & B\GimboStart.exe"), Todo::Write);
+    }
+    #[test]
+    fn a_waiting_copy_can_be_ended() {
+        let tail = format!("-T{}", std::process::id());
+        assert_eq!(hold_on(|| true, 10, 5, &tail), Waited::Ready);
+        assert_eq!(hold_on(|| false, 10, 0, &tail), Waited::TooLong);
+        let t = tail.clone();
+        let w = std::thread::spawn(move || hold_on(|| false, 20_000, 30, &t));
+        let seen = || unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(util::wide(&format!(r"Local\GimboStart-Wait{tail}")).as_ptr())).map(|h| CloseHandle(h)).is_ok() };
+        let t = std::time::Instant::now();
+        // (the setup sees it, and it goes at once when told)
+        let mut was = false;
+        while !w.is_finished() && t.elapsed().as_secs() < 15 {
+            was |= seen();
+            if was {
+                leave_at(&tail);
+            }
+            unsafe { Sleep(5) };
+        }
+        assert!(was && w.is_finished());
+        assert_eq!(w.join().unwrap(), Waited::Leave);
+        assert!(!seen());
     }
     #[test]
     fn moments() {
