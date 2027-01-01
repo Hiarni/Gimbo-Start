@@ -291,7 +291,8 @@ unsafe extern "system" fn came(_: windows::Win32::UI::Accessibility::HWINEVENTHO
         hot(w);
     }
 }
-/// Closes Windows' Start menu, and looks a few times whether it is gone.
+/// Closes Windows' Start menu, and looks a few times whether it is gone. (A key that arrives before it is
+/// ready gets lost: the sooner the next one, the less is seen of it.)
 fn close() {
     unsafe {
         // not our own menu, should that be in front by now
@@ -299,7 +300,7 @@ fn close() {
             send(&[(VK_ESCAPE, false), (VK_ESCAPE, true)]);
         }
         let t = CLOSING.get().0;
-        CLOSING.set((SetTimer(None, t, 60, None), 0));
+        CLOSING.set((SetTimer(None, t, 20, None), 0));
     }
 }
 fn closing(id: usize) {
@@ -307,7 +308,7 @@ fn closing(id: usize) {
     if is_start(&front_program()) {
         send(&[(VK_ESCAPE, false), (VK_ESCAPE, true)]);
     }
-    if n < 6 {
+    if n < 18 {
         CLOSING.set((id, n));
     } else {
         let _ = unsafe { KillTimer(None, id) };
@@ -414,6 +415,12 @@ pub fn follow(start: bool, more: bool, round: isize) -> Option<bool> {
 pub fn new_press(last: Option<(bool, u128)>, early: bool) -> bool {
     // told early it is a press of its own, unless the other message was faster
     last.is_none_or(|(was, ms)| ms > 400 || was && early)
+}
+/// Our menu lost the focus. `ms`: how long ago it was opened in place of Windows' own. That one, closing,
+/// gives the focus back to the program that had it, and does so twice: nobody meant to leave our menu.
+/// `click`: a mouse button is down, so somebody did.
+pub fn given_back(ms: Option<u128>, click: bool) -> bool {
+    !click && ms.is_some_and(|ms| ms < 700)
 }
 /// Opens Windows' own Start menu.
 pub fn open_native() {
@@ -580,6 +587,11 @@ mod tests {
         // not for ever
         assert_eq!(follow(true, true, 10), Some(true));
         assert_eq!(follow(false, true, 10), Some(false));
+    }
+    #[test]
+    fn focus_given_back_is_no_click_elsewhere() {
+        assert!(given_back(Some(0), false) && given_back(Some(120), false));
+        assert!(!given_back(Some(120), true) && !given_back(Some(900), false) && !given_back(None, false));
     }
     #[test]
     fn our_own_rights_are_not_above_us() {

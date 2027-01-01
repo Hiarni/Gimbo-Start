@@ -240,6 +240,8 @@ pub struct App {
     /// how often Windows' own menu was looked for without being in front yet
     native: isize,
     told: Option<(bool, Instant)>,
+    /// when the menu opened in place of Windows' own
+    instead: Option<Instant>,
     /// the screen to open on, when what was in front there no longer is
     screen: Option<isize>,
     fresh: bool,
@@ -328,6 +330,7 @@ impl App {
             tries: 0,
             native: 0,
             told: None,
+            instead: None,
             screen: None,
             cfg,
         })
@@ -1506,7 +1509,12 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 let on = loword(w.0 as isize) != 0;
                 peek(|a| a.active = on);
                 if !on {
-                    hide();
+                    let click = !cfg!(test) && [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0);
+                    if peek(|a| a.menu.shown && hook::given_back(a.instead.map(|t| t.elapsed().as_millis()), click)) == Some(true) {
+                        hurry();
+                    } else {
+                        hide();
+                    }
                 }
             }
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
@@ -1632,6 +1640,11 @@ fn slide(h: HWND) {
     }
 }
 
+/// The menu was opened in place of Windows' own.
+fn in_place() {
+    peek(|a| a.instead = a.menu.shown.then(Instant::now));
+    hurry();
+}
 /// Windows' own menu is closing: only while it does, the focus is free to be taken. So the open menu
 /// asks for it often for a while.
 fn hurry() {
@@ -1758,7 +1771,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                         // 2: over a game, asked before Windows' menu took its screen
                         if peek(|a| !a.just_opened() && (w.0 == 1 || a.menu.shown || !a.cfg.quiet_fullscreen)) == Some(true) {
                             toggle(None);
-                            hurry();
+                            in_place();
                         }
                         peek(|a| {
                             a.screen = None;
@@ -1778,7 +1791,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                             hook::renew();
                             if peek(|a| hook::new_press(a.told(), false)) == Some(true) {
                                 toggle(None);
-                                hurry();
+                                in_place();
                                 peek(|a| a.told = Some((false, Instant::now())));
                             }
                         }
@@ -2143,6 +2156,28 @@ mod tests {
         peek(|a| a.told = Some((false, Instant::now())));
         send(2, 77);
         assert_eq!(state(), (false, None, Some(false)));
+        take();
+    }
+    /// Windows gives the focus back to the program in front, twice: the menu that just opened stays.
+    #[test]
+    fn focus_given_back_leaves_the_menu_open() {
+        let mut a = demo(0);
+        a.menu.shown = true;
+        put(a);
+        let lose = || unsafe { menu_proc(HWND::default(), WM_ACTIVATE, WPARAM(0), LPARAM(0)) };
+        let shown = || peek(|a| a.menu.shown) == Some(true);
+        in_place();
+        lose();
+        lose();
+        assert!(shown() && peek(|a| a.tries) == Some(-30));
+        // later it is somebody who went elsewhere
+        peek(|a| a.instead = Instant::now().checked_sub(std::time::Duration::from_secs(2)));
+        lose();
+        assert!(!shown());
+        // opened in the usual way: at once
+        peek(|a| (a.menu.shown, a.instead) = (true, None));
+        lose();
+        assert!(!shown());
         take();
     }
     #[test]
