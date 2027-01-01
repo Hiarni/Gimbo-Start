@@ -202,6 +202,8 @@ thread_local! {
     static BLIND: std::cell::RefCell<Blind> = Default::default();
     /// are the hot keys on, and did Windows take those for the Windows key alone?
     static HOT: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+    /// had the last program in front more rights?
+    static HIGH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// timer and round of closing Windows' menu
     static CLOSING: std::cell::Cell<(usize, u32)> = const { std::cell::Cell::new((0, 0)) };
 }
@@ -241,7 +243,16 @@ fn above(w: HWND) -> bool {
 /// The hot keys only while they are needed: a hot key keeps the Windows key from the program in front.
 fn hot(front: HWND) {
     let was = HOT.get().0;
-    let on = WIN_KEY.load(Relaxed) && needed(was, || above(front), || matches!(crate::taskbar::class(front).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"));
+    let what = if front.is_invalid() || front.0 as isize == OWN.load(Relaxed) || is_start(&front_of(front)) {
+        What::Menu
+    } else if matches!(crate::taskbar::class(front).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+        What::Bar
+    } else {
+        What::Program(above(front))
+    };
+    let (need, high) = needed(what, HIGH.get());
+    HIGH.set(high);
+    let on = WIN_KEY.load(Relaxed) && need;
     if was == on {
         return;
     }
@@ -256,9 +267,22 @@ fn hot(front: HWND) {
     }
     HOT.set((on, all));
 }
-/// The taskbar does not tell: coming from a program with more rights the hook may still hear nothing there.
-fn needed(was: bool, above: impl Fn() -> bool, bar: impl Fn() -> bool) -> bool {
-    above() || was && bar()
+#[derive(Clone, Copy)]
+enum What {
+    /// ours or Windows', or nobody
+    Menu,
+    Bar,
+    /// has it more rights?
+    Program(bool),
+}
+/// Are the hot keys needed, and had the last program more rights? At the taskbar that one counts: coming
+/// from it the hook still hears nothing there.
+fn needed(what: What, high: bool) -> (bool, bool) {
+    match what {
+        What::Menu => (false, high),
+        What::Bar => (high, high),
+        What::Program(h) => (h, h),
+    }
 }
 /// The Windows key went down and the hook did not hear it.
 fn pressed(id: usize) {
@@ -515,11 +539,12 @@ pub fn watch_native(old: Option<(IAppVisibility, u32)>) -> Option<(IAppVisibilit
 
 /// Program file of the window in front, lower case.
 pub fn front_program() -> String {
-    unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
-        program(pid)
-    }
+    front_of(unsafe { GetForegroundWindow() })
+}
+fn front_of(w: HWND) -> String {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(w, Some(&mut pid)) };
+    program(pid)
 }
 pub fn program(pid: u32) -> String {
     use windows::Win32::System::Threading::*;
@@ -667,9 +692,14 @@ mod tests {
     }
     #[test]
     fn the_taskbar_keeps_the_hot_keys() {
-        for (was, above, bar, want) in [(true, false, true, true), (false, false, true, false), (true, false, false, false), (false, true, false, true)] {
-            assert!(needed(was, || above, || bar) == want);
-        }
+        use What::*;
+        let run = |v: &[What]| {
+            let mut high = false;
+            v.iter().map(|w| { let (on, h) = needed(*w, high); high = h; on }).collect::<Vec<_>>()
+        };
+        // as recorded: cmd, taskbar, the key opens Windows' menu, taskbar again, the key once more
+        assert_eq!(run(&[Program(true), Bar, Menu, Bar, Menu, Bar]), [true, true, false, true, false, true]);
+        assert_eq!(run(&[Program(true), Program(false), Bar, Menu, Bar]), [true, false, false, false, false]);
     }
     #[test]
     fn our_own_rights_are_not_above_us() {
