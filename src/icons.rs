@@ -31,8 +31,12 @@ struct Queue {
 enum Got {
     Icon(Img),
     Nothing,
-    /// only ahead: what the shortcut leads to is not there (yet), so there is no right icon either
+    /// what the shortcut leads to is not there (yet): only an icon for the meantime
+    Stand(Option<Img>),
+    /// the same, fetched ahead: nobody needs one yet
     Later,
+    /// the shortcut leads into the network: a matter for the other queue
+    Far,
 }
 
 pub struct Icons {
@@ -80,7 +84,10 @@ impl Icons {
     }
 
     fn ask(&mut self, k: Key, ahead: bool) {
-        let n = util::is_remote(&util::expand(k.0.strip_prefix(PICTURE).unwrap_or(&k.0))) as usize;
+        let n = far(&k.0) as usize;
+        self.ask_in(k, ahead, n);
+    }
+    fn ask_in(&mut self, k: Key, ahead: bool, n: usize) {
         self.old.remove(&k);
         if !ahead {
             self.wanted.insert(k.clone());
@@ -148,13 +155,23 @@ impl Icons {
                 Got::Icon(i) => {
                     self.have.insert(k, Some(Arc::new(i)));
                 }
+                Got::Far => {
+                    self.ask_in(k, false, 1);
+                    continue;
+                }
+                Got::Stand(i) if wanted => {
+                    if !self.have.get(&k).is_some_and(|i| i.is_some()) {
+                        self.have.insert(k.clone(), i.map(Arc::new));
+                    }
+                    self.kept.insert(k);
+                }
                 Got::Later if wanted => {
                     self.ask(k, false);
                     continue;
                 }
                 Got::Nothing if wanted => {
                     // a computer that is off says nothing about the icon
-                    if self.have.get(&k).is_some_and(|i| i.is_some()) && util::is_remote(&util::expand(&k.0)) {
+                    if self.have.get(&k).is_some_and(|i| i.is_some()) && far(&k.0) {
                         self.kept.insert(k);
                     } else {
                         self.have.insert(k, None);
@@ -188,6 +205,14 @@ impl Icons {
     /// The menu gets another size.
     pub fn new_sizes(&mut self) {
         self.sizes.clear();
+        for q in &self.q {
+            for k in q.0.lock().unwrap().ahead.drain(..) {
+                self.asked.remove(&k);
+                if self.have.contains_key(&k) {
+                    self.old.insert(k);
+                }
+            }
+        }
     }
     /// Drops the sizes only the preview in the settings needed.
     pub fn drop_sizes(&mut self) {
@@ -230,7 +255,7 @@ impl Icons {
                         g.idle -= 1;
                     }
                 };
-                let i = if ahead && !leads_on(&k.0) { Got::Later } else { load(&k.0, k.1).map_or(Got::Nothing, Got::Icon) };
+                let i = fetch(&k.0, k.1, ahead, n == 1);
                 let tell = {
                     let mut g = q.0.lock().unwrap();
                     g.done.push((k, i));
@@ -261,16 +286,40 @@ pub fn own(file: &str) -> String {
     let e = file.rsplit('.').next().unwrap_or_default().to_lowercase();
     if ["png", "jpg", "jpeg", "bmp"].contains(&e.as_str()) { format!("{PICTURE}{file}") } else { file.into() }
 }
-/// Is there what a shortcut leads to, on this PC? (Without it the shell gives the icon of an empty sheet.)
-fn leads_on(target: &str) -> bool {
+/// Does the key lead into the network?
+fn far(key: &str) -> bool {
+    util::is_remote(&util::expand(key.strip_prefix(PICTURE).unwrap_or(key)))
+}
+/// `net`: on the thread that may wait for the network.
+fn fetch(target: &str, px: u32, ahead: bool, net: bool) -> Got {
+    match leads(target, net) {
+        Leads::On => load(target, px).map_or(Got::Nothing, Got::Icon),
+        _ if ahead => Got::Later,
+        Leads::Nowhere => Got::Stand(load(target, px)),
+        Leads::Far => Got::Far,
+    }
+}
+#[derive(PartialEq, Debug)]
+enum Leads {
+    On,
+    Nowhere,
+    Far,
+}
+/// Is there what a shortcut leads to? (Without it the shell gives the icon of an empty sheet.)
+fn leads(target: &str, net: bool) -> Leads {
     if !target.to_ascii_lowercase().ends_with(".lnk") {
-        return true;
+        return Leads::On;
     }
     // (those that lead to no file, but into the shell, are asked as usual)
-    apps::resolve(target).is_none_or(|t| {
-        let t = util::expand(&t);
-        !util::is_remote(&t) && std::path::Path::new(&t).exists()
-    })
+    let Some(t) = apps::resolve(target) else { return Leads::On };
+    let t = util::expand(&t);
+    if !net && util::is_remote(&t) {
+        return Leads::Far;
+    }
+    match std::fs::metadata(&t) {
+        Err(e) if e.kind() != std::io::ErrorKind::PermissionDenied => Leads::Nowhere,
+        _ => Leads::On,
+    }
 }
 const PICTURE: &str = "picture|";
 /// Most of the time goes into waiting for the shell: several at once take a third of it.
@@ -454,10 +503,66 @@ mod tests {
         all(&mut i);
         assert!(i.missing(nix, 24));
     }
+    /// A shortcut whose target is not there yet: its icon is one for the meantime, and never takes the
+    /// place of a right one.
+    #[test]
+    fn a_shortcut_that_leads_nowhere_yet() {
+        std::thread::spawn(|| {
+            use super::*;
+            use windows::Win32::System::Com::*;
+            use windows::core::PCWSTR;
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
+            let d = std::env::temp_dir().join(format!("gimbo-start-leads-{}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            let link = |name: &str, to: &str| {
+                let p = d.join(name).to_string_lossy().into_owned();
+                unsafe {
+                    let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+                    l.SetPath(PCWSTR(util::wide(to).as_ptr())).unwrap();
+                    l.cast::<IPersistFile>().unwrap().Save(PCWSTR(util::wide(&p).as_ptr()), true).unwrap();
+                }
+                p
+            };
+            let (on, no) = (link("a.lnk", r"C:\Windows\explorer.exe"), link("b.lnk", r"C:\gibt es nicht\x.exe"));
+            assert_eq!((leads(&on, false), leads(&no, false), leads("Fam!App", false)), (Leads::On, Leads::Nowhere, Leads::On));
+            assert!(matches!(fetch(&no, 24, true, false), Got::Later) && matches!(fetch(&no, 24, false, false), Got::Stand(_)));
+            let mut i = Icons::new(HWND(1 as *mut _), 0);
+            let k = (no.clone(), 24);
+            i.get(&no, 24);
+            all(&mut i);
+            i.trim(|_| true);
+            assert!(i.old.contains(&k) || !i.have.contains_key(&k));
+            let good = Arc::new(Img::new(1, 1, vec![0]));
+            i.have.insert(k.clone(), Some(good.clone()));
+            i.renew();
+            i.get(&no, 24);
+            all(&mut i);
+            assert!(Arc::ptr_eq(i.have[&k].as_ref().unwrap(), &good) && !i.old.contains(&k));
+            i.trim(|_| true);
+            assert!(i.old.contains(&k));
+            let _ = std::fs::remove_dir_all(&d);
+        })
+        .join()
+        .unwrap();
+    }
+    #[test]
+    fn another_size_drops_what_waits_for_the_old_one() {
+        use super::*;
+        let mut i = Icons::new(HWND(1 as *mut _), 0);
+        let names: Vec<String> = (0..50).map(|n| format!(r"C:\gibt es nicht\{n}.exe")).collect();
+        // (nobody fetches: what waits stays as it is)
+        i.q[0].0.lock().unwrap().workers = WORKERS;
+        i.ahead(names.iter().map(|n| n.as_str()), 24);
+        i.get(&names[3], 24);
+        i.new_sizes();
+        assert_eq!(i.asked.iter().collect::<Vec<_>>(), [&(names[3].clone(), 24)]);
+        i.ahead(names.iter().map(|n| n.as_str()), 32);
+        assert!(i.q[0].0.lock().unwrap().ahead.iter().all(|k| k.1 == 32) && i.asked.len() == 51);
+    }
     #[test]
     fn a_computer_that_is_off_keeps_its_icon() {
         use super::*;
-        for (n, stays) in [(r"\\gibt-es-nicht\x\a.exe", true), (r"C:\gibt es nicht\a.exe", false)] {
+        for (n, stays) in [(r"\\gibt-es-nicht\x\a.exe", true), (r"picture|\\gibt-es-nicht\x\a.png", true), (r"C:\gibt es nicht\a.exe", false)] {
             let mut i = Icons::new(HWND(1 as *mut _), 0);
             let k = (n.to_string(), 24);
             i.have.insert(k.clone(), Some(Arc::new(Img::new(1, 1, vec![0]))));

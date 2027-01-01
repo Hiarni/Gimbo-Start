@@ -153,6 +153,8 @@ pub enum Fx {
 #[derive(Default, Clone)]
 pub struct User {
     pub name: String,
+    /// the full one, not that for signing in
+    pub full: bool,
     pub picture: Option<Arc<Img>>,
     /// the same at the size drawn last
     pub small: Option<Arc<Img>>,
@@ -217,6 +219,7 @@ pub struct App {
     got_button: Coming,
     asked_button: bool,
     got_user: Arc<Mutex<Option<User>>>,
+    user_tries: (u32, Option<Instant>),
     asked_user: bool,
     pub user: User,
     pub demo: bool,
@@ -241,8 +244,8 @@ pub struct App {
     /// how often Windows' own menu was looked for without being in front yet
     native: isize,
     told: Option<(bool, Instant)>,
-    /// when the menu opened in place of Windows' own, over which window, and where the mouse was
-    instead: Option<(Instant, isize, POINT)>,
+    /// when the menu opened in place of Windows' own, over which window, and whether the mouse was there
+    instead: Option<(Instant, isize, bool)>,
     /// how much larger than 100 % the screen was the menu opened on last
     dpi: Option<f32>,
     /// the shell told of changes: a program may have a new icon
@@ -318,6 +321,7 @@ impl App {
             got_button: Default::default(),
             asked_button: false,
             got_user: Default::default(),
+            user_tries: (0, None),
             asked_user: false,
             short_scans: 0,
             user: User { name: std::env::var("USERNAME").unwrap_or_default(), ..Default::default() },
@@ -936,9 +940,13 @@ impl App {
             *slot.lock().unwrap() = Some(r);
             post(h, WM_LIST, 0);
         });
-        // on its own: it may ask the network
+        self.ask_user();
+    }
+    /// On its own thread: it may ask the network.
+    fn ask_user(&mut self) {
+        self.user_tries = (self.user_tries.0 + 1, Some(Instant::now()));
         if !std::mem::replace(&mut self.asked_user, true) {
-            let slot = self.got_user.clone();
+            let (slot, h) = (self.got_user.clone(), self.main.0 as isize);
             util::spawn_com("user", move || {
                 *slot.lock().unwrap() = Some(crate::user::read());
                 post(h, WM_ICONS, 0);
@@ -979,6 +987,10 @@ impl App {
             if self.fresh && !again && self.cfg.pins.is_empty() {
                 self.first_pins();
             }
+        }
+        // a Start menu folder in the network can be read: now it can be watched without waiting
+        if whole && !self.demo && !FOLDERS_READ.swap(true, Relaxed) {
+            unsafe { SetTimer(Some(self.main), T_ENLIST, 50, None) };
         }
         self.fresh &= again;
         if !again && !self.cfg.first_done {
@@ -1270,6 +1282,11 @@ pub fn show(tray: Option<isize>, view: View) {
             a.dpi = Some(ui::dpi_scale(m));
             a.icons.again();
             a.instead = None;
+            // right after signing in the company may not have told it (many accounts have none)
+            let (n, t) = a.user_tries;
+            if !a.demo && !a.user.full && n < 10 && t.is_some_and(|t| t.elapsed().as_secs() > 60) {
+                a.ask_user();
+            }
             a.menu.limit = (work.bottom - work.top) as f32 / k - 2.0 * a.cfg.gap as f32 - 4.0;
             // where it was left, if wanted
             a.menu.view = if view == View::Home && a.cfg.last_view && a.usage.all { View::All } else { view };
@@ -1659,10 +1676,18 @@ fn slide(h: HWND) {
 
 /// The menu was opened in place of Windows' own.
 fn in_place() {
-    let mut p = POINT::default();
-    let _ = unsafe { GetCursorPos(&mut p) };
-    peek(|a| a.instead = a.menu.shown.then(|| (Instant::now(), hook::under(), p)));
+    let u = hook::under();
+    let on = at_mouse().0 as isize == u;
+    peek(|a| a.instead = a.menu.shown.then(|| (Instant::now(), u, on)));
     hurry();
+}
+/// The window the mouse is over.
+fn at_mouse() -> HWND {
+    unsafe {
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        GetAncestor(WindowFromPoint(p), GA_ROOT)
+    }
 }
 /// Windows' menu tells that it is open: still because of the press our menu opened for?
 fn just_in_place() -> bool {
@@ -1675,18 +1700,14 @@ fn still_ours() -> bool {
     let to = if cfg!(test) { hook::Front::Before } else { hook::front(under) };
     hook::given_back(Some(ms), !cfg!(test) && went(ms, was), to)
 }
-/// Is somebody clicking, or opening Windows' search? A program with administrator rights in front keeps
-/// the mouse buttons to itself: there it is a click when the mouse was moved onto it.
-fn went(ms: u128, was: POINT) -> bool {
+/// Is somebody clicking, or opening Windows' search?
+fn went(ms: u128, was: bool) -> bool {
     unsafe {
         let down = |k: &[VIRTUAL_KEY]| k.iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0);
         if down(&[VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]) || down(&[VK_LWIN, VK_RWIN]) && down(&[VK_S, VK_Q]) {
             return true;
         }
-        let mut p = POINT::default();
-        let _ = GetCursorPos(&mut p);
-        // (Windows gives the focus back much sooner)
-        ms > 300 && p != was && GetAncestor(WindowFromPoint(p), GA_ROOT) == GetForegroundWindow()
+        hook::clicked_unseen(ms, was, at_mouse() == GetForegroundWindow())
     }
 }
 /// Windows' own menu is closing: only while it does, the focus is free to be taken. So the open menu
@@ -2054,6 +2075,8 @@ fn enlist(h: HWND, anew: bool) {
         native: Option<(windows::Win32::UI::Shell::IAppVisibility, u32)>,
         locked: bool,
         shell: bool,
+        /// but for folders in the network
+        near: bool,
         tries: u32,
     }
     thread_local!(static ASKED: RefCell<Asked> = RefCell::default());
@@ -2067,9 +2090,11 @@ fn enlist(h: HWND, anew: bool) {
     if !a.locked {
         a.locked = unsafe { WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION) }.is_ok();
     }
-    if !a.shell {
-        a.shell = unsafe { watch_shell(h) };
-        if a.shell && a.tries > 0 {
+    let read = FOLDERS_READ.load(Relaxed);
+    if !a.shell || a.near && read {
+        let late = a.tries > 0 && !a.shell;
+        (a.shell, a.near) = unsafe { watch_shell(h, read) };
+        if a.shell && late {
             // what happened until now was not told
             unsafe { SetTimer(Some(h), T_SCAN, 2500, None) };
         }
@@ -2077,27 +2102,41 @@ fn enlist(h: HWND, anew: bool) {
     let all = a.shell && a.locked && a.native.is_some();
     a.tries += 1;
     unsafe {
-        if all || a.tries > 60 {
+        if all || a.tries > 8 {
             if !all {
                 util::log(&format!("not told by the shell: programs {}, locking {}, menu {}", a.shell, a.locked, a.native.is_some()));
             }
             let _ = KillTimer(Some(h), T_ENLIST);
         } else {
-            SetTimer(Some(h), T_ENLIST, 5000, None);
+            SetTimer(Some(h), T_ENLIST, 5000 << (a.tries - 1).min(4), None);
         }
     }
     ASKED.set(a);
 }
 
-/// Asks to be told when programs are installed or removed. False: not for all of the places.
-unsafe fn watch_shell(h: HWND) -> bool {
+static FOLDERS_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Asks to be told when programs are installed or removed: whether that worked for all of the places, and
+/// whether one in the network was left out (`far`: it answers).
+unsafe fn watch_shell(h: HWND, far: bool) -> (bool, bool) {
     thread_local!(static ASKED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) });
     unsafe {
         for id in ASKED.with(|v| v.take()) {
             let _ = SHChangeNotifyDeregister(id);
         }
-        let names: Vec<String> = apps::menu_folders().into_iter().map(|p| p.to_string_lossy().into_owned()).chain(["shell:AppsFolder".to_string()]).collect();
-        let mut all = names.len() == 3;
+        let (mut all, mut near) = (true, false);
+        let mut names = vec!["shell:AppsFolder".to_string()];
+        for p in apps::menu_folders_to_be() {
+            let Some(p) = p else {
+                all = false;
+                continue;
+            };
+            let s = p.to_string_lossy().into_owned();
+            if util::is_remote(&s) && !far {
+                near = true;
+            } else if util::is_remote(&s) || p.exists() || crate::cfg::away(&p) {
+                names.push(s);
+            }
+        }
         for n in names {
             let w = util::wide(&n);
             let mut id = std::ptr::null_mut();
@@ -2115,7 +2154,7 @@ unsafe fn watch_shell(h: HWND) -> bool {
             }
             all &= ASKED.with(|v| v.borrow().len()) > before;
         }
-        all
+        (all, near)
     }
 }
 
@@ -2166,6 +2205,7 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
         let mut a = App::new(h, l)?;
         (a.menu.h, a.popup.h) = windows_of_app(h)?;
         a.peek.h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GimboStartPeek"), w!(""), WS_POPUP, 0, 0, 10, 10, Some(a.menu.h), None, None, None)?;
+        hook::OWN.store(a.menu.h.0 as isize, Relaxed);
         a.apply();
         a.bar = Some(Taskbar::start(a.look(), h, WM_CLICK));
         if fresh {
@@ -2305,13 +2345,13 @@ mod tests {
         lose();
         assert!(shown() && peek(|a| a.tries) == Some(-30));
         // on a busy PC Windows' menu tells of it late: still the same press
-        let ago = |ms| peek(|a| a.instead = Instant::now().checked_sub(std::time::Duration::from_millis(ms)).map(|t| (t, 0, POINT::default())));
+        let ago = |ms| peek(|a| a.instead = Instant::now().checked_sub(std::time::Duration::from_millis(ms)).map(|t| (t, 0, false)));
         ago(600);
         assert!(just_in_place());
         ago(1200);
         assert!(!just_in_place());
         // later it is somebody who went elsewhere
-        peek(|a| a.instead = Instant::now().checked_sub(std::time::Duration::from_secs(2)).map(|t| (t, 0, POINT::default())));
+        peek(|a| a.instead = Instant::now().checked_sub(std::time::Duration::from_secs(2)).map(|t| (t, 0, false)));
         lose();
         assert!(!shown());
         // opened in the usual way: at once

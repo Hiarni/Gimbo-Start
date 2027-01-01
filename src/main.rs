@@ -92,6 +92,9 @@ fn main() {
             }
         }
     }
+    if has("--autostart") {
+        early::wait();
+    }
     unsafe {
         // one per user session; a second home folder (tests) counts as another program
         let name = match std::env::var_os("GIMBO_START_HOME") {

@@ -73,6 +73,11 @@ pub fn menu_folders() -> Vec<PathBuf> {
     [FOLDERID_Programs, FOLDERID_CommonPrograms].iter().filter_map(util::known_folder).collect()
 }
 
+/// The same, there or not. None: Windows does not tell.
+pub fn menu_folders_to_be() -> [Option<PathBuf>; 2] {
+    [FOLDERID_Programs, FOLDERID_CommonPrograms].each_ref().map(util::folder_to_be)
+}
+
 /// An entry of the Start menu that is only a shortcut: nothing but this may be deleted.
 pub fn is_link(path: &str) -> bool {
     link_in(path, &menu_folders())
@@ -149,7 +154,7 @@ fn walk(dir: &Path, folder: &str, depth: u32, out: &mut Vec<App>) -> std::io::Re
 /// The programs, and whether that is all: right after signing in the shell may not be ready yet.
 pub fn scan() -> (Vec<App>, bool) {
     let mut out = Vec::new();
-    let read = walk_all(&[FOLDERID_Programs, FOLDERID_CommonPrograms].each_ref().map(util::folder_to_be), &mut out);
+    let read = walk_all(&menu_folders_to_be(), &mut out);
     // names → app id, and the packaged apps themselves
     let mut ids: HashMap<String, String> = HashMap::new();
     let mut packaged = Vec::new();

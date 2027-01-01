@@ -21,7 +21,9 @@ use crate::util;
 pub const MAGIC: usize = 0x4742_5354;
 
 static MAIN: AtomicIsize = AtomicIsize::new(0);
-/// the window in front last that is neither ours nor Windows' Start menu
+/// our menu
+pub static OWN: AtomicIsize = AtomicIsize::new(0);
+/// the window in front last that is neither our menu nor Windows'
 static UNDER: AtomicIsize = AtomicIsize::new(0);
 static MSG_TOGGLE: AtomicIsize = AtomicIsize::new(0);
 static MSG_NATIVE: AtomicIsize = AtomicIsize::new(0);
@@ -276,7 +278,7 @@ unsafe extern "system" fn came(_: windows::Win32::UI::Accessibility::HWINEVENTHO
         let mut pid = 0;
         GetWindowThreadProcessId(w, Some(&mut pid));
         let host = is_start(&program(pid));
-        if !host && pid != std::process::id() {
+        if !host && w.0 as isize != OWN.load(Relaxed) {
             UNDER.store(w.0 as isize, Relaxed);
         }
         let held = [VK_LWIN, VK_RWIN, VK_S, VK_Q, VK_LBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0);
@@ -433,6 +435,12 @@ pub enum Front {
     /// Windows' menu, the program our menu opened over, or nobody
     Before,
     Other,
+}
+/// A program with administrator rights in front keeps the mouse buttons to itself: there it is a click
+/// when the mouse was moved onto it. (It was over it before: no telling. Windows gives the focus back much
+/// sooner.) `before`, `now`: is the mouse over that program?
+pub fn clicked_unseen(ms: u128, before: bool, now: bool) -> bool {
+    ms > 300 && !before && now
 }
 /// The window our menu is opened over.
 pub fn under() -> isize {
@@ -619,6 +627,8 @@ mod tests {
         assert!(!given_back(Some(120), true, Before) && !given_back(Some(900), false, Before) && !given_back(None, false, Before));
         // another window: switched to
         assert!(!given_back(Some(120), false, Other));
+        assert!(clicked_unseen(400, false, true));
+        assert!(!clicked_unseen(400, true, true) && !clicked_unseen(100, false, true) && !clicked_unseen(400, false, false));
     }
     #[test]
     fn our_own_rights_are_not_above_us() {

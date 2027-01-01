@@ -17,8 +17,8 @@ use crate::util;
 /// asked for until it is known.
 pub fn read() -> User {
     static NAME: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-    let name = known(&mut NAME.lock().unwrap(), full_name).unwrap_or_else(|| std::env::var("USERNAME").unwrap_or_default());
-    User { name, picture: picture().map(Arc::new), small: None }
+    let name = known(&mut NAME.lock().unwrap(), full_name);
+    User { full: name.is_some(), name: name.unwrap_or_else(|| std::env::var("USERNAME").unwrap_or_default()), picture: picture().map(Arc::new), small: None }
 }
 /// Right after signing in the company may not answer yet: that is not kept.
 fn known(have: &mut Option<String>, ask: impl Fn() -> String) -> Option<String> {
