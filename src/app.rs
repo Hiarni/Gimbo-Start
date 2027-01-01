@@ -244,7 +244,7 @@ pub struct App {
     tries: i32,
     /// how often Windows' own menu was looked for without being in front yet
     native: isize,
-    told: Option<(bool, Instant)>,
+    told: Option<(bool, u64)>,
     /// when the menu opened in place of Windows' own, over which window, and whether the mouse was there
     instead: Option<(Instant, isize, bool)>,
     /// how much larger than 100 % the screen was the menu opened on last
@@ -402,7 +402,7 @@ impl App {
     }
     /// Which message about Windows' own menu was followed last, and how long ago.
     fn told(&self) -> Option<(bool, u128)> {
-        self.told.map(|(e, t)| (e, t.elapsed().as_millis()))
+        self.told.map(|(e, t)| (e, hook::ticks().saturating_sub(t) as u128))
     }
     /// The menu opened by itself a moment ago: a click or key on its way then is not meant to close it.
     fn just_opened(&self) -> bool {
@@ -1634,7 +1634,7 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             // no beep for Alt and a digit
             WM_SYSCHAR if (0x30..=0x39).contains(&w.0) => {}
             WM_CHAR => {
-                with(|a| if !a.popup.shown { a.menu_char(w.0 as u16) });
+                with(|a| if a.menu.shown && !a.popup.shown { a.menu_char(w.0 as u16) });
             }
             WM_TIMER => match w.0 {
                 T_AGAIN => {
@@ -1817,6 +1817,9 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 if peek(|a| a.just_opened()) != Some(true) {
                     toggle(None);
                 }
+                if peek(|a| a.menu.shown) != Some(true) {
+                    hook::done();
+                }
             }
             WM_CLICK => click(w.0, l.0),
             WM_HOTKEY => {
@@ -1843,7 +1846,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                     // the key was pressed over a program with administrator rights; Windows' menu is
                     // closed already
                     let _ = KillTimer(Some(h), T_NATIVE);
-                    if peek(|a| hook::new_press(a.told(), true)) == Some(true) {
+                    if peek(|a| hook::new_press(a.told(), true) || a.told.is_some_and(|(_, t)| hook::pressed_since(t))) == Some(true) {
                         peek(|a| a.screen = Some(l.0));
                         // 2: over a game, asked before Windows' menu took its screen
                         if peek(|a| !a.just_opened() && (w.0 == 1 || a.menu.shown || !a.cfg.quiet_fullscreen)) == Some(true) {
@@ -1853,7 +1856,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                         }
                         peek(|a| {
                             a.screen = None;
-                            a.told = Some((true, Instant::now()));
+                            a.told = Some((true, hook::ticks()));
                         });
                     }
                     return LRESULT(0);
@@ -1862,12 +1865,14 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 // (or somebody clicked Windows' button on a screen where it was left alone)
                 let meant = peek(|a| a.cfg.button && a.cfg.win_key && (a.cfg.button_all || !crate::taskbar::on_other_bar()));
                 if meant == Some(true) && hook::ours() {
-                    match hook::follow(hook::is_start(&hook::front_program()), hook::more_to_come(), l.0) {
+                    let again = peek(|a| a.told.is_some_and(|(_, t)| hook::reopened(t))) == Some(true);
+                    // (pressed anew, and closed again while that was still to be told)
+                    let start = hook::is_start(&hook::front_program()) || again && hook::escaped();
+                    match hook::follow(start, hook::more_to_come(), l.0) {
                         Some(true) => {
                             hook::close_native();
                             // Windows may have dropped the hook
                             hook::renew();
-                            let again = peek(|a| a.told().is_some_and(|(_, ms)| hook::reopened(ms))) == Some(true);
                             if !again && just_in_place() {
                                 // a busy PC: still the same press
                                 hurry();
@@ -1875,7 +1880,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                                 let over = at_mouse();
                                 toggle(None);
                                 in_place(over);
-                                peek(|a| a.told = Some((false, Instant::now())));
+                                peek(|a| a.told = Some((false, hook::ticks())));
                             }
                         }
                         None => {
@@ -2311,7 +2316,7 @@ mod tests {
         send(2, 77);
         assert_eq!(state(), (false, None, Some(true)));
         // the other message is about the same press
-        peek(|a| a.told = Some((false, Instant::now())));
+        peek(|a| a.told = Some((false, hook::ticks())));
         send(2, 77);
         assert_eq!(state(), (false, None, Some(false)));
         take();
