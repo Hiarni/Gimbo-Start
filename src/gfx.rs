@@ -312,6 +312,10 @@ impl Gfx {
         unsafe { self.rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: r, radiusY: r }, self.b(c)) }
     }
     pub fn circle(&self, x: f32, y: f32, r: f32, c: Color, w: f32) {
+        #[cfg(test)]
+        if self.marks.borrow_mut().shape(rc(x - r - w / 2.0, y - r - w / 2.0, 2.0 * r + w, 2.0 * r + w), c.1) {
+            return;
+        }
         unsafe { self.rt.DrawEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: r, radiusY: r }, self.b(c), w, None) }
     }
     /// Part `p` (0..1) of a circle, from the top on.
@@ -320,6 +324,10 @@ impl Gfx {
             return self.circle(x, y, r, c, w);
         }
         if p <= 0.004 {
+            return;
+        }
+        #[cfg(test)]
+        if self.marks.borrow_mut().shape(rc(x - r - w / 2.0, y - r - w / 2.0, 2.0 * r + w, 2.0 * r + w), c.1) {
             return;
         }
         let a = p * std::f32::consts::TAU;
@@ -566,6 +574,21 @@ pub fn load_picture(path: &str, max: u32) -> Option<Img> {
         if kind != GUID_ContainerFormatJpeg {
             src = whole(&src)?;
         }
+        // an animation often begins with a picture smaller than all of it
+        if kind == GUID_ContainerFormatGif {
+            if let Some((cw, ch, x, y)) = canvas(&d, &fr).filter(|c| (c.0, c.1) != (w, h) && c.0 as u64 * c.1 as u64 <= 50_000_000 && c.2 + w <= c.0 && c.3 + h <= c.1) {
+                let mut part = vec![0u32; (w * h) as usize];
+                src.CopyPixels(std::ptr::null(), w * 4, std::slice::from_raw_parts_mut(part.as_mut_ptr() as *mut u8, part.len() * 4)).ok()?;
+                let mut all = vec![0u32; (cw * ch) as usize];
+                for (i, row) in part.chunks(w as usize).enumerate() {
+                    let at = ((y as usize + i) * cw as usize) + x as usize;
+                    all[at..at + w as usize].copy_from_slice(row);
+                }
+                let b = std::slice::from_raw_parts(all.as_ptr() as *const u8, all.len() * 4);
+                src = f.CreateBitmapFromMemory(cw, ch, &GUID_WICPixelFormat32bppPBGRA, cw * 4, b).ok()?.cast().ok()?;
+                (w, h) = (cw, ch);
+            }
+        }
         if w.max(h) > max {
             let k = max as f64 / w.max(h) as f64;
             (w, h) = (((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1));
@@ -579,16 +602,24 @@ pub fn load_picture(path: &str, max: u32) -> Option<Img> {
         Some(turned(Img::new(w, h, px), turn))
     }
 }
-/// How a camera was held: 1 = upright, up to 8 (EXIF).
+/// How a camera was held: 1 = upright, up to 8 (EXIF). JPEG keeps it in one place, TIFF in another.
 fn orientation(fr: &windows::Win32::Graphics::Imaging::IWICBitmapFrameDecode) -> u16 {
+    let Ok(q) = (unsafe { fr.GetMetadataQueryReader() }) else { return 1 };
+    told(&q, w!("/app1/ifd/{ushort=274}")).or_else(|| told(&q, w!("/ifd/{ushort=274}"))).unwrap_or(1)
+}
+fn told(q: &windows::Win32::Graphics::Imaging::IWICMetadataQueryReader, name: PCWSTR) -> Option<u16> {
     use windows::Win32::System::Com::StructuredStorage::*;
     unsafe {
         let mut v = PROPVARIANT::default();
-        match fr.GetMetadataQueryReader().and_then(|q| q.GetMetadataByName(w!("/app1/ifd/{ushort=274}"), &mut v)) {
-            Ok(()) => PropVariantToUInt16WithDefault(&v, 1),
-            Err(_) => 1,
-        }
+        q.GetMetadataByName(name, &mut v).ok()?;
+        PropVariantToUInt16(&v).ok()
     }
+}
+/// The size of a whole GIF, and where this picture of it lies.
+fn canvas(d: &windows::Win32::Graphics::Imaging::IWICBitmapDecoder, fr: &windows::Win32::Graphics::Imaging::IWICBitmapFrameDecode) -> Option<(u32, u32, u32, u32)> {
+    let (a, b) = unsafe { (d.GetMetadataQueryReader().ok()?, fr.GetMetadataQueryReader().ok()?) };
+    let n = |q, name| told(q, name).map(u32::from);
+    Some((n(&a, w!("/logscrdesc/Width"))?, n(&a, w!("/logscrdesc/Height"))?, n(&b, w!("/imgdesc/Left"))?, n(&b, w!("/imgdesc/Top"))?))
 }
 fn turned(i: Img, how: u16) -> Img {
     if !(2..=8).contains(&how) {
@@ -710,6 +741,38 @@ mod tests {
             std::fs::write(&p, &b).unwrap();
             assert!(load_picture(&p.to_string_lossy(), 32).is_some());
             std::fs::remove_file(&p).unwrap();
+        })
+        .join()
+        .unwrap();
+    }
+    #[test]
+    fn scans_stand_upright_and_animations_are_whole() {
+        std::thread::spawn(|| {
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
+            let p = |e: &str| std::env::temp_dir().join(format!("gimbo-start-form-{}.{e}", std::process::id()));
+            // a TIFF of two by one pixels, red and blue, to be turned
+            let mut b = Vec::from(*b"II*\0\x08\0\0\0");
+            let tags: [(u16, u16, u32, u32); 10] = [(256, 3, 1, 2), (257, 3, 1, 1), (258, 3, 3, 134), (259, 3, 1, 1), (262, 3, 1, 2), (273, 4, 1, 140), (274, 3, 1, 6), (277, 3, 1, 3), (278, 3, 1, 1), (279, 4, 1, 6)];
+            b.extend((tags.len() as u16).to_le_bytes());
+            for (t, k, n, v) in tags {
+                b.extend([t.to_le_bytes(), k.to_le_bytes()].concat());
+                b.extend([n.to_le_bytes(), v.to_le_bytes()].concat());
+            }
+            b.extend([0; 4]);
+            assert_eq!(b.len(), 134);
+            b.extend([8, 0, 8, 0, 8, 0, 255, 0, 0, 0, 0, 255]);
+            std::fs::write(p("tif"), &b).unwrap();
+            let i = load_picture(&p("tif").to_string_lossy(), 32).unwrap();
+            assert_eq!((i.w, i.h, i.px.clone()), (1, 2, vec![0xFFFF0000, 0xFF0000FF]));
+            // a GIF of four by four, its first picture two by two in the middle
+            let g = [&b"GIF89a\x04\0\x04\0\x80\0\0\0\0\0\xFF\0\0\x2C\x01\0\x01\0\x02\0\x02\0\0\x02\x03\x4C\x98\x14\0\x3B"[..]].concat();
+            std::fs::write(p("gif"), &g).unwrap();
+            let i = load_picture(&p("gif").to_string_lossy(), 32).unwrap();
+            let want: Vec<u32> = (0..16).map(|n| if [5, 6, 9, 10].contains(&n) { 0xFFFF0000 } else { 0 }).collect();
+            assert_eq!((i.w, i.h, i.px.clone()), (4, 4, want));
+            for e in ["tif", "gif"] {
+                std::fs::remove_file(p(e)).unwrap();
+            }
         })
         .join()
         .unwrap();

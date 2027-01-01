@@ -212,7 +212,7 @@ impl App {
     }
     /// As if GitHub had one.
     pub fn new_version_there(&mut self) {
-        let r = crate::update::Release { version: (0, 9, 0), zip_name: String::new(), zip_url: String::new(), size: 0, sha256: None, signed: true, news: Vec::new() };
+        let r = crate::update::Release { version: { let v = crate::update::current(); (v.0, v.1 + 1, 0) }, zip_name: String::new(), zip_url: String::new(), size: 0, sha256: None, signed: true, news: Vec::new() };
         self.update.lock().unwrap().status = crate::update::Status::Available(r);
     }
     fn find_cell(&self, f: impl Fn(&menu::Cell) -> bool) -> Option<Spot> {

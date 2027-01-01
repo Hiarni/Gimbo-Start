@@ -394,18 +394,28 @@ pub fn frames(img: &Img) -> u32 {
     if img.w > 0 && img.h as f32 / img.w as f32 > 2.4 { 3 } else { 1 }
 }
 
+/// The longer side of one state.
+pub fn cell(img: &Img) -> u32 {
+    img.w.max(img.h.div_ceil(frames(img)))
+}
+
 /// The state's cell, scaled to fit into `n` pixels (averaging the source, so shrinking stays smooth).
 pub fn from_picture(img: &Img, state: u32, n: u32) -> Img {
     let k = frames(img);
-    let (cw, ch) = (img.w as f32, img.h as f32 / k as f32);
     if img.w == 0 || img.h == 0 || n == 0 {
         return Img::default();
     }
-    let top = ch * state.min(k - 1) as f32;
-    let scale = (n as f32 / cw).min(n as f32 / ch);
-    let (ox, oy) = ((n as f32 - cw * scale) / 2.0, (n as f32 - ch * scale) / 2.0);
+    // whole rows: one in between belongs to this state or to the next one, not to both
+    let row = |s: u32| (img.h as f32 * s as f32 / k as f32).round();
+    let state = state.min(k - 1);
+    let top = row(state);
+    let (cw, ch) = (img.w as f32, row(state + 1) - top);
+    // all states in the same size and at the same place
+    let most = cell(img) as f32;
+    let scale = n as f32 / most;
+    let (ox, oy) = ((n as f32 - cw * scale) / 2.0, (n as f32 - img.h.div_ceil(k) as f32 * scale) / 2.0);
     // at its own size every pixel stays what it is
-    let (top, ox, oy) = if (scale - 1.0).abs() < 1e-3 { (top.round(), ox.floor(), oy.floor()) } else { (top, ox, oy) };
+    let (ox, oy) = if most == n as f32 { (ox.floor(), oy.floor()) } else { (ox, oy) };
     let mut px = vec![0u32; (n * n) as usize];
     for y in 0..n {
         for x in 0..n {
@@ -492,6 +502,21 @@ mod tests {
         assert_eq!(frames(&Img::new(64, 64, vec![0; 4096])), 1);
     }
     #[test]
+    fn no_state_shows_a_row_of_the_next_one() {
+        for (w, h) in [(19u32, 56u32), (18, 56), (19, 55), (48, 144)] {
+            // each pixel in the colour of the state it belongs to
+            let px = (0..h).flat_map(|y| vec![[0xFFFF0000u32, 0xFF00FF00, 0xFF0000FF][(0..3).rev().find(|s| y >= (h as f32 * *s as f32 / 3.0).round() as u32).unwrap()]; w as usize]).collect();
+            let i = Img::new(w, h, px);
+            for n in [19, 24, 40] {
+                for s in 0..3u32 {
+                    let p = from_picture(&i, s, n).px;
+                    let other = |c: &u32| [0, 1, 2].into_iter().filter(|o| *o != s).any(|o| c >> (16 - 8 * o) & 255 > 0);
+                    assert!(p.iter().filter(|c| **c >> 24 > 0).count() > (n * n) as usize / 2 && !p.iter().any(other), "{w}x{h} {n} {s}");
+                }
+            }
+        }
+    }
+    #[test]
     fn blending() {
         assert_eq!(over(0xFF102030, 0), 0xFF102030);
         assert_eq!(over(0xFF102030, 0xFFFFFFFF), 0xFFFFFFFF);
@@ -500,7 +525,7 @@ mod tests {
     #[test]
     fn a_picture_of_the_right_size_stays_sharp() {
         let line = |y: u32| if y % 2 == 0 { 0xFF000000 } else { 0xFFFFFFFF };
-        for (w, h, n) in [(24, 21, 24), (19, 56, 19)] {
+        for (w, h, n) in [(24, 21, 24), (19, 56, 19), (18, 56, 19)] {
             let i = Img::new(w, h, (0..h).flat_map(|y| vec![line(y); w as usize]).collect());
             for state in 0..3 {
                 assert!(from_picture(&i, state, n).px.iter().all(|c| [0, 0xFF000000, 0xFFFFFFFF].contains(c)), "{w}x{h} {state}");

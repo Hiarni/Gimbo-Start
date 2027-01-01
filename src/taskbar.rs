@@ -1036,9 +1036,9 @@ pub fn share(s: Size) -> f32 {
 pub fn symbol_px(h: i32, share: f32, pic: Option<&Img>) -> u32 {
     let n = (h as f32 * share).round().max(8.0);
     if let Some(p) = pic {
-        let own = (p.w as f32).max(p.h as f32 / symbol::frames(p) as f32);
-        if (own - n).abs() <= n * 0.25 && own <= h as f32 {
-            return own.ceil() as u32;
+        let own = symbol::cell(p);
+        if (own as f32 - n).abs() <= n * 0.25 && own as i32 <= h {
+            return own;
         }
     }
     n as u32

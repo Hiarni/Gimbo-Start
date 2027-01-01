@@ -38,6 +38,8 @@ pub const WM_FILES: u32 = WM_APP + 4;
 pub const WM_LIST: u32 = WM_APP + 5;
 pub const WM_TASKS: u32 = WM_APP + 6;
 pub const WM_SHELL: u32 = WM_APP + 7;
+/// a picture chosen in the settings was looked at
+pub const WM_CHOSEN: u32 = WM_APP + 18;
 pub const WM_NATIVE: u32 = WM_APP + 8;
 pub const WM_UPDATE: u32 = WM_APP + 9;
 pub const WM_FOLDER: u32 = WM_APP + 10;
@@ -2080,6 +2082,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                     }
                 });
             }
+            WM_CHOSEN => crate::settings::picture_chosen(),
             WM_TASKS => {
                 with(|a| {
                     if let Some(v) = a.got_tasks.lock().unwrap().take() {

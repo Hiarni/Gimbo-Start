@@ -2753,6 +2753,22 @@ fn colour(owner: HWND, now: u32) -> Option<u32> {
     }
 }
 
+/// Pictures chosen and looked at: for the menu (or the button), which one, and whether it can be read.
+static CHOSEN: std::sync::Mutex<Vec<(bool, String, bool)>> = std::sync::Mutex::new(Vec::new());
+pub fn picture_chosen() {
+    let v = std::mem::take(&mut *CHOSEN.lock().unwrap());
+    for (menu, p, fine) in v {
+        if !fine {
+            note(tr("Dieses Bild lässt sich nicht lesen", "This picture cannot be read").into());
+            continue;
+        }
+        app::with(|a| {
+            if menu { a.cfg.picture = p } else { a.cfg.button_picture = p }
+            a.changed();
+            a.repaint_set();
+        });
+    }
+}
 fn note(s: String) {
     app::with(|a| {
         a.set.note = s;
@@ -2828,11 +2844,14 @@ pub fn perform(d: Do) {
         }
         Do::MenuPicture | Do::ButtonPicture => {
             if let Some(p) = pick(h, tr("Bild auswählen", "Choose a picture"), Pick::Picture) {
-                if crate::gfx::load_picture(&p, 64).is_none() {
-                    return note(tr("Dieses Bild lässt sich nicht lesen", "This picture cannot be read").into());
-                }
+                // looked at on the side: it may be large, or far away
+                let main = app::with(|a| a.main.0 as isize).unwrap_or_default();
                 let menu = d == Do::MenuPicture;
-                set(&|c| if menu { c.picture = p.clone() } else { c.button_picture = p.clone() });
+                util::spawn_com("chosen", move || {
+                    let fine = crate::gfx::load_picture(&p, 64).is_some();
+                    CHOSEN.lock().unwrap().push((menu, p, fine));
+                    app::post(main, app::WM_CHOSEN, 0);
+                });
             }
         }
         Do::Colour(w) => {
