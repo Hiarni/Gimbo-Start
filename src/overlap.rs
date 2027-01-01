@@ -371,6 +371,62 @@ mod tests {
         });
         report("settings", out);
     }
+    /// How long things take: only by hand, in a release build, `-- --ignored how_fast --nocapture`.
+    #[test]
+    #[ignore]
+    fn how_fast() {
+        let time = |n: &str, rounds: u32, f: &mut dyn FnMut()| {
+            let t = std::time::Instant::now();
+            f();
+            let first = t.elapsed();
+            let t = std::time::Instant::now();
+            (0..rounds).for_each(|_| f());
+            println!("{n:<26} first {:>9.1} µs, then {:>9.1} µs", first.as_secs_f64() * 1e6, t.elapsed().as_secs_f64() * 1e6 / rounds as f64);
+        };
+        time("new app", 3, &mut || drop(start()));
+        let app = |i: usize| {
+            let n = format!("{} {i}", ["Visual Studio", "Editor", "Musik Player", "Rechner", "Kalender", "Foto Bearbeitung", "Systemsteuerung"][i % 7]);
+            apps::App { target: format!("{n}.lnk"), key: util::fold(&n), name: n, folder: if i % 9 == 3 { format!("Ordner {}", i % 5) } else { String::new() }, aumid: String::new(), also: Vec::new() }
+        };
+        for &l in Layout::ALL.iter() {
+            let mut a = full(l);
+            a.apps = (0..400).map(app).collect();
+            a.menu.scale = 1.5;
+            a.menu.limit = 900.0;
+            time(&format!("{l:?} build"), 50, &mut || a.build());
+            let s = Surface::new((a.menu.w * 1.5).ceil() as i32, (a.menu.hgt * 1.5).ceil() as i32).unwrap();
+            time(&format!("{l:?} draw"), 50, &mut || a.draw_menu(&s, false));
+            a.menu.view = View::All;
+            a.build();
+            time(&format!("{l:?} all: build"), 50, &mut || a.build());
+            time(&format!("{l:?} all: draw"), 50, &mut || a.draw_menu(&s, false));
+            a.menu.view = View::Home;
+            for q in ["e", "editor 12", "zzzz"] {
+                a.menu.q = crate::ui::Field::with(q);
+                time(&format!("{l:?} type {q}"), 20, &mut || a.typed());
+            }
+        }
+        let mut a = full(Layout::Slim);
+        (a.set.w, a.set.hgt, a.set.scale) = (1000.0, 700.0, 1.5);
+        let s = Surface::new(1500, 1050).unwrap();
+        for p in 0..9 {
+            a.set.page = p;
+            time(&format!("settings {p}"), 10, &mut || a.draw_set(&s));
+        }
+        a.finder.files.lock().unwrap().list = (0..150_000)
+            .map(|i| {
+                let n = format!("{} {} {i}.{}", ["Rechnung", "Urlaub am Meer", "IMG", "setup", "Protokoll der Sitzung"][i % 5], i / 7, ["pdf", "jpg", "docx"][i % 3]);
+                crate::search::File { path: format!(r"C:\Users\x\Documents\Ordner {}\{n}", i % 90).into(), key: util::fold(&n), dir: false, size: 1, changed: i as u64 * 7919 % 100_003 }
+            })
+            .collect();
+        for q in ["e", "re", "rechnung 12", "sitzung", "zzzz"] {
+            time(&format!("files {q}"), 20, &mut || drop(a.finder.best(q, None, 12)));
+        }
+        let t = serde_json::to_vec(&a.cfg).unwrap();
+        time("config read", 50, &mut || drop(serde_json::from_slice::<crate::cfg::Config>(&t).unwrap()));
+        time("windows open", 20, &mut || drop(crate::opened::list()));
+        time("programs of Windows", 1, &mut || drop(apps::scan()));
+    }
     #[test]
     fn nothing_lies_across_in_the_small_menus() {
         let mut out = Vec::new();

@@ -3803,7 +3803,17 @@ mod tests {
         assert_eq!(a.cfg.at(pin).unwrap().room.as_ref(), Some(&zones()[2].1));
         a.do_act(Act::RoomMenu(pin));
         assert!(a.popup.items.iter().filter(|i| i.on == Some(true)).map(|i| i.label.as_str()).eq([zones()[2].0]) && matches!(a.popup.items.last().unwrap().act, Act::RoomSet(_, _, None)));
+        // without a name the group shows a headline now, and only one: it is started there
+        a.cfg.pins[0].name.clear();
+        for most in [false, true] {
+            a.cfg.most_used = most;
+            a.usage.hit("demo!0", util::unix_now());
+            a.build();
+            assert_eq!(a.menu.cells.iter().filter(|c| c.label == crate::util::tr("Angeheftet", "Pinned")).map(|c| c.what.clone()).collect::<Vec<_>>(), [What::Group(0)]);
+        }
+        a.cfg.pins[0].name = "Büro".into();
         // the pin is another one by now: nothing happens
+        a.kept = keep_of(&a.cfg);
         a.do_act(Act::RoomSet(pin, "demo!0".into(), None));
         assert!(a.cfg.at(pin).unwrap().room.is_some());
         // starting: every program once, the folder not; counted as used

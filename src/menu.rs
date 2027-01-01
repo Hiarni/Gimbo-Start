@@ -743,7 +743,7 @@ impl App {
                 self.push_head(0, tr("Häufig verwendet", "Most used"), What::Nothing);
                 let v: Vec<_> = v.into_iter().map(|t| (What::App(t, None), Pin::default())).collect();
                 self.push_apps(0, v, tiles);
-                if self.cfg.pins.first().is_some_and(|g| !g.items.is_empty() && g.name.is_empty() && !g.closed) {
+                if self.cfg.pins.first().is_some_and(|g| !g.items.is_empty() && g.name.is_empty() && !g.closed) && !self.is_scene(0) {
                     self.push_head(0, tr("Angeheftet", "Pinned"), What::Nothing);
                 }
             }
@@ -758,8 +758,8 @@ impl App {
         for (k, g) in shown.iter().copied().enumerate() {
             let grp = &groups[g];
             let named = !grp.name.is_empty();
-            // one group without a name needs no headline (the grid has one of its own)
-            if named || grp.closed || (many && k > 0) || (self.cfg.layout == Layout::Tiles && (many || k == 0)) {
+            // one group without a name needs no headline (the grid has one of its own), unless it is started there
+            if named || grp.closed || self.is_scene(g) || (many && k > 0) || (self.cfg.layout == Layout::Tiles && (many || k == 0)) {
                 self.push_head(pane, if named { &grp.name } else { tr("Angeheftet", "Pinned") }, What::Group(g));
                 if grp.closed {
                     self.menu.cells.last_mut().unwrap().sub = grp.items.len().to_string();
@@ -1107,15 +1107,15 @@ impl App {
                 Part::Settings => {
                 if self.cfg.find_settings {
                     let mut v: Vec<(i32, Hit, String)> = Vec::new();
-                    for (uri, de, en, more) in search::SETTINGS {
-                        let name = tr(de, en);
+                    let long = q.chars().count();
+                    for ((uri, de, en, _), [kde, ken, all]) in search::SETTINGS.iter().zip(search::setting_keys()).filter(|_| long >= 2) {
                         // the other words count, but less than the name
-                        let s = search::score(&q, &util::fold(name)).or_else(|| if q.chars().count() < 3 { None } else { search::score(&q, &util::fold(&format!("{de} {en} {more}"))).filter(|s| *s > 150).map(|s| s / 2) });
-                        if let Some(s) = s.filter(|_| q.chars().count() >= 2) {
-                            v.push((s, Hit::Setting(uri), name.to_string()));
+                        let s = search::score(&q, tr(kde, ken)).or_else(|| if long < 3 { None } else { search::score(&q, all).filter(|s| *s > 150).map(|s| s / 2) });
+                        if let Some(s) = s {
+                            v.push((s, Hit::Setting(uri), tr(de, en).to_string()));
                         }
                     }
-                    if q.chars().count() >= 3 {
+                    if long >= 3 {
                         v.extend(self.tasks.iter().enumerate().filter_map(|(i, t)| search::score(&q, &t.key).filter(|s| *s > 150).map(|s| (s - 30, Hit::Task(i), t.name.clone()))));
                     }
                     v.sort_by(|a, b| b.0.cmp(&a.0));

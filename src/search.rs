@@ -69,6 +69,10 @@ fn word(w: &str, key: &str) -> Option<i32> {
 
 /// `w` is the beginning of `p` with at most one typing mistake.
 fn near(w: &str, p: &str) -> bool {
+    // (most words end here)
+    if w.chars().next() != p.chars().next() {
+        return false;
+    }
     let (a, b): (Vec<char>, Vec<char>) = (w.chars().collect(), p.chars().collect());
     let i = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     if i == 0 || i >= b.len() || i >= a.len() {
@@ -546,7 +550,19 @@ pub fn in_path(dir: &Path) -> bool {
     let d = dir.to_string_lossy();
     path_dirs(|v| v.iter().any(|p| p.trim_end_matches('\\').eq_ignore_ascii_case(d.trim_end_matches('\\'))))
 }
+/// Looks through some dozens of folders. While more words are typed behind it, or files come in, the
+/// last answer does.
 fn on_path(name: &str) -> Option<String> {
+    type Last = Option<(String, std::time::Instant, Option<String>)>;
+    thread_local!(static LAST: std::cell::RefCell<Last> = const { std::cell::RefCell::new(None) });
+    if let Some(p) = LAST.with_borrow(|l| l.as_ref().filter(|l| l.0 == name && l.1.elapsed().as_secs() < 5).map(|l| l.2.clone())) {
+        return p;
+    }
+    let p = look_on_path(name);
+    LAST.set(Some((name.into(), std::time::Instant::now(), p.clone())));
+    p
+}
+fn look_on_path(name: &str) -> Option<String> {
     let dirs = util::wide(&path_dirs(|v| v.join(";")));
     let mut b = vec![0u16; 1024];
     let n = util::wide(name);
@@ -591,6 +607,11 @@ pub fn engine_name(e: Engine) -> &'static str {
 
 // ---------------------------------------------------------------- Windows settings
 
+/// The names of `SETTINGS` prepared for searching: German, English, and everything about it.
+pub fn setting_keys() -> &'static [[String; 3]] {
+    static KEYS: std::sync::OnceLock<Vec<[String; 3]>> = std::sync::OnceLock::new();
+    KEYS.get_or_init(|| SETTINGS.iter().map(|(_, de, en, more)| [util::fold(de), util::fold(en), util::fold(&format!("{de} {en} {more}"))]).collect())
+}
 /// Address, German, English, further words.
 pub const SETTINGS: &[(&str, &str, &str, &str)] = &[
     ("display", "Anzeige", "Display", "bildschirm monitor auflösung skalierung resolution screen scale"),
@@ -829,7 +850,13 @@ impl Finder {
         let g = self.files.lock().unwrap();
         let bare = query.trim().is_empty();
         let mut v: Vec<(i32, usize, &File)> = g.list.iter().enumerate().filter(|(_, x)| f.is_none_or(|f| f.fits(x))).filter_map(|(i, x)| Some((if bare && f.is_some() { 0 } else { file_score(query, &x.key)? }, i, x))).collect();
-        v.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| if bare { b.2.changed.cmp(&a.2.changed) } else { a.1.cmp(&b.1) }));
+        let order = |a: &(i32, usize, &File), b: &(i32, usize, &File)| b.0.cmp(&a.0).then_with(|| if bare { b.2.changed.cmp(&a.2.changed) } else { std::cmp::Ordering::Equal }).then(a.1.cmp(&b.1));
+        // of a hundred thousand only the first few need their order
+        if max > 0 && v.len() > max {
+            v.select_nth_unstable_by(max - 1, order);
+            v.truncate(max);
+        }
+        v.sort_by(order);
         v.into_iter().take(max).map(|(_, _, f)| (f.path.clone(), f.dir)).collect()
     }
 }
