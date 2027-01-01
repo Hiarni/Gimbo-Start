@@ -2125,7 +2125,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                     }
                 });
             }
-            WM_CHOSEN => crate::settings::picture_chosen(),
+            WM_CHOSEN => crate::settings::side_done(),
             WM_REFUSED => crate::later::refused(),
             WM_TASKS => {
                 with(|a| {

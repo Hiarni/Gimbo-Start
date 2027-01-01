@@ -337,19 +337,25 @@ fn places(c: &mut Config) -> Vec<&mut String> {
     v
 }
 /// The pictures that lie only beside the settings, for a backup: by the names of their files.
-pub fn pack_all(c: &Config, dir: &Path) -> BTreeMap<String, Pic> {
-    let (mut out, mut left) = (BTreeMap::new(), BIGGEST as usize * 6);
+/// And the names of those that could not go along.
+pub fn pack_all(c: &Config, dir: &Path) -> (BTreeMap<String, Pic>, Vec<String>) {
+    pack_most(c, dir, BIGGEST as usize * 6)
+}
+fn pack_most(c: &Config, dir: &Path, mut left: usize) -> (BTreeMap<String, Pic>, Vec<String>) {
+    let (mut out, mut lost) = (BTreeMap::new(), Vec::new());
     for p in places(&mut c.clone()) {
         let f = Path::new(p.as_str());
-        let Some(n) = f.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| f.parent() == Some(dir) && !out.contains_key(n)) else { continue };
-        if let Ok(Some(x)) = pack(p).inspect_err(|e| util::log(&format!("not in the backup: {e}"))) {
-            if x.data.len() <= left {
+        let Some(n) = f.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| f.parent() == Some(dir) && !out.contains_key(n) && !lost.contains(n)) else { continue };
+        match pack(p).inspect_err(|e| util::log(&format!("not in the backup: {e}"))) {
+            Ok(Some(x)) if x.data.len() <= left => {
                 left -= x.data.len();
                 out.insert(n, x);
             }
+            Ok(None) => {}
+            _ => lost.push(n),
         }
     }
-    out
+    (out, lost)
 }
 /// Lays them down again and leads the settings there. Names what is missing on this PC.
 pub fn unpack_all(c: &mut Config, v: BTreeMap<String, Pic>, dir: &Path) -> Vec<String> {
@@ -451,6 +457,9 @@ fn unpack(p: Option<Pic>, dir: &Path) -> Option<String> {
     let new = !to.exists();
     if new {
         util::write_safe(&to, &b).ok()?;
+    } else if let Ok(f) = std::fs::File::options().write(true).open(&to) {
+        // as good as new: nobody clears it away before the settings that lead to it are written
+        let _ = f.set_modified(std::time::SystemTime::now());
     }
     let s = to.to_string_lossy().into_owned();
     if crate::gfx::load_picture(&s, 64).is_none() {
@@ -620,8 +629,14 @@ mod tests {
             let mut c = Config::default();
             c.picture = unpack(Some(Pic { kind: "png".into(), data: png }), &here).unwrap();
             c.designs.push(Design { id: OWN, name: "x".into(), look: Look { button_picture: c.picture.clone(), picture: r"C:\gibt es nicht\y.png".into(), ..Default::default() } });
-            let v = pack_all(&c, &here);
-            assert!(v.len() == 1 && pack_all(&c, Path::new("")).is_empty());
+            let (v, lost) = pack_all(&c, &here);
+            assert!(v.len() == 1 && lost.is_empty() && pack_all(&c, Path::new("")).0.is_empty());
+            // what finds no room or cannot be read is named, once
+            let name = Path::new(&c.picture).file_name().unwrap().to_string_lossy().into_owned();
+            let (none, lost) = pack_most(&c, &here, 10);
+            assert!(none.is_empty() && lost == [name]);
+            let gone = Config { picture: here.join("weg.png").to_string_lossy().into(), ..Default::default() };
+            assert_eq!(pack_all(&gone, &here).1, ["weg.png"]);
             let v: BTreeMap<String, Pic> = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
             assert_eq!(unpack_all(&mut c, v, &there), ["y.png"]);
             assert!(Path::new(&c.picture).parent() == Some(there.as_path()) && Path::new(&c.picture).exists() && c.designs[0].look.button_picture == c.picture);
@@ -637,6 +652,12 @@ mod tests {
             for p in [&f, &other, &mine] {
                 std::fs::File::options().write(true).open(p).unwrap().set_modified(old).unwrap();
             }
+            // used once more: as good as new, though nothing leads there yet
+            std::fs::write(home.join("config.json"), "{}").unwrap();
+            assert_eq!(unpack(Some(Pic { kind: "png".into(), data: util::to_b64(include_bytes!("../docs/icon.png")) }), &there).map(PathBuf::from).as_ref(), Some(&f));
+            assert!(f.metadata().unwrap().modified().unwrap().elapsed().unwrap().as_secs() < 60);
+            std::fs::File::options().write(true).open(&f).unwrap().set_modified(old).unwrap();
+            std::fs::write(home.join("config.json"), serde_json::to_vec(&c).unwrap()).unwrap();
             std::fs::create_dir(home.join("kaputt.json")).unwrap();
             sweep(&home, &there);
             assert!(other.exists(), "not every file could be asked");

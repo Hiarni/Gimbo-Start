@@ -207,6 +207,51 @@ begin
     RegDeleteKeyIncludingSubkeys(HKCU, Shell);
 end;
 
+{ What is left then belongs to another copy. The list of an older setup removes it all the same: put back after that }
+var
+  Others: array[0..8] of String;
+
+function OtherKey(I: Integer): String;
+begin
+  Result := 'Software\Microsoft\Windows\CurrentVersion\Run';
+  if I > 0 then
+    Result := 'Software\Classes\AllFilesystemObjects\shell\GimboStart.Pin';
+  if I > 4 then
+    Result := 'Software\Classes\Drive\shell\GimboStart.Pin';
+  if (I = 4) or (I = 8) then
+    Result := Result + '\command';
+end;
+
+function OtherName(I: Integer): String;
+begin
+  Result := '';
+  if I = 0 then
+    Result := 'GimboStart';
+  if (I = 1) or (I = 5) then
+    Result := 'MUIVerb';
+  if (I = 2) or (I = 6) then
+    Result := 'Icon';
+  if (I = 3) or (I = 7) then
+    Result := 'MultiSelectModel';
+end;
+
+procedure KeepOthers(Back: Boolean);
+var
+  I: Integer;
+  S: String;
+begin
+  for I := 0 to 8 do
+    if not Back then
+    begin
+      S := '';
+      if not RegQueryStringValue(HKCU, OtherKey(I), OtherName(I), S) then
+        S := '';
+      Others[I] := S;
+    end
+    else if (Others[I] <> '') and not RegQueryStringValue(HKCU, OtherKey(I), OtherName(I), S) then
+      RegWriteStringValue(HKCU, OtherKey(I), OtherName(I), Others[I]);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Dir: String;
@@ -215,9 +260,11 @@ begin
   begin
     EndApp();
     ForgetUs();
+    KeepOthers(False);
   end;
   if CurUninstallStep <> usPostUninstall then
     Exit;
+  KeepOthers(True);
   Dir := ExpandConstant('{userappdata}\GimboStart');
   if DirExists(Dir) and not UninstallSilent then
     if MsgBox(CustomMessage('Settings'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
