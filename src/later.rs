@@ -493,6 +493,10 @@ impl App {
         match s {
             Step::Wait(_) => self.notice.since = None,
             Step::Warn(n) => {
+                // nothing may stand before the question
+                if self.notice.failed.take().is_some() {
+                    self.notice.shown = false;
+                }
                 self.notice.since.get_or_insert(c.up);
                 self.notice.rest = n;
             }
@@ -518,15 +522,19 @@ pub fn tick() {
     let Some((main, step)) = app::peek(|a| (a.main, a.later_step(clock()))) else { return };
     unsafe {
         match step {
-            None | Some(Step::Missed) => {
-                let _ = KillTimer(Some(main), T_LATER);
+            None | Some(Step::Missed | Step::Wait(_)) => {
+                match step {
+                    Some(Step::Wait(ms)) => {
+                        SetTimer(Some(main), T_LATER, ms, None);
+                    }
+                    _ => {
+                        let _ = KillTimer(Some(main), T_LATER);
+                    }
+                }
+                // what did not work stays until it was read
                 if app::peek(|a| a.notice.failed.is_some()) != Some(true) {
                     hide();
                 }
-            }
-            Some(Step::Wait(ms)) => {
-                SetTimer(Some(main), T_LATER, ms, None);
-                hide();
             }
             Some(Step::Warn(_)) => {
                 SetTimer(Some(main), T_LATER, 1000, None);
@@ -717,6 +725,12 @@ mod tests {
             assert_eq!(a.later_step(on(s)), Some(want), "{s}");
         }
         assert!(a.usage.later.is_none());
+        // something else did not work meanwhile, and nobody has read it: the question comes first
+        a.usage.later = Some(Later::new(PowerDo::Shutdown, When::In(30), C));
+        (a.notice.failed, a.notice.shown) = (Some((PowerDo::Sleep, "x".into())), true);
+        assert!(matches!(a.later_step(on(1700)), Some(Step::Wait(_))) && a.notice.failed.is_some() && a.notice_buttons().len() == 1);
+        assert!(a.later_step(on(1741)) == Some(Step::Warn(60)) && a.notice.failed.is_none() && !a.notice.shown && a.notice_buttons().len() == 3);
+        a.usage.later = None;
         // put off again and again it stays within reach of the next start
         a.usage.later = Some(Later::new(PowerDo::Shutdown, When::In(MOST), clock()));
         (0..5).for_each(|_| a.later_more());

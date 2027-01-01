@@ -606,8 +606,9 @@ pub fn start(main: HWND, toggle: u32, native: u32) {
             } else if m.message == WM_TIMER && passes_on(&front_program()) {
                 // a new hook of ours would come before its own, and the key be ours from then on
             } else if m.message == WM_TIMER || m.message == WM_APP {
-                // the new one first, so no key falls in between
-                let n = set();
+                // the new one first, so no key falls in between (not before that of a program which passes
+                // the keys on: the timer does it once another one is in front)
+                let n = if passes_on(&front_program()) { None } else { set() };
                 if n.is_some() {
                     if let Some(o) = h.take() {
                         let _ = UnhookWindowsHookEx(o);

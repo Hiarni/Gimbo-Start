@@ -199,7 +199,7 @@ fn who(j: &Job) -> Who {
     let p = Path::new(&t);
     let end = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if end == "exe" {
-        (w.exe, w.host) = (t.to_lowercase(), hosts(&t, &args));
+        (w.exe, w.host) = (shows(&t, &args), hosts(&t, &args));
     } else if util::is_dir(p) {
         if !util::is_remote(&t) {
             w.shown = crate::apps::item(&t).map(|i| util::fold(&crate::apps::display_name(&i))).unwrap_or_default();
@@ -209,6 +209,11 @@ fn who(j: &Job) -> Who {
         w.title = util::fold(&p.file_stem().unwrap_or_default().to_string_lossy());
     }
     w
+}
+/// The program that has the window. A website as an app is started by a little helper of the browser.
+fn shows(exe: &str, args: &str) -> String {
+    let e = exe.to_lowercase();
+    e.strip_suffix("_proxy.exe").map(|b| format!("{b}.exe")).filter(|_| hosts(exe, args)).unwrap_or(e)
 }
 /// The same for all of a group.
 fn known(jobs: &[Job]) -> Vec<Who> {
@@ -404,6 +409,8 @@ const PATIENCE: Duration = Duration::from_secs(45);
 const SETTLED: Duration = Duration::from_secs(3);
 /// A window to sign in was closed: within this time the real one comes.
 const NEXT: Duration = Duration::from_secs(4);
+/// No window after this time: whoever starts it again means it (a question of Windows denied, say).
+const SLOW: Duration = Duration::from_secs(15);
 
 /// A program that was started, and the place its window is to have. One without a place counts too:
 /// its window belongs to no other.
@@ -412,6 +419,8 @@ struct Seat {
     room: Option<Room>,
     who: Who,
     begin: Instant,
+    /// when it was really started last
+    ran: Instant,
     /// windows and programs that were there before the start
     before: Shared<(HashSet<isize>, HashSet<u32>)>,
     at: Option<Sits>,
@@ -488,7 +497,7 @@ impl Hall {
         for (i, (j, who)) in jobs.into_iter().zip(known).enumerate() {
             let old = self.seats.iter().position(|s| s.target.eq_ignore_ascii_case(&j.target)).map(|n| self.seats.remove(n)).filter(|s| s.begin.elapsed() < PATIENCE);
             let found = open.iter().find(|o| o.0 == i).map(|o| &before[o.1]);
-            let mut seat = Seat { target: j.target, room: j.room, who, begin: Instant::now(), before: there.clone(), at: None, gone: None };
+            let mut seat = Seat { target: j.target, room: j.room, who, begin: Instant::now(), ran: old.as_ref().map_or_else(Instant::now, |o| o.ran), before: there.clone(), at: None, gone: None };
             if let Some(w) = found {
                 let h = HWND(w.h as *mut _);
                 // (one that shows a film on the whole screen goes on doing so, and the picture of a
@@ -497,13 +506,14 @@ impl Hall {
                 if film || proper(h) {
                     seat.at = Some(Sits { stands: film, ..Sits::new(w) });
                 }
-            } else if old.as_ref().is_none_or(|o| o.gone.is_some_and(|t| t.elapsed() > NEXT)) {
+            } else if old.as_ref().is_none_or(|o| !o.at.is_some_and(|a| a.there()) && o.gone.map_or(o.ran.elapsed() > SLOW, |t| t.elapsed() > NEXT)) {
+                seat.ran = Instant::now();
                 go.push(seat.target.clone());
             }
             if let Some(o) = old {
                 // what came since the first start is not one of before
                 seat.before = o.before;
-                seat.at = o.at.filter(|a| a.there()).map(|a| Sits { since: Instant::now(), n: 0, stands: false, ..a }).or(seat.at);
+                seat.at = o.at.filter(|a| a.there()).map(|a| Sits { since: Instant::now(), n: 0, stands: film(HWND(a.h as *mut _)), ..a }).or(seat.at);
             }
             self.seats.push(seat);
         }
@@ -554,7 +564,7 @@ impl Hall {
             (n > BESIDE || !ran.contains(&w.pid)) && !old.contains(&w.h) && !taken.contains(&w.h) && good(w)
         });
         for (i, w) in found {
-            self.seats[i].at = Some(Sits::new(&now[w]));
+            (self.seats[i].at, self.seats[i].gone) = (Some(Sits::new(&now[w])), None);
         }
     }
 }
@@ -760,6 +770,11 @@ mod tests {
         assert_eq!(fits(&ps[0], &w(r"C:\W\powershell.exe", "Backup läuft")), SURE);
         assert!(hosts(r"C:\b\chrome.exe", "--profile-directory=\"Profile 1\" --app-id=x") && hosts(r"C:\b\firefox.exe", "-P Arbeit") && hosts("cmd.exe", "/k x"));
         assert!(!hosts(r"C:\b\chrome.exe", "") && !hosts("cmd.exe", "") && !hosts(r"C:\S\steam.exe", "-silent") && !hosts(r"C:\D\Update.exe", "--processStart Discord.exe"));
+        // a website as an app: the helper starts it, the browser has the window
+        assert_eq!((shows(r"C:\b\Chrome_proxy.exe", "--app-id=x").as_str(), shows(r"C:\b\msedge_proxy.exe", "--app-id=x").as_str(), shows(r"C:\b\net_proxy.exe", "-v").as_str()), (r"c:\b\chrome.exe", r"c:\b\msedge.exe", r"c:\b\net_proxy.exe"));
+        assert!(hosts(r"C:\b\chrome_proxy.exe", "--profile-directory=Default --app-id=x"));
+        let app = Who { exe: shows(r"C:\b\chrome_proxy.exe", "--app-id=x"), host: true, name: "karten".into(), ..Default::default() };
+        assert_eq!((fits(&app, &w(r"C:\b\chrome.exe", "Wien - Ort")), fits(&app, &w(r"C:\b\chrome.exe", "Karten - Wien"))), (NEW, SURE));
         // the Explorer: any window of it, but a folder comes first
         let ex = exe(r"C:\Windows\explorer.exe");
         assert_eq!((fits(&ex, &w(r"C:\Windows\explorer.exe", "Start – Explorer")), fits(&ex, &w(r"C:\Windows\notepad.exe", "Explorer"))), (3, 0));
@@ -887,6 +902,25 @@ mod tests {
         assert_eq!(enter(&mut h, &[(a, true)], &first), [a], "closed by the user");
         h.fill(&[win(-8, 2, a, "a"), now[2].clone()], |_| true);
         assert_eq!((at(&h, a), at(&h, c)), (Some(-8), None));
+        // none came for quite a while: started again, and only once
+        h.fill(&[], |_| true);
+        h.seats.iter_mut().filter(|s| s.target == b).for_each(|s| (s.at, s.gone, s.ran) = (None, None, s.ran.checked_sub(SLOW * 2).unwrap()));
+        assert_eq!(enter(&mut h, &[(b, false)], &first), [b]);
+        assert!(enter(&mut h, &[(b, false)], &first).is_empty());
+        // a window that is really there, one of this test: it is not started again after the one to
+        // sign in was closed, and a film in it stays as it is
+        unsafe {
+            let own = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, windows::core::w!("STATIC"), windows::core::w!("x"), WS_POPUP | WS_VISIBLE, -4000, -4000, 10, 10, None, None, None, None).unwrap();
+            let seat = h.seats.iter_mut().find(|s| s.target == b).unwrap();
+            seat.gone = Instant::now().checked_sub(NEXT * 2);
+            let pid = opened::owner(own);
+            seat.at = Some(Sits { h: own.0 as isize, pid, since: Instant::now(), n: 3, stands: false });
+            let j = jobs(&[(b, true)]);
+            let k = known(&j);
+            assert!(h.enter(j, k, &first, |_| true).is_empty());
+            assert!(h.seats.iter().find(|s| s.target == b).unwrap().at.unwrap().stands);
+            let _ = DestroyWindow(own);
+        }
         // over at last
         h.seats.iter_mut().for_each(|s| s.begin = Instant::now().checked_sub(PATIENCE).unwrap());
         assert!(h.look().is_none() && h.seats.is_empty());
