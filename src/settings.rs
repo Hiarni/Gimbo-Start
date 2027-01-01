@@ -185,7 +185,6 @@ pub struct Set {
     pub checks: Option<Vec<crate::health::Check>>,
     pub checking: bool,
     /// the last one started, and the settings it was about
-    pub asked: u32,
     pub checked: String,
     /// a field to bring into view
     show: Option<Txt>,
@@ -3095,7 +3094,7 @@ pub fn perform(d: Do) {
                 note(tr("Windows hat die Änderung nicht angenommen", "Windows did not accept the change").into());
             }
             app::with(|a| {
-                a.examine_again(0);
+                a.examine_again(1500);
                 a.repaint_set();
             });
         }
@@ -3612,15 +3611,16 @@ mod tests {
     fn the_check_follows_what_is_switched() {
         let (mut a, _) = window(1064.0, 721.0);
         a.examine(0);
-        *a.got_checks.lock().unwrap() = Some((a.set.asked, Vec::new()));
+        *a.got_checks.lock().unwrap() = Some((a.asked_check.load(std::sync::atomic::Ordering::Relaxed), Vec::new()));
         a.checks_came();
         a.set.h = HWND(8 as *mut _);
-        let n = a.set.asked;
+        let asked = |a: &App| a.asked_check.load(std::sync::atomic::Ordering::Relaxed);
+        let n = asked(&a);
         a.apply();
-        assert_eq!(a.set.asked, n, "nothing it is about");
+        assert_eq!(asked(&a), n, "nothing it is about");
         a.cfg.win_key = !a.cfg.win_key;
         a.apply();
-        assert_eq!(a.set.asked, n + 1);
+        assert_eq!(asked(&a), n + 1);
         // an answer from before does not count
         *a.got_checks.lock().unwrap() = Some((n, crate::health::every()));
         a.checks_came();

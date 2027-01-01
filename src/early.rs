@@ -2,6 +2,8 @@
 //! minute after signing in, one after the other. A task of the Task Scheduler runs at once. The entry
 //! in that list stays what counts: switched off there (or in the Task Manager), the task does nothing.
 
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
@@ -90,8 +92,16 @@ fn sync(name: &str, on: bool, exe: &str) -> windows::core::Result<()> {
     }
     Ok(())
 }
-/// Is the task there, for this copy of the program?
+/// how often it is being made to fit just now
+static FITTING: AtomicU32 = AtomicU32::new(0);
+/// Is the task there, for this copy of the program? Not on the thread of a window: it waits for `fit`.
 pub fn there() -> bool {
+    for _ in 0..60 {
+        if FITTING.load(Relaxed) == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     let task = || unsafe {
         let s: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_ALL)?;
         let no = VARIANT::default();
@@ -109,9 +119,13 @@ pub fn fit() {
     }
     // one after the other, the last one counts
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    FITTING.fetch_add(1, Relaxed);
     util::spawn_com("early", || {
-        let _g = TURN.lock();
-        set(crate::settings::autostart());
+        {
+            let _g = TURN.lock();
+            set(crate::settings::autostart());
+        }
+        FITTING.fetch_sub(1, Relaxed);
     });
 }
 fn set(on: bool) {

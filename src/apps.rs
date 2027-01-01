@@ -322,6 +322,23 @@ pub fn leads(path: &str) -> Option<(String, String)> {
     }
 }
 
+/// What a shortcut was made for is not at its place: does Windows know where it went? (As when it is
+/// started, but without a question and without looking for something alike.)
+pub fn follows(path: &str) -> bool {
+    unsafe {
+        let run = || -> windows::core::Result<bool> {
+            let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            l.cast::<IPersistFile>()?.Load(PCWSTR(util::wide(path).as_ptr()), STGM_READ)?;
+            // the upper half: so many milliseconds
+            l.Resolve(windows::Win32::Foundation::HWND::default(), (SLR_NO_UI.0 | SLR_NOUPDATE.0 | SLR_NOSEARCH.0) as u32 | 1500 << 16)?;
+            let mut b = [0u16; 1024];
+            l.GetPath(&mut b, std::ptr::null_mut(), 0)?;
+            Ok(std::path::Path::new(&util::from_wide(&b)).exists())
+        };
+        run().unwrap_or(false)
+    }
+}
+
 /// Documents opened last with an app, newest first.
 pub fn recent(aumid: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();

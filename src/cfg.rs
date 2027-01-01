@@ -524,6 +524,7 @@ impl Config {
         for s in self.pages.iter_mut().filter_map(|p| p.side.as_mut()) {
             s.retain(|s| !mine(&s.target));
         }
+        self.hotkeys.retain(|h| !mine(&h.target));
     }
     fn drop_empty(&mut self) {
         drop_empty(&mut self.pins);

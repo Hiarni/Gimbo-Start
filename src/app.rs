@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -261,6 +261,9 @@ pub struct App {
     /// the displays the open menu was last measured for
     watched: Vec<Widget>,
     pub got_rooms: Arc<Mutex<Option<crate::scene::Kept>>>,
+    /// how many checks were asked for, and when the last one is to look
+    pub asked_check: Arc<AtomicU32>,
+    pub check_at: Option<Instant>,
     pub got_checks: Arc<Mutex<Option<(u32, Vec<crate::health::Check>)>>>,
     pub got_thumbs: Arc<Mutex<Vec<(String, Option<Img>)>>>,
     asked_button: bool,
@@ -371,6 +374,8 @@ impl App {
             got_button: Default::default(),
             watched: Vec::new(),
             got_rooms: Default::default(),
+            asked_check: Default::default(),
+            check_at: None,
             got_checks: Default::default(),
             got_thumbs: Default::default(),
             asked_button: false,
@@ -907,7 +912,7 @@ impl App {
             }
         }
         self.set.stale = true;
-        if self.set.checks.is_some() && self.set.checked != self.check_key() {
+        if self.set.checked != self.check_key() {
             self.examine_again(900);
         }
         let size = (self.cfg.icon, self.cfg.scale);
@@ -3867,11 +3872,11 @@ mod tests {
         a.cfg.folders = vec!["C:\\weg".into(), "C:\\da".into()];
         a.kept = keep_of(&a.cfg);
         let (pins, side) = (a.cfg.pins.clone(), a.cfg.side.len());
-        mend(&mut a, Check::Pins(vec!["demo!1".into()]));
+        mend(&mut a, Check::Pins(vec!["demo!1".into()], 0));
         assert!(!a.cfg.is_pinned("demo!1") && a.cfg.is_pinned("demo!2") && a.cfg.side.len() == side - 1);
         a.do_act(Act::Undo);
         assert!(a.cfg.pins == pins && a.cfg.side.len() == side);
-        mend(&mut a, Check::Folders(Some(vec!["C:\\weg".into()])));
+        mend(&mut a, Check::Folders(Some((1, vec!["C:\\weg".into()], 0))));
         assert_eq!(a.cfg.folders, ["C:\\da"]);
         // the sum of it
         let sum = |a: &mut App, v: Vec<Check>| {
@@ -3885,7 +3890,7 @@ mod tests {
         // while it runs nothing old is shown as the answer, and the answer ends it
         a.examine(0);
         assert!(a.set.checking && a.check_sum() != two);
-        *a.got_checks.lock().unwrap() = Some((a.set.asked, Vec::new()));
+        *a.got_checks.lock().unwrap() = Some((a.asked_check.load(Relaxed), Vec::new()));
         a.checks_came();
         assert!(!a.set.checking && a.set.checks.as_ref().is_some_and(|v| v.is_empty()));
     }

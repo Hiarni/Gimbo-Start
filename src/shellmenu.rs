@@ -29,13 +29,13 @@ fn command() -> String {
 }
 /// Is the entry there, and does it lead to this program?
 pub fn on() -> bool {
-    util::reg_str(HKEY_CURRENT_USER, &format!(r"{}\command", PLACES[0]), "").is_some_and(|s| s.eq_ignore_ascii_case(&command()))
+    PLACES.iter().all(|k| util::reg_str(HKEY_CURRENT_USER, &format!(r"{k}\command"), "").is_some_and(|s| s.eq_ignore_ascii_case(&command())))
 }
 pub fn state() -> crate::health::Entry {
     use crate::health::Entry;
     if on() {
         Entry::On
-    } else if util::reg_str(HKEY_CURRENT_USER, &format!(r"{}\command", PLACES[0]), "").is_some() {
+    } else if PLACES.iter().any(|k| util::reg_str(HKEY_CURRENT_USER, &format!(r"{k}\command"), "").is_some()) {
         Entry::Elsewhere
     } else {
         Entry::Off
