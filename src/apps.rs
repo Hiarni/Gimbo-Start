@@ -103,8 +103,26 @@ fn web_page(url_file: &str) -> bool {
     to.is_none_or(|u| !u.contains(':') || ["http:", "https:", "file:", "mailto:"].iter().any(|p| u.starts_with(p)))
 }
 
-fn walk(dir: &Path, folder: &str, depth: u32, out: &mut Vec<App>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+/// The Start menu folders, and whether all of them could be read. One that does not exist is empty; one
+/// that is out of reach (on a server, right after signing in) is not.
+fn walk_all(folders: &[Option<PathBuf>], out: &mut Vec<App>) -> bool {
+    let mut all = true;
+    for d in folders {
+        let Some(d) = d else {
+            all = false;
+            continue;
+        };
+        if let Err(e) = walk(d, "", 0, out) {
+            if e.kind() != std::io::ErrorKind::NotFound || crate::cfg::away(d) {
+                util::log(&format!("start menu folder: {e}"));
+                all = false;
+            }
+        }
+    }
+    all
+}
+fn walk(dir: &Path, folder: &str, depth: u32, out: &mut Vec<App>) -> std::io::Result<()> {
+    let rd = std::fs::read_dir(dir)?;
     for e in rd.flatten() {
         let p = e.path();
         let s = p.to_string_lossy().into_owned();
@@ -114,7 +132,7 @@ fn walk(dir: &Path, folder: &str, depth: u32, out: &mut Vec<App>) {
                 // the name Windows shows (translated by desktop.ini)
                 let n = item(&s).map(|i| display_name(&i)).ok().filter(|n| !n.is_empty()).unwrap_or_else(|| e.file_name().to_string_lossy().into_owned());
                 // folders inside folders lie flat in the outer one
-                walk(&p, if folder.is_empty() { &n } else { folder }, depth + 1, out);
+                let _ = walk(&p, if folder.is_empty() { &n } else { folder }, depth + 1, out);
             }
         } else if p.extension().is_some_and(|x| ["lnk", "url", "appref-ms", "exe"].iter().any(|k| x.eq_ignore_ascii_case(k))) {
             let name = item(&s).map(|i| display_name(&i)).unwrap_or_default();
@@ -125,14 +143,13 @@ fn walk(dir: &Path, folder: &str, depth: u32, out: &mut Vec<App>) {
             }
         }
     }
+    Ok(())
 }
 
 /// The programs, and whether that is all: right after signing in the shell may not be ready yet.
 pub fn scan() -> (Vec<App>, bool) {
     let mut out = Vec::new();
-    for d in menu_folders() {
-        walk(&d, "", 0, &mut out);
-    }
+    let read = walk_all(&[FOLDERID_Programs, FOLDERID_CommonPrograms].each_ref().map(util::folder_to_be), &mut out);
     // names → app id, and the packaged apps themselves
     let mut ids: HashMap<String, String> = HashMap::new();
     let mut packaged = Vec::new();
@@ -161,7 +178,7 @@ pub fn scan() -> (Vec<App>, bool) {
     let have: HashSet<String> = out.iter().map(|a| a.key.clone()).collect();
     out.extend(packaged.into_iter().filter(|a| !have.contains(&a.key)));
     tidy(&mut out);
-    let whole = r.is_ok() && !out.is_empty();
+    let whole = read && r.is_ok() && !out.is_empty();
     (out, whole)
 }
 
@@ -359,6 +376,18 @@ mod tests {
         let mut v = vec![a("Konfiguration", "Produkt A", "1"), a("Konfiguration", "Produkt B", "2")];
         tidy(&mut v);
         assert_eq!(v.iter().map(|a| a.folder.as_str()).collect::<Vec<_>>(), ["Produkt A", "Produkt B"]);
+    }
+    #[test]
+    fn a_folder_out_of_reach_is_not_empty() {
+        let d = std::env::temp_dir().join(format!("gimbo-start-menu-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let free = ('D'..='Z').rev().map(|c| format!("{c}:\\")).find(|p| !Path::new(p).exists()).unwrap();
+        let mut out = Vec::new();
+        // never made: empty
+        assert!(walk_all(&[Some(d.clone()), Some(d.join("nie"))], &mut out));
+        assert!(!walk_all(&[Some(d.clone()), Some(Path::new(&free).join("Start").join("Programs"))], &mut out));
+        assert!(!walk_all(&[None, Some(d.clone())], &mut out));
+        let _ = std::fs::remove_dir(&d);
     }
     #[test]
     fn the_list_of_the_last_time() {

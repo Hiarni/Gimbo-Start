@@ -4,6 +4,7 @@
 
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::TaskScheduler::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Variant::VARIANT;
@@ -21,32 +22,31 @@ fn name() -> String {
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
-/// Who is signed in, as Windows counts users.
-fn sid() -> Option<String> {
-    use windows::Win32::Security::{Authorization::ConvertSidToStringSidW, *};
-    unsafe {
-        let mut t = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t).ok()?;
-        // (as u64, so it lies right for the structure)
-        let mut b = [0u64; 32];
-        let mut n = 0;
-        let r = GetTokenInformation(t, TokenUser, Some(b.as_mut_ptr() as *mut _), size_of_val(&b) as u32, &mut n);
-        let _ = CloseHandle(t);
-        r.ok()?;
-        let mut s = PWSTR::null();
-        ConvertSidToStringSidW((*(b.as_ptr() as *const TOKEN_USER)).User.Sid, &mut s).ok()?;
-        let r = s.to_string().ok();
-        let _ = LocalFree(Some(HLOCAL(s.0 as *mut _)));
-        r
-    }
+const DAY: u64 = 86_400;
+/// The task ends by itself after so many days, and is put off at a start of the program: one left over
+/// (the program deleted by hand, or removed by a setup that did not know the task) goes away.
+const LASTS: u64 = 120 * DAY;
+/// A moment (seconds since 1970) as the Task Scheduler writes it.
+fn moment(s: u64) -> String {
+    let (d, t) = (s / DAY, s % DAY);
+    // days → date, counted in years that begin in March
+    let z = d + 719_468;
+    let (era, doe) = (z / 146_097, z % 146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (day, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let y = yoe + era * 400 + (m <= 2) as u64;
+    format!("{y:04}-{m:02}-{day:02}T{:02}:{:02}:{:02}Z", t / 3600, t / 60 % 60, t % 60)
 }
 fn action(exe: &str) -> String {
     format!("<Command>{}</Command>", esc(exe))
 }
 /// (Without a priority of its own a task runs behind everything else.)
-fn xml(exe: &str, user: &str) -> String {
+fn xml(exe: &str, user: &str, now: u64) -> String {
     format!(
-        r#"<?xml version="1.0"?><Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><RegistrationInfo><Description>Gimbo Start</Description></RegistrationInfo><Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers><Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT5M</ExecutionTimeLimit><Priority>5</Priority></Settings><Actions Context="Author"><Exec>{}<Arguments>{ARG}</Arguments></Exec></Actions></Task>"#,
+        r#"<?xml version="1.0"?><Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><RegistrationInfo><Description>Gimbo Start</Description></RegistrationInfo><Triggers><LogonTrigger><Enabled>true</Enabled><EndBoundary>{}</EndBoundary><UserId>{user}</UserId></LogonTrigger></Triggers><Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><DeleteExpiredTaskAfter>PT0S</DeleteExpiredTaskAfter><ExecutionTimeLimit>PT5M</ExecutionTimeLimit><Priority>5</Priority></Settings><Actions Context="Author"><Exec>{}<Arguments>{ARG}</Arguments></Exec></Actions></Task>"#,
+        moment(now + LASTS),
         action(exe)
     )
 }
@@ -58,10 +58,14 @@ enum Todo {
 }
 /// `have`: the task as it is. That of another copy of the program is left alone as long as this one
 /// does not start with Windows.
-fn todo(on: bool, have: Option<&str>, exe: &str) -> Todo {
+fn todo(on: bool, have: Option<&str>, exe: &str, now: u64) -> Todo {
     let ours = have.is_some_and(|x| x.to_lowercase().contains(&action(exe).to_lowercase()));
+    // (written like this, the later one is the greater one)
+    let end = have.and_then(|x| x.split("<EndBoundary>").nth(1)?.split('<').next());
+    let long = end.is_some_and(|e| e > moment(now + LASTS / 2).as_str());
     match (on, ours) {
         (true, false) => Todo::Write,
+        (true, true) if !long => Todo::Write,
         (false, true) => Todo::Delete,
         _ => Todo::Nothing,
     }
@@ -74,12 +78,13 @@ fn sync(name: &str, on: bool, exe: &str) -> windows::core::Result<()> {
         let f = s.GetFolder(&BSTR::from("\\"))?;
         let n = BSTR::from(name);
         let have = f.GetTask(&n).and_then(|t| t.Xml()).ok().map(|x| x.to_string());
-        match todo(on, have.as_deref(), exe) {
+        let now = util::unix_now();
+        match todo(on, have.as_deref(), exe, now) {
             Todo::Nothing => {}
             Todo::Delete => f.DeleteTask(&n, 0)?,
             Todo::Write => {
-                let Some(user) = sid() else { return Err(E_FAIL.into()) };
-                f.RegisterTask(&n, &BSTR::from(xml(exe, &user)), TASK_CREATE_OR_UPDATE.0, &no, &no, TASK_LOGON_INTERACTIVE_TOKEN, &no)?;
+                let Some(user) = crate::user::sid() else { return Err(E_FAIL.into()) };
+                f.RegisterTask(&n, &BSTR::from(xml(exe, &user, now)), TASK_CREATE_OR_UPDATE.0, &no, &no, TASK_LOGON_INTERACTIVE_TOKEN, &no)?;
             }
         }
     }
@@ -140,14 +145,46 @@ fn by_explorer(line: &str) -> windows::core::Result<()> {
         r
     }
 }
+const ENDED: &str = r"Software\GimboStart\Ended";
+/// When this user signed in: another number each time.
+fn signed_in() -> Option<u64> {
+    use windows::Win32::System::RemoteDesktop::*;
+    unsafe {
+        let (mut p, mut n) = (PWSTR::null(), 0);
+        WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfo, &mut p, &mut n).ok()?;
+        let t = (n as usize >= size_of::<WTSINFOW>()).then(|| (p.0 as *const WTSINFOW).read_unaligned().LogonTime as u64);
+        WTSFreeMemory(p.0 as *mut _);
+        t.filter(|t| *t != 0)
+    }
+}
+/// Somebody ended the program. Windows' list, which comes later than the task, is not to start it again.
+pub fn ended() {
+    if let Some(t) = signed_in() {
+        util::reg_set_for_now(HKEY_CURRENT_USER, ENDED, "Session", &t.to_string());
+    }
+}
+/// Started with Windows: was it ended already since signing in?
+pub fn was_ended() -> bool {
+    same(util::reg_str(HKEY_CURRENT_USER, ENDED, "Session"), signed_in())
+}
+fn same(ended: Option<String>, now: Option<u64>) -> bool {
+    now.is_some_and(|n| ended.is_some_and(|e| e == n.to_string()))
+}
+/// Somebody started it again.
+pub fn wanted() {
+    util::reg_delete_tree(HKEY_CURRENT_USER, ENDED);
+}
+
 /// Started by the task: waits for the taskbar and starts the program itself.
 pub fn run() {
     if !crate::settings::autostart() {
         return;
     }
     // (two minutes: the task is ended after five)
-    for _ in 0..2400 {
-        if unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_ok() {
+    let t = std::time::Instant::now();
+    while t.elapsed().as_secs() < 120 {
+        // the settings may lie on a drive that comes later: without them it would run with none
+        if unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_ok() && !crate::cfg::away(&util::home_dir()) {
             // if not, Windows' list starts it in a moment
             if let Err(e) = by_explorer(&format!("\"{}\" --autostart", util::exe_path().display())) {
                 util::log(&format!("early start: {e}"));
@@ -163,7 +200,9 @@ mod tests {
     use super::*;
     #[test]
     fn the_switch_decides() {
-        let x = xml(r"C:\A & B\GimboStart.exe", "S-1-5-21-1");
+        let now = 1_798_761_600;
+        let x = xml(r"C:\A & B\GimboStart.exe", "S-1-5-21-1", now);
+        let todo = |on, have: Option<&str>, exe: &str| todo(on, have, exe, now);
         assert!(x.contains(r"<Command>C:\A &amp; B\GimboStart.exe</Command><Arguments>--early</Arguments>"));
         assert_eq!(todo(true, None, r"C:\A & B\GimboStart.exe"), Todo::Write);
         assert_eq!(todo(true, Some(&x), r"c:\a & b\gimbostart.exe"), Todo::Nothing);
@@ -171,6 +210,24 @@ mod tests {
         assert_eq!(todo(false, Some(&x), r"C:\A & B\GimboStart.exe"), Todo::Delete);
         assert_eq!(todo(false, Some(&x), r"D:\GimboStart.exe"), Todo::Nothing);
         assert_eq!(todo(false, None, r"D:\GimboStart.exe"), Todo::Nothing);
+        // it ends by itself, and is put off in time; one without an end gets one
+        assert!(x.contains("<EndBoundary>2027-05-01T00:00:00Z</EndBoundary>"));
+        let later = |d: u64| super::todo(true, Some(&x), r"C:\A & B\GimboStart.exe", now + d * DAY);
+        assert_eq!((later(59), later(61)), (Todo::Nothing, Todo::Write));
+        let x = x.replace("EndBoundary", "Nichts");
+        assert_eq!(todo(true, Some(&x), r"C:\A & B\GimboStart.exe"), Todo::Write);
+    }
+    #[test]
+    fn moments() {
+        for (s, w) in [(0, "1970-01-01T00:00:00Z"), (951_782_400, "2000-02-29T00:00:00Z"), (1_735_689_599, "2024-12-31T23:59:59Z"), (4_107_542_400, "2100-03-01T00:00:00Z")] {
+            assert_eq!(moment(s), w);
+        }
+    }
+    #[test]
+    fn ended_counts_for_this_sign_in_only() {
+        assert!(signed_in().is_some());
+        assert!(same(Some("7".into()), Some(7)));
+        assert!(!same(Some("7".into()), Some(8)) && !same(None, Some(7)) && !same(Some("7".into()), None));
     }
     /// The real service, without administrator rights. The task leads to nothing and is gone at the end.
     #[test]
@@ -188,7 +245,7 @@ mod tests {
             };
             sync(&n, true, exe).unwrap();
             let have = there();
-            let fits = todo(true, have.as_deref(), exe);
+            let fits = todo(true, have.as_deref(), exe, util::unix_now());
             sync(&n, false, exe).unwrap();
             assert_eq!(fits, Todo::Nothing, "{have:?}");
             assert!(have.is_some_and(|x| x.contains("LogonTrigger") && x.contains("<Priority>5</Priority>") && !x.contains("HighestAvailable")));

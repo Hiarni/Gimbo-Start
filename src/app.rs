@@ -60,6 +60,7 @@ const T_AGAIN: usize = 7;
 const T_TICK: usize = 8;
 const T_PIN: usize = 9;
 const T_NATIVE: usize = 10;
+const T_ENLIST: usize = 11;
 
 pub type Change = Rc<dyn Fn(&mut Config)>;
 pub type SideChange = Rc<dyn Fn(&mut crate::cfg::Side)>;
@@ -240,8 +241,14 @@ pub struct App {
     /// how often Windows' own menu was looked for without being in front yet
     native: isize,
     told: Option<(bool, Instant)>,
-    /// when the menu opened in place of Windows' own
-    instead: Option<Instant>,
+    /// when the menu opened in place of Windows' own, over which window, and where the mouse was
+    instead: Option<(Instant, isize, POINT)>,
+    /// how much larger than 100 % the screen was the menu opened on last
+    dpi: Option<f32>,
+    /// the shell told of changes: a program may have a new icon
+    icons_old: bool,
+    /// icon and menu size the icons are fetched for
+    icon_size: (u32, u32),
     /// the screen to open on, when what was in front there no longer is
     screen: Option<isize>,
     fresh: bool,
@@ -271,6 +278,7 @@ impl App {
         let fresh = first_time(&l, &usage);
         let cfg = l.cfg;
         speak(cfg.lang);
+        let icon_size = (cfg.icon, cfg.scale);
         Ok(App {
             main,
             undo: Vec::new(),
@@ -331,6 +339,9 @@ impl App {
             native: 0,
             told: None,
             instead: None,
+            dpi: None,
+            icons_old: false,
+            icon_size,
             screen: None,
             cfg,
         })
@@ -764,6 +775,11 @@ impl App {
             }
         }
         self.set.stale = true;
+        let size = (self.cfg.icon, self.cfg.scale);
+        if !self.demo && std::mem::replace(&mut self.icon_size, size) != size {
+            self.icons.new_sizes();
+            self.icons_ahead();
+        }
         if self.menu.shown {
             self.load_texture();
             ui::dress(self.menu.h, &self.mtheme, ui::glass_now(self.cfg.glass), self.cfg.corner);
@@ -934,7 +950,6 @@ impl App {
         let gone = std::mem::take(&mut self.gone);
         let Some((mut v, whole)) = self.scanned.lock().unwrap().take() else { return };
         apps::without(&mut v, &gone);
-        let first = !self.ready;
         // right after signing in the shell may have little to tell: ask again, a few times
         self.short_scans = if whole { 0 } else { self.short_scans + 1 };
         let again = (1..6).contains(&self.short_scans);
@@ -942,6 +957,10 @@ impl App {
             unsafe { SetTimer(Some(self.main), T_SCAN, 1500 << self.short_scans, None) };
         }
         self.ready |= !again || !v.is_empty();
+        if std::mem::take(&mut self.icons_old) {
+            // shown as they are until the new ones are there
+            self.icons.renew();
+        }
         // a list with holes takes the place of a good one only when it stays that way
         if !v.is_empty() && (whole || self.apps.is_empty() || !again) {
             let changed = v != self.apps;
@@ -955,10 +974,6 @@ impl App {
                 self.note_names();
                 if whole {
                     self.own_targets();
-                }
-                if !first && changed {
-                    // an updated program may have a new icon
-                    self.icons.renew();
                 }
             }
             if self.fresh && !again && self.cfg.pins.is_empty() {
@@ -983,12 +998,9 @@ impl App {
     }
     /// Fetches the icons of all programs, in the size they will have in the menu.
     fn icons_ahead(&mut self) {
-        let k = if self.menu.sized.is_some() {
-            self.menu.scale
-        } else {
-            // not opened yet: most likely on the main screen
-            ui::dpi_scale(unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }) * self.cfg.scale as f32 / 100.0
-        };
+        // not opened yet: most likely on the main screen
+        let dpi = self.dpi.unwrap_or_else(|| ui::dpi_scale(unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }));
+        let k = dpi * self.cfg.scale as f32 / 100.0;
         let px = |size: u32| (size as f32 * k).round().max(1.0) as u32;
         let (row, tile) = (px(self.cfg.icon as u32), px(self.cfg.icon.max(32) as u32));
         let pins: Vec<String> = self.cfg.all_pins().filter(|p| p.icon.is_empty() && crate::known::find(&p.target).is_none() && crate::menu::web_address(&p.target).is_none()).map(|p| p.target.clone()).collect();
@@ -1255,6 +1267,9 @@ pub fn show(tray: Option<isize>, view: View) {
             let (mon, work) = ui::monitor_info(m);
             let k = ui::dpi_scale(m) * a.cfg.scale as f32 / 100.0;
             a.menu.scale = k;
+            a.dpi = Some(ui::dpi_scale(m));
+            a.icons.again();
+            a.instead = None;
             a.menu.limit = (work.bottom - work.top) as f32 / k - 2.0 * a.cfg.gap as f32 - 4.0;
             // where it was left, if wanted
             a.menu.view = if view == View::Home && a.cfg.last_view && a.usage.all { View::All } else { view };
@@ -1457,6 +1472,7 @@ pub fn hide() {
                 let keep: std::collections::HashSet<String> =
                     a.cfg.all_pins().flat_map(|p| [p.target.clone(), crate::icons::own(&p.icon)]).chain(a.cfg.side.iter().flat_map(|s| [s.target.clone(), crate::icons::own(&s.icon)])).chain(a.cfg.side.iter().filter_map(|s| crate::known::find(&s.target)).map(crate::menu::known_icon)).chain(a.apps.iter().map(|x| x.target.clone())).collect();
                 a.icons.trim(|t| keep.contains(t));
+                a.icons.drop_sizes();
             }
         });
     }
@@ -1509,8 +1525,7 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 let on = loword(w.0 as isize) != 0;
                 peek(|a| a.active = on);
                 if !on {
-                    let click = !cfg!(test) && [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0);
-                    if peek(|a| a.menu.shown && hook::given_back(a.instead.map(|t| t.elapsed().as_millis()), click)) == Some(true) {
+                    if peek(|a| a.menu.shown).unwrap_or_default() && still_ours() {
                         hurry();
                     } else {
                         hide();
@@ -1572,6 +1587,8 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                     }
                 });
             }
+            // meant for Windows' menu, which was in front a moment ago
+            WM_KEYDOWN if w.0 as u16 == VK_ESCAPE.0 && GetMessageExtraInfo().0 as usize == hook::MAGIC => {}
             WM_KEYDOWN => {
                 let vk = VIRTUAL_KEY(w.0 as u16);
                 with(|a| {
@@ -1642,8 +1659,35 @@ fn slide(h: HWND) {
 
 /// The menu was opened in place of Windows' own.
 fn in_place() {
-    peek(|a| a.instead = a.menu.shown.then(Instant::now));
+    let mut p = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut p) };
+    peek(|a| a.instead = a.menu.shown.then(|| (Instant::now(), hook::under(), p)));
     hurry();
+}
+/// Windows' menu tells that it is open: still because of the press our menu opened for?
+fn just_in_place() -> bool {
+    peek(|a| a.menu.shown && a.instead.is_some_and(|(t, ..)| t.elapsed().as_millis() < 1000)) == Some(true)
+}
+/// The menu is not in front. Did Windows do that while its own menu closed, or somebody who went elsewhere?
+fn still_ours() -> bool {
+    let Some((t, under, was)) = peek(|a| a.instead).flatten() else { return false };
+    let ms = t.elapsed().as_millis();
+    let to = if cfg!(test) { hook::Front::Before } else { hook::front(under) };
+    hook::given_back(Some(ms), !cfg!(test) && went(ms, was), to)
+}
+/// Is somebody clicking, or opening Windows' search? A program with administrator rights in front keeps
+/// the mouse buttons to itself: there it is a click when the mouse was moved onto it.
+fn went(ms: u128, was: POINT) -> bool {
+    unsafe {
+        let down = |k: &[VIRTUAL_KEY]| k.iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0);
+        if down(&[VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]) || down(&[VK_LWIN, VK_RWIN]) && down(&[VK_S, VK_Q]) {
+            return true;
+        }
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        // (Windows gives the focus back much sooner)
+        ms > 300 && p != was && GetAncestor(WindowFromPoint(p), GA_ROOT) == GetForegroundWindow()
+    }
 }
 /// Windows' own menu is closing: only while it does, the focus is free to be taken. So the open menu
 /// asks for it often for a while.
@@ -1662,6 +1706,12 @@ fn watch_front(h: HWND) {
             peek(|a| a.tries = 0);
             let _ = KillTimer(Some(h), T_FRONT);
             return;
+        }
+        // it never had the focus, and by now another window has
+        if let Some((t, under, _)) = peek(|a| a.instead).flatten() {
+            if t.elapsed().as_millis() < 3000 && hook::front(under) == hook::Front::Other {
+                return hide();
+            }
         }
         let n = peek(|a| {
             a.tries += 1;
@@ -1789,7 +1839,10 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                             hook::close_native();
                             // Windows may have dropped the hook
                             hook::renew();
-                            if peek(|a| hook::new_press(a.told(), false)) == Some(true) {
+                            if just_in_place() {
+                                // a busy PC: still the same press
+                                hurry();
+                            } else if peek(|a| hook::new_press(a.told(), false)) == Some(true) {
                                 toggle(None);
                                 in_place();
                                 peek(|a| a.told = Some((false, Instant::now())));
@@ -1866,6 +1919,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 if !l.is_invalid() {
                     let _ = SHChangeNotification_Unlock(l);
                 }
+                peek(|a| a.icons_old = true);
                 // installing brings many of these: read once it is quiet
                 SetTimer(Some(h), T_SCAN, 2500, None);
             }
@@ -1879,6 +1933,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                     let _ = KillTimer(Some(h), T_PIN);
                     with(|a| a.pin_waiting());
                 }
+                T_ENLIST => enlist(h, false),
                 T_SCAN => {
                     let _ = KillTimer(Some(h), T_SCAN);
                     with(|a| a.scan());
@@ -1907,6 +1962,13 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                     std::thread::spawn(launch::refresh_environment);
                 }
                 SetTimer(Some(h), T_THEME, 500, None);
+            }
+            WM_DISPLAYCHANGE => {
+                with(|a| {
+                    a.dpi = None;
+                    a.icons.new_sizes();
+                    a.icons_ahead();
+                });
             }
             WM_WTSSESSION_CHANGE => {
                 if w.0 as u32 == WTS_SESSION_UNLOCK || w.0 as u32 == WTS_CONSOLE_CONNECT || w.0 as u32 == WTS_REMOTE_CONNECT {
@@ -1938,7 +2000,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             }
             _ if m != 0 && m == EXPLORER.load(Relaxed) => {
                 // the Explorer started anew and knows nothing of our wish for messages
-                watch_shell(h);
+                enlist(h, true);
                 SetTimer(Some(h), T_SCAN, 2500, None);
             }
             _ => return DefWindowProcW(h, m, w, l),
@@ -1984,17 +2046,62 @@ fn click(kind: usize, tray: isize) {
     }
 }
 
-/// Asks to be told when programs are installed or removed.
-unsafe fn watch_shell(h: HWND) {
+/// What the shell is asked to tell. Right after signing in it may not be ready for that: tried again until
+/// all of it is there. `anew`: nothing asked before counts any more.
+fn enlist(h: HWND, anew: bool) {
+    #[derive(Default)]
+    struct Asked {
+        native: Option<(windows::Win32::UI::Shell::IAppVisibility, u32)>,
+        locked: bool,
+        shell: bool,
+        tries: u32,
+    }
+    thread_local!(static ASKED: RefCell<Asked> = RefCell::default());
+    let mut a = ASKED.take();
+    if anew {
+        (a.shell, a.tries) = (false, 0);
+    }
+    if anew || a.native.is_none() {
+        a.native = hook::watch_native(a.native.take());
+    }
+    if !a.locked {
+        a.locked = unsafe { WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION) }.is_ok();
+    }
+    if !a.shell {
+        a.shell = unsafe { watch_shell(h) };
+        if a.shell && a.tries > 0 {
+            // what happened until now was not told
+            unsafe { SetTimer(Some(h), T_SCAN, 2500, None) };
+        }
+    }
+    let all = a.shell && a.locked && a.native.is_some();
+    a.tries += 1;
+    unsafe {
+        if all || a.tries > 60 {
+            if !all {
+                util::log(&format!("not told by the shell: programs {}, locking {}, menu {}", a.shell, a.locked, a.native.is_some()));
+            }
+            let _ = KillTimer(Some(h), T_ENLIST);
+        } else {
+            SetTimer(Some(h), T_ENLIST, 5000, None);
+        }
+    }
+    ASKED.set(a);
+}
+
+/// Asks to be told when programs are installed or removed. False: not for all of the places.
+unsafe fn watch_shell(h: HWND) -> bool {
     thread_local!(static ASKED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) });
     unsafe {
         for id in ASKED.with(|v| v.take()) {
             let _ = SHChangeNotifyDeregister(id);
         }
         let names: Vec<String> = apps::menu_folders().into_iter().map(|p| p.to_string_lossy().into_owned()).chain(["shell:AppsFolder".to_string()]).collect();
+        let mut all = names.len() == 3;
         for n in names {
             let w = util::wide(&n);
             let mut id = std::ptr::null_mut();
+            let before = ASKED.with(|v| v.borrow().len());
             if SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut id, 0, None).is_ok() {
                 let e = SHChangeNotifyEntry { pidl: id, fRecursive: true.into() };
                 let what = SHCNE_CREATE | SHCNE_DELETE | SHCNE_RENAMEITEM | SHCNE_MKDIR | SHCNE_RMDIR | SHCNE_RENAMEFOLDER | SHCNE_UPDATEDIR | SHCNE_UPDATEITEM;
@@ -2006,7 +2113,9 @@ unsafe fn watch_shell(h: HWND) {
                 }
                 windows::Win32::System::Com::CoTaskMemFree(Some(id as *const _));
             }
+            all &= ASKED.with(|v| v.borrow().len()) > before;
         }
+        all
     }
 }
 
@@ -2069,9 +2178,7 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
         put(a);
         crate::early::fit();
         hook::start(h, WM_TOGGLE, WM_NATIVE);
-        let _watch = hook::watch_native();
-        let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
-        watch_shell(h);
+        enlist(h, false);
         SetTimer(Some(h), T_UPDATE, 60_000, None);
         if fresh {
             SetTimer(Some(h), T_SAVE, 600, None);
@@ -2158,6 +2265,33 @@ mod tests {
         assert_eq!(state(), (false, None, Some(false)));
         take();
     }
+    /// The Esc for Windows' menu may arrive in ours; typed, it closes it.
+    #[test]
+    fn the_esc_for_windows_is_not_for_us() {
+        let mut a = demo(0);
+        a.menu.shown = true;
+        put(a);
+        let esc = || unsafe { menu_proc(HWND::default(), WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0)) };
+        let was = unsafe { SetMessageExtraInfo(LPARAM(hook::MAGIC as isize)) };
+        esc();
+        assert!(peek(|a| a.menu.shown) == Some(true));
+        unsafe { SetMessageExtraInfo(was) };
+        esc();
+        assert!(peek(|a| a.menu.shown) == Some(false));
+        take();
+    }
+    /// Told by the shell, the icons are renewed even when the list is the same; not otherwise.
+    #[test]
+    fn an_updated_program_gets_its_new_icon() {
+        let mut a = demo(0);
+        a.icons.put("a.lnk", 24, crate::symbol::Img::new(1, 1, vec![0]));
+        for (told, want) in [(false, false), (true, true)] {
+            a.icons_old = told;
+            *a.scanned.lock().unwrap() = Some((vec![store("A", "", "a.lnk")], true));
+            a.scan_done();
+            assert!(a.icons.is_old("a.lnk", 24) == want && !a.icons_old);
+        }
+    }
     /// Windows gives the focus back to the program in front, twice: the menu that just opened stays.
     #[test]
     fn focus_given_back_leaves_the_menu_open() {
@@ -2170,8 +2304,14 @@ mod tests {
         lose();
         lose();
         assert!(shown() && peek(|a| a.tries) == Some(-30));
+        // on a busy PC Windows' menu tells of it late: still the same press
+        let ago = |ms| peek(|a| a.instead = Instant::now().checked_sub(std::time::Duration::from_millis(ms)).map(|t| (t, 0, POINT::default())));
+        ago(600);
+        assert!(just_in_place());
+        ago(1200);
+        assert!(!just_in_place());
         // later it is somebody who went elsewhere
-        peek(|a| a.instead = Instant::now().checked_sub(std::time::Duration::from_secs(2)));
+        peek(|a| a.instead = Instant::now().checked_sub(std::time::Duration::from_secs(2)).map(|t| (t, 0, POINT::default())));
         lose();
         assert!(!shown());
         // opened in the usual way: at once

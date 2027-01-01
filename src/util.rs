@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::*;
-use windows::Win32::UI::Shell::{KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
+use windows::Win32::UI::Shell::{KF_FLAG_DONT_VERIFY, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
 use windows::core::{GUID, PCWSTR, PWSTR};
 
 #[cfg(not(test))]
@@ -72,8 +72,15 @@ pub fn take_pwstr(p: PWSTR) -> String {
 }
 
 pub fn known_folder(id: &GUID) -> Option<PathBuf> {
+    folder(id, KNOWN_FOLDER_FLAG(0))
+}
+/// The same, there or not.
+pub fn folder_to_be(id: &GUID) -> Option<PathBuf> {
+    folder(id, KF_FLAG_DONT_VERIFY)
+}
+fn folder(id: &GUID, flag: KNOWN_FOLDER_FLAG) -> Option<PathBuf> {
     unsafe {
-        let p = SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None).ok()?;
+        let p = SHGetKnownFolderPath(id, flag, None).ok()?;
         let s = std::ffi::OsString::from_wide(p.as_wide());
         CoTaskMemFree(Some(p.0 as *const _));
         Some(s.into())
@@ -198,10 +205,18 @@ pub fn reg_binary(root: HKEY, key: &str, name: &str) -> Option<Vec<u8>> {
     }
 }
 fn reg_write(root: HKEY, key: &str, name: &str, kind: REG_VALUE_TYPE, data: &[u8]) -> bool {
+    reg_write_as(root, key, name, kind, data, REG_OPTION_NON_VOLATILE)
+}
+/// Gone when the user signs out.
+pub fn reg_set_for_now(root: HKEY, key: &str, name: &str, v: &str) -> bool {
+    let b: Vec<u8> = wide(v).iter().flat_map(|c| c.to_le_bytes()).collect();
+    reg_write_as(root, key, name, REG_SZ, &b, REG_OPTION_VOLATILE)
+}
+fn reg_write_as(root: HKEY, key: &str, name: &str, kind: REG_VALUE_TYPE, data: &[u8], how: REG_OPEN_CREATE_OPTIONS) -> bool {
     let (k, n) = (wide(key), wide(name));
     unsafe {
         let mut h = HKEY::default();
-        if RegCreateKeyExW(root, PCWSTR(k.as_ptr()), None, None, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, None, &mut h, None).is_err() {
+        if RegCreateKeyExW(root, PCWSTR(k.as_ptr()), None, None, how, KEY_SET_VALUE, None, &mut h, None).is_err() {
             return false;
         }
         let ok = RegSetValueExW(h, PCWSTR(n.as_ptr()), None, kind, Some(data)).is_ok();

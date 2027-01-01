@@ -21,6 +21,8 @@ use crate::util;
 pub const MAGIC: usize = 0x4742_5354;
 
 static MAIN: AtomicIsize = AtomicIsize::new(0);
+/// the window in front last that is neither ours nor Windows' Start menu
+static UNDER: AtomicIsize = AtomicIsize::new(0);
 static MSG_TOGGLE: AtomicIsize = AtomicIsize::new(0);
 static MSG_NATIVE: AtomicIsize = AtomicIsize::new(0);
 pub static WIN_KEY: AtomicBool = AtomicBool::new(false);
@@ -274,6 +276,9 @@ unsafe extern "system" fn came(_: windows::Win32::UI::Accessibility::HWINEVENTHO
         let mut pid = 0;
         GetWindowThreadProcessId(w, Some(&mut pid));
         let host = is_start(&program(pid));
+        if !host && pid != std::process::id() {
+            UNDER.store(w.0 as isize, Relaxed);
+        }
         let held = [VK_LWIN, VK_RWIN, VK_S, VK_Q, VK_LBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0);
         match BLIND.with(|b| b.borrow_mut().front(now, host, held, HOT.get().1, CTRL_ESC.load(Relaxed))) {
             Came::Key(p) if ours() => {
@@ -341,6 +346,7 @@ pub fn start(main: HWND, toggle: u32, native: u32) {
         let mut h = set();
         SetTimer(None, 0, 60_000, None);
         let front = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(came), 0, 0, WINEVENT_OUTOFCONTEXT);
+        UNDER.store(GetForegroundWindow().0 as isize, Relaxed);
         hot(GetForegroundWindow());
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).0 > 0 {
@@ -418,9 +424,23 @@ pub fn new_press(last: Option<(bool, u128)>, early: bool) -> bool {
 }
 /// Our menu lost the focus. `ms`: how long ago it was opened in place of Windows' own. That one, closing,
 /// gives the focus back to the program that had it, and does so twice: nobody meant to leave our menu.
-/// `click`: a mouse button is down, so somebody did.
-pub fn given_back(ms: Option<u128>, click: bool) -> bool {
-    !click && ms.is_some_and(|ms| ms < 700)
+/// `meant`: a mouse button or the key of Windows' search is down, so somebody did. `to`: who has it now.
+pub fn given_back(ms: Option<u128>, meant: bool, to: Front) -> bool {
+    !meant && to != Front::Other && ms.is_some_and(|ms| ms < 700)
+}
+#[derive(PartialEq, Clone, Copy, Debug)]
+pub enum Front {
+    /// Windows' menu, the program our menu opened over, or nobody
+    Before,
+    Other,
+}
+/// The window our menu is opened over.
+pub fn under() -> isize {
+    UNDER.load(Relaxed)
+}
+pub fn front(under: isize) -> Front {
+    let f = unsafe { GetForegroundWindow() };
+    if f.is_invalid() || f.0 as isize == under || is_start(&front_program()) { Front::Before } else { Front::Other }
 }
 /// Opens Windows' own Start menu.
 pub fn open_native() {
@@ -449,12 +469,16 @@ impl IAppVisibilityEvents_Impl for Watch_Impl {
 }
 
 /// Keep the result alive as long as the messages are wanted.
-pub fn watch_native() -> Option<IAppVisibility> {
+/// `old`: the one to be replaced.
+pub fn watch_native(old: Option<(IAppVisibility, u32)>) -> Option<(IAppVisibility, u32)> {
     unsafe {
+        if let Some((v, n)) = old {
+            let _ = v.Unadvise(n);
+        }
         let v: IAppVisibility = CoCreateInstance(&AppVisibility, None, CLSCTX_ALL).map_err(|e| util::log(&format!("app visibility: {e}"))).ok()?;
         let w: IAppVisibilityEvents = Watch.into();
-        v.Advise(&w).map_err(|e| util::log(&format!("app visibility: {e}"))).ok()?;
-        Some(v)
+        let n = v.Advise(&w).map_err(|e| util::log(&format!("app visibility: {e}"))).ok()?;
+        Some((v, n))
     }
 }
 
@@ -590,8 +614,11 @@ mod tests {
     }
     #[test]
     fn focus_given_back_is_no_click_elsewhere() {
-        assert!(given_back(Some(0), false) && given_back(Some(120), false));
-        assert!(!given_back(Some(120), true) && !given_back(Some(900), false) && !given_back(None, false));
+        use Front::*;
+        assert!(given_back(Some(0), false, Before) && given_back(Some(120), false, Before));
+        assert!(!given_back(Some(120), true, Before) && !given_back(Some(900), false, Before) && !given_back(None, false, Before));
+        // another window: switched to
+        assert!(!given_back(Some(120), false, Other));
     }
     #[test]
     fn our_own_rights_are_not_above_us() {

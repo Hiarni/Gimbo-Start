@@ -744,7 +744,7 @@ pub fn load() -> Loaded {
 }
 
 /// The drive or share is not there (yet): that a file is missing says nothing then.
-fn away(p: &std::path::Path) -> bool {
+pub fn away(p: &std::path::Path) -> bool {
     away_by(p, |a| std::fs::metadata(a).map(|_| ()))
 }
 fn away_by(p: &std::path::Path, look: impl Fn(&std::path::Path) -> std::io::Result<()>) -> bool {

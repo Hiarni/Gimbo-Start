@@ -14,19 +14,27 @@ use crate::app::User;
 use crate::util;
 
 /// May ask the network (accounts of a company), so never on the thread of the windows. The name is
-/// asked for once.
+/// asked for until it is known.
 pub fn read() -> User {
-    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    User { name: NAME.get_or_init(name).clone(), picture: picture().map(Arc::new), small: None }
+    static NAME: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let name = known(&mut NAME.lock().unwrap(), full_name).unwrap_or_else(|| std::env::var("USERNAME").unwrap_or_default());
+    User { name, picture: picture().map(Arc::new), small: None }
 }
-fn name() -> String {
+/// Right after signing in the company may not answer yet: that is not kept.
+fn known(have: &mut Option<String>, ask: impl Fn() -> String) -> Option<String> {
+    if have.is_none() {
+        *have = Some(ask()).filter(|n| !n.trim().is_empty());
+    }
+    have.clone()
+}
+fn full_name() -> String {
     let mut b = [0u16; 256];
     let mut n = b.len() as u32;
-    let full = if unsafe { GetUserNameExW(NameDisplay, Some(PWSTR(b.as_mut_ptr())), &mut n) } { util::from_wide(&b) } else { String::new() };
-    if full.trim().is_empty() { std::env::var("USERNAME").unwrap_or_default() } else { full }
+    if unsafe { GetUserNameExW(NameDisplay, Some(PWSTR(b.as_mut_ptr())), &mut n) } { util::from_wide(&b) } else { String::new() }
 }
 
-fn sid() -> Option<String> {
+/// Who is signed in, as Windows counts users.
+pub fn sid() -> Option<String> {
     unsafe {
         let mut t = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t).ok()?;
@@ -49,4 +57,15 @@ fn sid() -> Option<String> {
 fn picture() -> Option<crate::symbol::Img> {
     let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\{}", sid()?);
     ["Image96", "Image192", "Image240", "Image64"].iter().find_map(|n| util::reg_str(HKEY_LOCAL_MACHINE, &key, n)).and_then(|p| crate::gfx::load_picture(&p, 96))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_full_name_may_come_later() {
+        let mut have = None;
+        assert_eq!(super::known(&mut have, String::new), None);
+        assert_eq!(super::known(&mut have, || "Max Muster".into()).as_deref(), Some("Max Muster"));
+        assert_eq!(super::known(&mut have, || panic!()).as_deref(), Some("Max Muster"));
+    }
 }

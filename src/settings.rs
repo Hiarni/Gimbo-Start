@@ -2469,6 +2469,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     a.set = Set::default();
                     // the sizes of the preview are not needed again
                     a.icons.drop_sizes();
+                    // a picture chosen anew may have the name of the old one
+                    a.icons.renew();
                     a.gfx.trim();
                     if !a.menu.shown {
                         a.menu.cells = Vec::new();
@@ -2812,6 +2814,7 @@ pub fn perform(d: Do) {
         }
         Do::ShowMenu => app::show(None, Default::default()),
         Do::Quit => {
+            crate::early::ended();
             app::with(|a| a.fx.push(Fx::Quit));
         }
     }

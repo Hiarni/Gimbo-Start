@@ -24,15 +24,26 @@ struct Queue {
     ahead: VecDeque<Key>,
     workers: usize,
     idle: usize,
-    done: Vec<(Key, Option<Img>)>,
+    done: Vec<(Key, Got)>,
     quit: bool,
+}
+
+enum Got {
+    Icon(Img),
+    Nothing,
+    /// only ahead: what the shortcut leads to is not there (yet), so there is no right icon either
+    Later,
 }
 
 pub struct Icons {
     have: HashMap<Key, Option<Arc<Img>>>,
     asked: HashSet<Key>,
+    /// those of them somebody waits for
+    wanted: HashSet<Key>,
     /// may have changed: shown until the new one is there
     old: HashSet<Key>,
+    /// could not be renewed: the network is away. Asked for again once the menu was closed
+    kept: HashSet<Key>,
     /// sizes the menu is drawn with (see `noting`)
     sizes: HashSet<u32>,
     pub noting: bool,
@@ -44,7 +55,7 @@ pub struct Icons {
 
 impl Icons {
     pub fn new(hwnd: HWND, msg: u32) -> Icons {
-        Icons { have: HashMap::new(), asked: HashSet::new(), old: HashSet::new(), sizes: HashSet::new(), noting: false, q: Default::default(), hwnd: hwnd.0 as isize, msg }
+        Icons { have: HashMap::new(), asked: HashSet::new(), wanted: HashSet::new(), old: HashSet::new(), kept: HashSet::new(), sizes: HashSet::new(), noting: false, q: Default::default(), hwnd: hwnd.0 as isize, msg }
     }
 
     /// The icon at `px` pixels, or None while it is on its way (or there is none).
@@ -54,7 +65,7 @@ impl Icons {
             self.sizes.insert(px);
         }
         if let Some(i) = self.have.get(&k).cloned() {
-            if self.old.contains(&k) {
+            if self.old.contains(&k) || self.asked.contains(&k) {
                 self.ask(k, false);
             }
             return i;
@@ -71,6 +82,9 @@ impl Icons {
     fn ask(&mut self, k: Key, ahead: bool) {
         let n = util::is_remote(&util::expand(k.0.strip_prefix(PICTURE).unwrap_or(&k.0))) as usize;
         self.old.remove(&k);
+        if !ahead {
+            self.wanted.insert(k.clone());
+        }
         let new = self.asked.insert(k.clone());
         let mut g = self.q[n].0.lock().unwrap();
         if ahead {
@@ -120,13 +134,40 @@ impl Icons {
         self.have.insert((target.to_string(), px), Some(Arc::new(i)));
     }
 
-    /// Takes over what the worker finished; true when something came.
+    /// Takes over what the worker finished; true when something came that somebody waits for.
     pub fn collect(&mut self) -> bool {
         let done: Vec<_> = self.q.iter().flat_map(|q| std::mem::take(&mut q.0.lock().unwrap().done)).collect();
-        let any = !done.is_empty();
+        self.take(done)
+    }
+    fn take(&mut self, done: Vec<(Key, Got)>) -> bool {
+        let mut any = false;
         for (k, i) in done {
             self.asked.remove(&k);
-            self.have.insert(k, i.map(Arc::new));
+            let wanted = self.wanted.remove(&k);
+            match i {
+                Got::Icon(i) => {
+                    self.have.insert(k, Some(Arc::new(i)));
+                }
+                Got::Later if wanted => {
+                    self.ask(k, false);
+                    continue;
+                }
+                Got::Nothing if wanted => {
+                    // a computer that is off says nothing about the icon
+                    if self.have.get(&k).is_some_and(|i| i.is_some()) && util::is_remote(&util::expand(&k.0)) {
+                        self.kept.insert(k);
+                    } else {
+                        self.have.insert(k, None);
+                    }
+                }
+                // nobody asked: looked for again when somebody does, and what is there stays until then
+                _ => {
+                    if self.have.contains_key(&k) {
+                        self.kept.insert(k);
+                    }
+                }
+            }
+            any |= wanted;
         }
         any
     }
@@ -135,6 +176,18 @@ impl Icons {
     /// shown as they were until then.
     pub fn renew(&mut self) {
         self.old = self.have.keys().cloned().collect();
+    }
+    #[cfg(test)]
+    pub fn is_old(&self, target: &str, px: u32) -> bool {
+        self.old.contains(&(target.to_string(), px))
+    }
+    /// What had none may have one by now.
+    pub fn again(&mut self) {
+        self.have.retain(|_, i| i.is_some());
+    }
+    /// The menu gets another size.
+    pub fn new_sizes(&mut self) {
+        self.sizes.clear();
     }
     /// Drops the sizes only the preview in the settings needed.
     pub fn drop_sizes(&mut self) {
@@ -146,6 +199,7 @@ impl Icons {
     /// again next time: the network may be there by then.
     pub fn trim(&mut self, keep: impl Fn(&str) -> bool) {
         self.have.retain(|k, i| i.is_some() && keep(&k.0));
+        self.old.extend(self.kept.drain());
         let have = &self.have;
         self.old.retain(|k| have.contains_key(k));
     }
@@ -154,14 +208,14 @@ impl Icons {
         let (q, h, msg) = (self.q[n].clone(), self.hwnd, self.msg);
         util::spawn_com("icons", move || {
             loop {
-                let k = {
+                let (k, ahead) = {
                     let mut g = q.0.lock().unwrap();
                     loop {
                         if g.quit {
                             return;
                         }
                         if let Some(k) = g.todo.pop_front() {
-                            break k;
+                            break (k, false);
                         }
                         // the others were only there for the crowd
                         if g.workers > 1 {
@@ -169,14 +223,14 @@ impl Icons {
                             return;
                         }
                         if let Some(k) = g.ahead.pop_front() {
-                            break k;
+                            break (k, true);
                         }
                         g.idle += 1;
                         g = q.1.wait(g).unwrap();
                         g.idle -= 1;
                     }
                 };
-                let i = load(&k.0, k.1);
+                let i = if ahead && !leads_on(&k.0) { Got::Later } else { load(&k.0, k.1).map_or(Got::Nothing, Got::Icon) };
                 let tell = {
                     let mut g = q.0.lock().unwrap();
                     g.done.push((k, i));
@@ -206,6 +260,17 @@ impl Drop for Icons {
 pub fn own(file: &str) -> String {
     let e = file.rsplit('.').next().unwrap_or_default().to_lowercase();
     if ["png", "jpg", "jpeg", "bmp"].contains(&e.as_str()) { format!("{PICTURE}{file}") } else { file.into() }
+}
+/// Is there what a shortcut leads to, on this PC? (Without it the shell gives the icon of an empty sheet.)
+fn leads_on(target: &str) -> bool {
+    if !target.to_ascii_lowercase().ends_with(".lnk") {
+        return true;
+    }
+    // (those that lead to no file, but into the shell, are asked as usual)
+    apps::resolve(target).is_none_or(|t| {
+        let t = util::expand(&t);
+        !util::is_remote(&t) && std::path::Path::new(&t).exists()
+    })
 }
 const PICTURE: &str = "picture|";
 /// Most of the time goes into waiting for the shell: several at once take a third of it.
@@ -355,6 +420,54 @@ mod tests {
         all(&mut i);
         i.drop_sizes();
         assert!(i.have.contains_key(&(names[0].clone(), 32)));
+        // another size from now on: that of before goes
+        i.new_sizes();
+        i.noting = true;
+        i.get(&names[0], 32);
+        i.noting = false;
+        i.drop_sizes();
+        assert!(i.have.keys().all(|k| k.1 == 32));
+    }
+    #[test]
+    fn what_was_fetched_ahead_in_vain_is_no_answer() {
+        use super::*;
+        let img = || Got::Icon(Img::new(1, 1, vec![0]));
+        let mut i = Icons::new(HWND(1 as *mut _), 0);
+        let nix = r"C:\gibt es nicht\x.exe";
+        i.ahead([nix].into_iter(), 24);
+        all(&mut i);
+        assert!(!i.have.contains_key(&(nix.into(), 24)) && !i.missing(nix, 24));
+        // asked for by somebody, it is one
+        assert!(i.get(nix, 24).is_none());
+        all(&mut i);
+        assert!(i.missing(nix, 24));
+        i.again();
+        assert!(!i.missing(nix, 24));
+        // only what somebody waits for is worth drawing
+        let k = |n: &str| (n.to_string(), 24);
+        assert!(!i.take(vec![(k("a"), img())]) && i.have.contains_key(&k("a")));
+        i.wanted.insert(k("b"));
+        assert!(i.take(vec![(k("b"), img())]));
+        // wanted while it was fetched ahead and found nothing yet: fetched properly
+        i.wanted.insert(k(nix));
+        assert!(!i.take(vec![(k(nix), Got::Later)]) && i.asked.contains(&k(nix)));
+        all(&mut i);
+        assert!(i.missing(nix, 24));
+    }
+    #[test]
+    fn a_computer_that_is_off_keeps_its_icon() {
+        use super::*;
+        for (n, stays) in [(r"\\gibt-es-nicht\x\a.exe", true), (r"C:\gibt es nicht\a.exe", false)] {
+            let mut i = Icons::new(HWND(1 as *mut _), 0);
+            let k = (n.to_string(), 24);
+            i.have.insert(k.clone(), Some(Arc::new(Img::new(1, 1, vec![0]))));
+            i.wanted.insert(k.clone());
+            i.take(vec![(k.clone(), Got::Nothing)]);
+            assert!(i.have[&k].is_some() == stays && i.old.is_empty());
+            i.trim(|_| true);
+            // tried again next time
+            assert!(i.old.contains(&k) == stays && i.have.contains_key(&k) == stays);
+        }
     }
     #[test]
     fn a_missing_icon_is_asked_for_again() {

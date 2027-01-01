@@ -135,6 +135,11 @@ fn main() {
         if cmd == 3 {
             return;
         }
+        if !has("--autostart") {
+            early::wanted();
+        } else if early::was_ended() {
+            return;
+        }
         // after a crash Windows starts it again (only if it had run for a minute)
         let _ = windows::Win32::System::Recovery::RegisterApplicationRestart(PCWSTR(util::wide("--autostart").as_ptr()), windows::Win32::System::Recovery::RESTART_NO_REBOOT);
         if let Err(e) = app::run(if has("--toggle") { 1 } else { 0 }, has("--settings")) {
