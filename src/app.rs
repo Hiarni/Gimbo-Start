@@ -181,6 +181,8 @@ pub struct App {
     pub usage: Usage,
     pub apps: Vec<apps::App>,
     pub ready: bool,
+    /// the list was read since the start (not only the one of the last time)
+    listed: bool,
     pub tasks: Vec<search::Task>,
     /// open when the last letter was typed
     pub windows: Vec<crate::opened::Window>,
@@ -277,6 +279,7 @@ impl App {
             usage,
             apps: Vec::new(),
             ready: false,
+            listed: false,
             tasks: Vec::new(),
             windows: Vec::new(),
             hot: Vec::new(),
@@ -908,6 +911,9 @@ impl App {
         let (slot, h) = (self.scanned.clone(), self.main.0 as isize);
         util::spawn_com("apps", move || {
             let r = apps::scan();
+            if r.1 {
+                apps::keep(&r.0);
+            }
             *slot.lock().unwrap() = Some(r);
             post(h, WM_LIST, 0);
         });
@@ -937,7 +943,7 @@ impl App {
         if !v.is_empty() && (whole || self.apps.is_empty() || !again) {
             let changed = v != self.apps;
             self.apps = v;
-            if changed {
+            if changed || !std::mem::replace(&mut self.listed, true) {
                 let now = util::unix_now();
                 // what only comes later is not new
                 if whole && self.usage.note(self.apps.iter().flat_map(|a| std::iter::once(&a.target).chain(&a.also)).cloned(), now) {
@@ -947,9 +953,9 @@ impl App {
                 if whole {
                     self.own_targets();
                 }
-                if !first {
+                if !first && changed {
                     // an updated program may have a new icon
-                    self.icons.reset();
+                    self.icons.renew();
                 }
             }
             if self.fresh && !again && self.cfg.pins.is_empty() {
@@ -970,6 +976,22 @@ impl App {
             self.build();
             self.repaint_menu();
         }
+        self.icons_ahead();
+    }
+    /// Fetches the icons of all programs, in the size they will have in the menu.
+    fn icons_ahead(&mut self) {
+        let k = if self.menu.sized.is_some() {
+            self.menu.scale
+        } else {
+            // not opened yet: most likely on the main screen
+            ui::dpi_scale(unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }) * self.cfg.scale as f32 / 100.0
+        };
+        let px = |size: u32| (size as f32 * k).round().max(1.0) as u32;
+        let (row, tile) = (px(self.cfg.icon as u32), px(self.cfg.icon.max(32) as u32));
+        let pins: Vec<String> = self.cfg.all_pins().filter(|p| p.icon.is_empty() && crate::known::find(&p.target).is_none() && crate::menu::web_address(&p.target).is_none()).map(|p| p.target.clone()).collect();
+        self.icons.ahead(pins.iter().map(|t| t.as_str()), row);
+        self.icons.ahead(pins.iter().map(|t| t.as_str()), tile);
+        self.icons.ahead(self.apps.iter().map(|a| a.target.as_str()), row);
     }
     /// Nothing was pinned in Windows: what most people use, as far as it is there.
     fn first_pins(&mut self) {
@@ -1002,7 +1024,9 @@ impl App {
                 None => return,
             },
         };
+        self.icons.noting = true;
         self.draw_menu(&s, true);
+        self.icons.noting = false;
         s.blit(dc);
         self.peek_check();
         self.menu.surface = Some(s);
@@ -1016,7 +1040,9 @@ impl App {
                 None => return,
             },
         };
+        self.icons.noting = self.menu.shown;
         self.draw_popup(&s);
+        self.icons.noting = false;
         s.blit(dc);
         self.popup.surface = Some(s);
     }
@@ -2022,6 +2048,9 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
         a.bar = Some(Taskbar::start(a.look(), h, WM_CLICK));
         if fresh {
             a.dirty.0 = true;
+        } else {
+            a.apps = apps::kept();
+            a.ready = !a.apps.is_empty();
         }
         a.scan();
         put(a);

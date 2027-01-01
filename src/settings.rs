@@ -2468,7 +2468,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     a.grab_end();
                     a.set = Set::default();
                     // the sizes of the preview are not needed again
-                    a.icons.reset();
+                    a.icons.drop_sizes();
                     a.gfx.trim();
                     if !a.menu.shown {
                         a.menu.cells = Vec::new();

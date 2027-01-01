@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::Common::IObjectArray;
 use windows::Win32::UI::Shell::*;
@@ -14,12 +15,13 @@ use crate::util;
 /// PKEY_AppUserModel_ID
 pub const PKEY_APP_ID: windows::Win32::Foundation::PROPERTYKEY = windows::Win32::Foundation::PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 };
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct App {
     /// path of the shortcut, or the app id of a packaged app
     pub target: String,
     pub name: String,
     /// `name` prepared for searching
+    #[serde(skip)]
     pub key: String,
     /// folder in the Start menu ("" = top level)
     pub folder: String,
@@ -161,6 +163,35 @@ pub fn scan() -> (Vec<App>, bool) {
     tidy(&mut out);
     let whole = r.is_ok() && !out.is_empty();
     (out, whole)
+}
+
+fn kept_file() -> PathBuf {
+    util::home_dir().join("apps.json")
+}
+/// The list of the last time: shown until the new one is read, which takes some seconds after signing in.
+pub fn kept() -> Vec<App> {
+    kept_in(&kept_file())
+}
+fn kept_in(p: &Path) -> Vec<App> {
+    let mut v: Vec<App> = std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    v.retain(|a| !a.target.is_empty() && !a.name.is_empty());
+    for a in &mut v {
+        a.key = util::fold(&a.name);
+    }
+    v
+}
+pub fn keep(v: &[App]) {
+    keep_in(&kept_file(), v);
+}
+fn keep_in(p: &Path, v: &[App]) {
+    if let Ok(b) = serde_json::to_vec(v) {
+        if std::fs::read(p).is_ok_and(|old| old == b) {
+            return;
+        }
+        if let Err(e) = util::write_safe(p, &b) {
+            util::log(&format!("apps.json not saved: {e}"));
+        }
+    }
 }
 
 /// Sorted by name; the same program from both Start menu folders appears once.
@@ -328,6 +359,21 @@ mod tests {
         let mut v = vec![a("Konfiguration", "Produkt A", "1"), a("Konfiguration", "Produkt B", "2")];
         tidy(&mut v);
         assert_eq!(v.iter().map(|a| a.folder.as_str()).collect::<Vec<_>>(), ["Produkt A", "Produkt B"]);
+    }
+    #[test]
+    fn the_list_of_the_last_time() {
+        let p = std::env::temp_dir().join(format!("gimbo-start-apps-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        assert!(kept_in(&p).is_empty());
+        let v = vec![App { also: vec!["C:\\b.lnk".into()], aumid: "x".into(), ..a("Ärger", "Spiele", "C:\\a.lnk") }, a("Zed", "", "Fam!App")];
+        keep_in(&p, &v);
+        assert_eq!(kept_in(&p), v);
+        // half of it, or something else: then there is none
+        for b in [&std::fs::read(&p).unwrap()[..40], b"{}", b"[{\"name\":1}]"] {
+            std::fs::write(&p, b).unwrap();
+            assert!(kept_in(&p).is_empty());
+        }
+        std::fs::remove_file(&p).unwrap();
     }
     #[test]
     fn targets() {

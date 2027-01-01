@@ -1,5 +1,6 @@
-//! Icons of programs, files and folders, fetched on one worker thread. The menu asks with
-//! `get`; what is not there yet arrives later with a message to the window.
+//! Icons of programs, files and folders, fetched on worker threads. The menu asks with `get`; what
+//! is not there yet arrives later with a message to the window. Those of the programs are fetched
+//! ahead (`ahead`), so the menu opens with them.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
@@ -19,6 +20,10 @@ type Key = (String, u32);
 #[derive(Default)]
 struct Queue {
     todo: VecDeque<Key>,
+    /// not to be seen yet: only when nothing else is to do
+    ahead: VecDeque<Key>,
+    workers: usize,
+    idle: usize,
     done: Vec<(Key, Option<Img>)>,
     quit: bool,
 }
@@ -26,36 +31,83 @@ struct Queue {
 pub struct Icons {
     have: HashMap<Key, Option<Arc<Img>>>,
     asked: HashSet<Key>,
-    /// one worker for this PC, one for the network, which may keep it waiting
+    /// may have changed: shown until the new one is there
+    old: HashSet<Key>,
+    /// sizes the menu is drawn with (see `noting`)
+    sizes: HashSet<u32>,
+    pub noting: bool,
+    /// one queue for this PC, one for the network, which may keep a worker waiting
     q: [Arc<(Mutex<Queue>, Condvar)>; 2],
-    started: [bool; 2],
     hwnd: isize,
     msg: u32,
 }
 
 impl Icons {
     pub fn new(hwnd: HWND, msg: u32) -> Icons {
-        Icons { have: HashMap::new(), asked: HashSet::new(), q: Default::default(), started: [false; 2], hwnd: hwnd.0 as isize, msg }
+        Icons { have: HashMap::new(), asked: HashSet::new(), old: HashSet::new(), sizes: HashSet::new(), noting: false, q: Default::default(), hwnd: hwnd.0 as isize, msg }
     }
 
     /// The icon at `px` pixels, or None while it is on its way (or there is none).
     pub fn get(&mut self, target: &str, px: u32) -> Option<Arc<Img>> {
         let k = (target.to_string(), px);
-        if let Some(i) = self.have.get(&k) {
-            return i.clone();
+        if self.noting {
+            self.sizes.insert(px);
+        }
+        if let Some(i) = self.have.get(&k).cloned() {
+            if self.old.contains(&k) {
+                self.ask(k, false);
+            }
+            return i;
         }
         if self.hwnd == 0 {
             // pictures of the README: the next larger size that was put in
             let best = self.have.iter().filter(|(k, _)| k.0 == target && k.1 >= px).min_by_key(|(k, _)| k.1);
             return best.and_then(|(_, i)| i.clone());
         }
-        if self.asked.insert(k.clone()) {
-            let n = util::is_remote(&util::expand(target.strip_prefix(PICTURE).unwrap_or(target))) as usize;
-            self.start(n);
-            self.q[n].0.lock().unwrap().todo.push_back(k);
-            self.q[n].1.notify_one();
-        }
+        self.ask(k, false);
         None
+    }
+
+    fn ask(&mut self, k: Key, ahead: bool) {
+        let n = util::is_remote(&util::expand(k.0.strip_prefix(PICTURE).unwrap_or(&k.0))) as usize;
+        self.old.remove(&k);
+        let new = self.asked.insert(k.clone());
+        let mut g = self.q[n].0.lock().unwrap();
+        if ahead {
+            if !new {
+                return;
+            }
+            g.ahead.push_back(k);
+        } else {
+            if !new {
+                // on its way, but wanted now
+                let Some(i) = g.ahead.iter().position(|a| *a == k) else { return };
+                g.ahead.remove(i);
+            }
+            g.todo.push_back(k);
+        }
+        // one is enough for what nobody waits for
+        let more = g.workers == 0 || n == 0 && g.workers < WORKERS && g.idle < g.todo.len();
+        g.workers += more as usize;
+        drop(g);
+        self.q[n].1.notify_one();
+        if more {
+            self.start(n);
+        }
+    }
+
+    /// Fetches icons before they are asked for. Not over the network: that is not to be woken up for it.
+    pub fn ahead<'a>(&mut self, targets: impl Iterator<Item = &'a str>, px: u32) {
+        if self.hwnd == 0 {
+            return;
+        }
+        self.sizes.insert(px);
+        for t in targets {
+            let k = (t.to_string(), px);
+            if (!self.have.contains_key(&k) || self.old.contains(&k)) && !util::is_remote(&util::expand(t)) {
+                self.ask(k, true);
+            }
+        }
     }
 
     /// There is none: asked for, and nothing came.
@@ -79,24 +131,26 @@ impl Icons {
         any
     }
 
-    /// Forgets all icons (apps changed, another scaling).
-    pub fn reset(&mut self) {
-        self.have.clear();
-        self.asked.clear();
-        for q in &self.q {
-            q.0.lock().unwrap().todo.clear();
-        }
+    /// The programs changed, and with them maybe their icons: fetched again when next asked for, and
+    /// shown as they were until then.
+    pub fn renew(&mut self) {
+        self.old = self.have.keys().cloned().collect();
+    }
+    /// Drops the sizes only the preview in the settings needed.
+    pub fn drop_sizes(&mut self) {
+        let s = &self.sizes;
+        self.have.retain(|k, _| s.contains(&k.1));
+        self.old.retain(|k| s.contains(&k.1));
     }
     /// Keeps the icons in use, drops those of files found by the search. What had none is asked
     /// again next time: the network may be there by then.
     pub fn trim(&mut self, keep: impl Fn(&str) -> bool) {
         self.have.retain(|k, i| i.is_some() && keep(&k.0));
+        let have = &self.have;
+        self.old.retain(|k| have.contains_key(k));
     }
 
     fn start(&mut self, n: usize) {
-        if std::mem::replace(&mut self.started[n], true) {
-            return;
-        }
         let (q, h, msg) = (self.q[n].clone(), self.hwnd, self.msg);
         util::spawn_com("icons", move || {
             loop {
@@ -106,10 +160,20 @@ impl Icons {
                         if g.quit {
                             return;
                         }
-                        match g.todo.pop_front() {
-                            Some(k) => break k,
-                            None => g = q.1.wait(g).unwrap(),
+                        if let Some(k) = g.todo.pop_front() {
+                            break k;
                         }
+                        // the others were only there for the crowd
+                        if g.workers > 1 {
+                            g.workers -= 1;
+                            return;
+                        }
+                        if let Some(k) = g.ahead.pop_front() {
+                            break k;
+                        }
+                        g.idle += 1;
+                        g = q.1.wait(g).unwrap();
+                        g.idle -= 1;
                     }
                 };
                 let i = load(&k.0, k.1);
@@ -117,7 +181,7 @@ impl Icons {
                     let mut g = q.0.lock().unwrap();
                     g.done.push((k, i));
                     // one message for all that wait, not one per icon
-                    g.done.len() == 1 || g.todo.is_empty()
+                    g.done.len() == 1 || g.todo.is_empty() && g.ahead.is_empty()
                 };
                 if tell {
                     unsafe {
@@ -144,6 +208,8 @@ pub fn own(file: &str) -> String {
     if ["png", "jpg", "jpeg", "bmp"].contains(&e.as_str()) { format!("{PICTURE}{file}") } else { file.into() }
 }
 const PICTURE: &str = "picture|";
+/// Most of the time goes into waiting for the shell: several at once take a third of it.
+const WORKERS: usize = 4;
 
 pub fn load(target: &str, px: u32) -> Option<Img> {
     if let Some(p) = target.strip_prefix(PICTURE) {
@@ -237,6 +303,58 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+    /// Waits until all that was asked for is there.
+    fn all(i: &mut super::Icons) {
+        let t = std::time::Instant::now();
+        while !i.asked.is_empty() {
+            assert!(t.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            i.collect();
+        }
+    }
+    #[test]
+    fn several_at_once_ahead_and_renewed() {
+        use super::*;
+        // (a window that is not there: the message goes nowhere)
+        let mut i = Icons::new(HWND(1 as *mut _), 0);
+        let exe = |n: &str| format!(r"C:\Windows\{n}.exe");
+        let names = ["explorer", "regedit", "notepad", "hh", "write", "winhlp32"].map(exe);
+        i.ahead(names.iter().map(|n| n.as_str()), 24);
+        assert!(i.q[0].0.lock().unwrap().workers == 1);
+        // wanted now: in front of the others, by more than one, each of them once
+        for n in &names[2..] {
+            i.get(n, 24);
+        }
+        assert!(i.asked.len() == 6 && i.q[0].0.lock().unwrap().workers <= WORKERS);
+        all(&mut i);
+        assert!(names.iter().all(|n| i.have.contains_key(&(n.clone(), 24))));
+        let first = i.get(&names[0], 24).unwrap();
+        // renewed: the old one is shown meanwhile, and it is asked for once
+        i.renew();
+        assert!(Arc::ptr_eq(&i.get(&names[0], 24).unwrap(), &first) && i.asked.len() == 1);
+        i.get(&names[0], 24);
+        assert_eq!(i.asked.len(), 1);
+        all(&mut i);
+        assert!(!Arc::ptr_eq(&i.get(&names[0], 24).unwrap(), &first) && i.asked.is_empty());
+        // one worker is left, and it still works
+        let t = std::time::Instant::now();
+        while i.q[0].0.lock().unwrap().workers > 1 {
+            assert!(t.elapsed().as_secs() < 20);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        i.get(&names[0], 32);
+        all(&mut i);
+        assert!(i.get(&names[0], 32).is_some());
+        // the settings close: what the menu uses stays
+        i.drop_sizes();
+        assert!(i.have.contains_key(&(names[0].clone(), 24)) && !i.have.contains_key(&(names[0].clone(), 32)));
+        i.noting = true;
+        i.get(&names[0], 32);
+        i.noting = false;
+        all(&mut i);
+        i.drop_sizes();
+        assert!(i.have.contains_key(&(names[0].clone(), 32)));
     }
     #[test]
     fn a_missing_icon_is_asked_for_again() {
