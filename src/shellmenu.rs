@@ -72,14 +72,14 @@ fn clean(s: &str) -> Option<String> {
 /// `--pin` while no copy runs: right into the file with the settings. False: not pinned.
 pub fn write(path: &str) -> bool {
     let Some(p) = clean(path) else { return false };
-    let mut l = crate::cfg::load();
+    let (mut l, u) = (crate::cfg::load(), crate::cfg::Usage::load());
     // never over a file that could not be read; the first start is to bring Windows' pins along
-    if l.locked || l.fresh {
+    if l.locked || crate::app::first_time(&l, &u) {
         return false;
     }
     l.cfg.is_pinned(&p) || {
         // on the page the menu will open with
-        let page = crate::menu::landing(&l.cfg, crate::cfg::Usage::load().page);
+        let page = crate::menu::landing(&l.cfg, u.page);
         l.cfg.pin_on(&p, page);
         crate::cfg::save(&l.cfg)
     }

@@ -1168,6 +1168,11 @@ impl App {
         }
     }
 
+    /// Is there room in the side bar for one that is not in it yet?
+    fn side_takes(&self, t: &str) -> bool {
+        self.cfg.side_bar && self.bar().len() < MAX_SIDE && !self.bar().iter().any(|s| s.target.eq_ignore_ascii_case(t))
+    }
+
     fn push_scenes(&mut self, v: Vec<(i32, usize)>, row: f32) {
         for (_, g) in v {
             let name = self.cfg.pins[g].name.clone();
@@ -1682,7 +1687,7 @@ impl App {
                         v.push(Item::new('\u{E838}', tr("Im Ordner zeigen", "Show in folder"), Act::Go(Go::Show(p.clone()))));
                         v.push(Item::new('\u{E8C8}', tr("Pfad kopieren", "Copy path"), Act::Go(Go::Copy(p.clone()))));
                         v.push(self.pin_item(&p).line());
-                        if dir && self.cfg.side_bar {
+                        if dir && self.side_takes(&p) {
                             v.push(Item::new('\u{E8A9}', tr("In die Symbolleiste", "Add to side bar"), Act::SideAdd(p)));
                         }
                     }
@@ -1855,7 +1860,7 @@ impl App {
         }
         if self.bar().iter().any(|s| s.target.eq_ignore_ascii_case(t)) {
             v.push(Item::new('\u{E738}', tr("Aus der Symbolleiste", "Remove from side bar"), Act::SideRemove(t.into())));
-        } else if self.cfg.side_bar {
+        } else if self.side_takes(t) {
             v.push(Item::new('\u{E8A9}', tr("In die Symbolleiste", "Add to side bar"), Act::SideAdd(t.into())));
         }
         if self.cfg.is_hidden(t) {

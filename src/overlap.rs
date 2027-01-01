@@ -333,7 +333,7 @@ mod tests {
             }
             a.cfg.row_gap = 3;
             (a.set.mine, a.set.drop) = (crate::designs::OWN, Some((crate::designs::OWN, std::time::Instant::now(), false)));
-            a.old_look = Some((Default::default(), true));
+            a.usage.old_look = Some((Default::default(), true));
             let last = a.cfg.side.len() - 1;
             let own = a.cfg.pages[0].id;
             a.cfg.pages[0].side = Some(a.cfg.side[..2].to_vec());
@@ -464,7 +464,7 @@ mod tests {
         }
         a.usage.later = Some(crate::later::Later::new(crate::cfg::PowerDo::Hibernate, crate::later::When::In(1), crate::later::clock()));
         for hot in [None, Some(0), Some(2), Some(9)] {
-            a.notice.failed = (hot == Some(9)).then(|| (crate::cfg::PowerDo::Hibernate, tr("Der PC war gesperrt.", "The PC was locked.").into()));
+            a.notice.failed = (hot == Some(9)).then(|| (crate::cfg::PowerDo::Hibernate, util::tr("Der PC war gesperrt.", "The PC was locked.").into()));
             let s = a.notice_picture(1.0, 60, hot).unwrap();
             a.draw_notice(&s);
             out.extend(a.gfx.marks.borrow().clashes().into_iter().map(|c| format!("notice: {c}")));

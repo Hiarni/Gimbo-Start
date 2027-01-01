@@ -242,7 +242,6 @@ pub struct App {
     pub vignette: Option<(u32, Arc<Img>)>,
     /// the look before the last design
     /// with more than colours to bring back?
-    pub old_look: Option<(crate::designs::Look, bool)>,
     pub meter: crate::widgets::Meter,
     pub player: crate::player::Player,
     pub store: crate::winget::Store,
@@ -352,7 +351,6 @@ impl App {
             texture: None,
             texture_range: (0, 0),
             vignette: None,
-            old_look: None,
             meter: Default::default(),
             player: Default::default(),
             store: Default::default(),
@@ -417,6 +415,9 @@ impl App {
         if self.usage.page != 0 && !self.cfg.pages.iter().any(|p| p.id == self.usage.page) {
             self.usage.page = 0;
             self.fx.push(Fx::SaveUsage);
+        }
+        if self.cfg.layout == Layout::Compact || !self.cfg.pages.iter().any(|p| p.id == self.set.bar) {
+            self.set.bar = 0;
         }
         self.note_names();
         self.fx.push(Fx::SaveConfig);
@@ -689,12 +690,13 @@ impl App {
                         self.keep_look(false);
                         self.cfg.look_like(&new);
                     }
-                    None => match self.old_look.take() {
+                    None => match self.usage.old_look.take() {
                         Some((l, true)) => l.put(&mut self.cfg),
                         Some((l, false)) => self.cfg.look_like(&l.config()),
                         None => return,
                     },
                 }
+                self.fx.push(Fx::SaveUsage);
                 self.changed();
             }
             Act::Wear(id) => self.wear(id),
@@ -1074,6 +1076,7 @@ impl App {
             if r.1 {
                 apps::keep(&r.0);
             }
+            crate::designs::sweep(&util::home_dir(), &crate::designs::pictures());
             *slot.lock().unwrap() = Some(r);
             post(h, WM_LIST, 0);
         });
@@ -2425,7 +2428,7 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
 
 /// Is there still something to be pinned at the start? The very first one may have ended before the
 /// programs were read; whoever has seen them took the pins off.
-fn first_time(l: &Loaded, u: &Usage) -> bool {
+pub fn first_time(l: &Loaded, u: &Usage) -> bool {
     l.fresh || !l.locked && !l.cfg.first_done && l.cfg.pins.is_empty() && u.seen.is_empty() && !u.locked
 }
 
@@ -3365,6 +3368,17 @@ mod tests {
         let mut a = demo(14);
         a.build();
         let has = |a: &App, f: fn(&Act) -> bool| a.popup.items.iter().any(|i| f(&i.act));
+        // into the side bar only while there is room
+        let was = a.cfg.side.clone();
+        for n in [crate::cfg::MAX_SIDE - 1, crate::cfg::MAX_SIDE] {
+            a.cfg.side = (0..n).map(|i| side(&format!("C:\\{i}.exe"))).collect();
+            a.build();
+            a.menu.active = a.menu.cells.iter().position(|c| matches!(c.what, What::App(..))).map(crate::menu::Spot::Cell);
+            a.menu_key(VK_APPS);
+            assert_eq!(has(&a, |x| matches!(x, Act::SideAdd(_))), n < crate::cfg::MAX_SIDE);
+        }
+        (a.cfg.side, a.menu.active) = (was, None);
+        a.build();
         a.menu_key(VK_APPS);
         assert!(!a.popup.items.is_empty() && !has(&a, |x| matches!(x, Act::AllApps | Act::PowerMenu)), "they have buttons");
         (a.cfg.all_button, a.cfg.power_button, a.cfg.side_bar, a.cfg.page_button) = (false, false, false, false);
@@ -4095,7 +4109,7 @@ mod tests {
             assert!(a.cfg.rows == 9 && a.cfg.pins == old.pins);
         }
         a.do_act(Act::Design(None));
-        assert!(a.cfg == old && a.old_look.is_none());
+        assert!(a.cfg == old && a.usage.old_look.is_none());
     }
     #[test]
     fn typing_shows_shortcuts_and_conditions() {

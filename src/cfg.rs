@@ -910,6 +910,9 @@ pub struct Usage {
     pub later: Option<crate::later::Later>,
     /// which of two designs was put on last, and for day or night
     pub phase: String,
+    /// how it looked before a design was put on; true: all of it, not only the colours
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_look: Option<(crate::designs::Look, bool)>,
     /// could not be read: not to be overwritten
     #[serde(skip)]
     pub locked: bool,

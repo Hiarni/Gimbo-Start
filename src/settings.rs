@@ -551,7 +551,7 @@ impl App {
                     look.push(row(' ', tr("Stärke des Bildes", "Picture strength"), "", slide(c.picture_strength, 5, 100, 5, " %", |c, v| c.picture_strength = v)).of(true));
                 }
                 let mut ready = vec![row('\u{E790}', tr("Mit einem Klick", "With one click"), tr("Ändert nur Farben, Hintergrund und Ecken. „Standard“ ist das Aussehen vom Anfang.", "Changes only colours, background and corners. “Standard” is the look from the beginning."), Ctl::Designs)];
-                if self.old_look.is_some() {
+                if self.usage.old_look.is_some() {
                     ready.push(row('\u{E7A7}', tr("Voriges Aussehen", "Previous look"), "", Ctl::Buttons(vec![(tr("Zurückholen", "Bring back").into(), Act::Design(None), false)])));
                 }
                 let room = c.designs.len() < crate::designs::MAX;
@@ -633,6 +633,8 @@ impl App {
                 vec![(tr("Symbol auf der Taskleiste", "Symbol on the taskbar").into(), v)]
             }
             3 => {
+                // (the search bar shows no pages, so none of their bars)
+                let paged = c.layout != Layout::Compact;
                 let (of, bar) = (self.set.bar, c.bar(self.set.bar));
                 let n = bar.len();
                 let across = matches!(c.layout, Layout::Grid | Layout::Hub | Layout::Compact);
@@ -719,7 +721,8 @@ impl App {
                     let mut v = vec![Item::new('\u{E8A9}', all, Act::SideBar(0)).check(page.is_none())];
                     v.extend(c.pages.iter().map(|p| Item::new('\u{E7C3}', &p.name, Act::SideBar(p.id)).check(p.id == of)));
                     v[1].sep = true;
-                    whose.push(row('\u{E7C3}', tr("Leiste von", "Bar of"), tr("Jede Seite kann eine eigene haben, etwa andere Einträge bei „Arbeit“ als bei „Spiele“", "Every page can have its own, such as other entries for “Work” than for “Games”"), Ctl::Choice(page.map_or(all.into(), |p| p.name.clone()), v)));
+                    whose.push(row('\u{E7C3}', tr("Leiste von", "Bar of"), if !paged { tr("Das Layout „Suchleiste“ zeigt keine Seiten, nur diese gemeinsame Leiste", "The “Search bar” layout shows no pages, only this shared bar") } else { tr("Jede Seite kann eine eigene haben, etwa andere Einträge bei „Arbeit“ als bei „Spiele“", "Every page can have its own, such as other entries for “Work” than for “Games”") }, Ctl::Choice(page.map_or(all.into(), |p| p.name.clone()), v)));
+                    whose[0].dim = !paged;
                     if let Some(p) = page {
                         let own = p.side.is_some();
                         whose.push(row(' ', tr("Eigene Leiste für diese Seite", "A bar of its own for this page"), if own { tr("Aus: Sie zeigt wieder die gemeinsame, ihre Einträge gehen verloren", "Off: it shows the shared one again, its own entries are lost") } else { tr("Sie zeigt die gemeinsame. Die eigene beginnt mit deren Einträgen.", "It shows the shared one. Its own begins with the same entries.") }, Ctl::Toggle(own, Act::SideOwn(p.id, !own))).of(true));
@@ -877,7 +880,7 @@ impl App {
                         tr("Daten", "Data").into(),
                         vec![
                             row('\u{E74E}', tr("Einstellungen sichern", "Back up settings"), tr("Eine Datei mit allen Einstellungen und Anheftungen", "One file with all settings and pins"), Ctl::Buttons(vec![button(tr("Sichern …", "Back up …"), Do::Export), button(tr("Wiederherstellen …", "Restore …"), Do::Import)])),
-                            row('\u{E72C}', tr("Auf Anfang", "Start over"), tr("Alle Einstellungen zurücksetzen. Anheftungen, Seiten, Einträge der Symbolleiste, Ausgeblendetes, eigene Designs und eigene Texte bleiben.", "Resets all settings. Pins, pages, entries of the side bar, hidden programs, own designs and your own texts stay."), Ctl::Buttons(vec![(if self.set.sure.is_some() { tr("Wirklich zurücksetzen", "Really reset") } else { tr("Zurücksetzen", "Reset") }.into(), act(Do::Reset), self.set.sure.is_some())])),
+                            row('\u{E72C}', tr("Auf Anfang", "Start over"), tr("Alle Einstellungen zurücksetzen. Anheftungen, Seiten, Einträge der Symbolleiste, Ausgeblendetes, eigene Designs, Kürzel und Texte bleiben.", "Resets all settings. Pins, pages, entries of the side bar, hidden programs, own designs, shortcuts and texts stay."), Ctl::Buttons(vec![(if self.set.sure.is_some() { tr("Wirklich zurücksetzen", "Really reset") } else { tr("Zurücksetzen", "Reset") }.into(), act(Do::Reset), self.set.sure.is_some())])),
                             row('\u{E838}', tr("Ordner mit den Einstellungen", "Folder with the settings"), &home, Ctl::Buttons(vec![button(tr("Öffnen", "Open"), Do::OpenHome)])),
                         ],
                     ),
@@ -2973,7 +2976,7 @@ pub fn perform(d: Do) {
             if let Some(p) = pick(h, tr("Einstellungen sichern", "Back up settings"), Pick::Save(n)) {
                 // as it is now: the menu could be used while the dialog was open
                 let c = app::with(|a| a.cfg.clone()).unwrap_or(c);
-                note(match write_backup(std::path::Path::new(&p), &c) {
+                note(match write_backup(std::path::Path::new(&p), &c, &crate::designs::pictures()) {
                     Ok(()) => format!("{} {p}", tr("Gesichert:", "Saved:")),
                     Err(e) => format!("{} {e}", tr("Nicht gesichert:", "Not saved:")),
                 });
@@ -2986,7 +2989,9 @@ pub fn perform(d: Do) {
                     Err(e) => return note(format!("{} {e}", tr("Die Datei lässt sich nicht lesen:", "The file cannot be read:"))),
                 };
                 match read_backup(&b) {
-                    Some((new, whole)) => {
+                    Some((mut new, whole)) => {
+                        let (pics, newer) = backup_more(&b);
+                        let missing = crate::designs::unpack_all(&mut new, pics, &crate::designs::pictures());
                         if !keep_before(&app::with(|a| a.cfg.clone()).unwrap_or(c)) {
                             return;
                         }
@@ -2994,12 +2999,10 @@ pub fn perform(d: Do) {
                         app::with(|a| a.usage.phase = "?".into());
                         set(&|c| *c = new.clone());
                         // the page left open was one of the settings before
-                        app::with(|a| {
-                            a.usage.page = 0;
-                            a.fx.push(Fx::SaveUsage);
-                        });
-                        let part = if whole { "" } else { tr(" Einzelne Werte wurden nicht verstanden und stehen auf der Vorgabe.", " Some values were not understood and are back to their defaults.") };
-                        note(format!("{}{part} {}", tr("Wiederhergestellt.", "Restored."), tr(KEPT.0, KEPT.1)));
+                        app::with(|a| a.all_new());
+                        let part = if newer { tr(" Die Sicherung ist von einer neueren Version: Was diese hier nicht kennt, fehlt.", " The backup is from a newer version: what this one does not know is missing.") } else if whole { "" } else { tr(" Einzelne Werte wurden nicht verstanden und stehen auf der Vorgabe.", " Some values were not understood and are back to their defaults.") };
+                        let gone = if missing.is_empty() { String::new() } else { format!(" {} {}.", tr("Diese Bilder gibt es hier nicht:", "These pictures are not here:"), missing.join(", ")) };
+                        note(format!("{}{part}{gone} {}", tr("Wiederhergestellt.", "Restored."), tr(KEPT.0, KEPT.1)));
                     }
                     None => note(tr("Das ist keine Sicherung von Gimbo Start", "This is not a backup of Gimbo Start").into()),
                 }
@@ -3019,7 +3022,11 @@ pub fn perform(d: Do) {
                     return;
                 }
                 set(&|c| *c = Config { pins: std::mem::take(&mut c.pins), side: std::mem::take(&mut c.side), pages: std::mem::take(&mut c.pages), note: std::mem::take(&mut c.note), countdown: std::mem::take(&mut c.countdown), bangs: std::mem::take(&mut c.bangs), hotkeys: std::mem::take(&mut c.hotkeys), hidden: std::mem::take(&mut c.hidden), designs: std::mem::take(&mut c.designs), first_done: true, ..Default::default() });
-                app::with(|a| a.set.sure = None);
+                app::with(|a| {
+                    a.set.sure = None;
+                    a.usage.old_look = None;
+                    a.fx.push(Fx::SaveUsage);
+                });
                 note(format!("{} {}", tr("Alle Einstellungen stehen wieder am Anfang.", "All settings are back to the start."), tr(KEPT.0, KEPT.1)));
             }
             app::with(|a| a.repaint_set());
@@ -3039,7 +3046,7 @@ pub fn perform(d: Do) {
         Do::DesignOpen if c.designs.len() >= crate::designs::MAX => note(tr("Mehr Designs gehen nicht, erst eines entfernen", "No more designs are possible, remove one first").into()),
         Do::DesignOpen => {
             if let Some(p) = pick(h, tr("Design aus einer Datei", "Design from a file"), Pick::Json) {
-                match crate::designs::read(std::path::Path::new(&p), &util::home_dir().join("Bilder")) {
+                match crate::designs::read(std::path::Path::new(&p), &crate::designs::pictures()) {
                     Ok((name, look, whole)) => {
                         let id = app::with(|a| {
                             let id = a.cfg.keep_design(&name, look)?;
@@ -3131,8 +3138,10 @@ pub fn perform(d: Do) {
 fn c_names(c: &Config) -> String {
     c.designs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(" ")
 }
-fn write_backup(p: &std::path::Path, c: &Config) -> Result<(), String> {
-    let b = serde_json::to_vec_pretty(&serde_json::json!({ "app": crate::cfg::KEEP, "version": env!("CARGO_PKG_VERSION"), "config": c })).map_err(|e| e.to_string())?;
+/// `pics`: the folder whose pictures go along; empty for a backup that stays beside them.
+fn write_backup(p: &std::path::Path, c: &Config, pics: &std::path::Path) -> Result<(), String> {
+    let pics = crate::designs::pack_all(c, pics);
+    let b = serde_json::to_vec_pretty(&serde_json::json!({ "pictures": pics, "app": crate::cfg::KEEP, "version": env!("CARGO_PKG_VERSION"), "config": c })).map_err(|e| e.to_string())?;
     util::write_safe(p, &b).map_err(|e| e.to_string())
 }
 const KEPT: (&str, &str) = ("Der Stand davor liegt als Sicherung bei den Einstellungen.", "The state before is kept as a backup beside the settings.");
@@ -3160,7 +3169,7 @@ fn keep_in(dir: &std::path::Path, stamp: &str, c: &Config) -> Result<(), String>
         }
         return Ok(());
     }
-    write_backup(&new, c)?;
+    write_backup(&new, c, std::path::Path::new(""))?;
     // the last few are enough; the new one stays, whatever the clock said before
     v.retain(|p| *p != new);
     v.sort();
@@ -3180,6 +3189,13 @@ pub fn read_backup(b: &[u8]) -> Option<(Config, bool)> {
     Some((c, whole))
 }
 
+/// What else is in a backup: pictures, and whether a newer version wrote it.
+fn backup_more(b: &[u8]) -> (std::collections::BTreeMap<String, crate::designs::Pic>, bool) {
+    let mut v: serde_json::Value = serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b)).unwrap_or_default();
+    let newer = v["version"].as_str().and_then(update::parse_version).is_some_and(|x| x > update::current());
+    (serde_json::from_value(v["pictures"].take()).unwrap_or_default(), newer)
+}
+
 /// Windows' taskbar reads its settings again when told so.
 fn tell_taskbar() {
     std::thread::spawn(|| unsafe {
@@ -3188,6 +3204,12 @@ fn tell_taskbar() {
 }
 
 impl App {
+    /// Other settings took the place of all there was: nothing of before leads into them.
+    fn all_new(&mut self) {
+        (self.usage.page, self.usage.old_look, self.set.bar) = (0, None, 0);
+        self.undo.clear();
+        self.fx.push(Fx::SaveUsage);
+    }
     /// Nobody would notice if the program started anew now, and nothing would be lost.
     pub fn quiet(&self, idle: u32) -> bool {
         !self.menu.shown && self.set.h.is_invalid() && idle > 120 && self.may_restart()
@@ -3307,6 +3329,11 @@ mod tests {
         assert_eq!(read_backup(b"{}"), None);
         assert_eq!(read_backup(br#"{"app":"Gimbo Shot","config":{}}"#), None);
         assert_eq!(read_backup(b"kein json"), None);
+        for (v, newer) in [(r#""99.0.0""#, true), (r#""1.0.0""#, false), ("7", false)] {
+            let (pics, n) = backup_more(format!(r#"{{"version":{v},"pictures":{{"a.png":{{"kind":"png","data":"TQ=="}}}}}}"#).as_bytes());
+            assert!(n == newer && pics.len() == 1, "{v}");
+        }
+        assert!(backup_more(b"kein json").0.is_empty());
     }
     #[test]
     fn the_state_before_can_be_restored() {
@@ -3534,6 +3561,24 @@ mod tests {
         a.menu.shown = true;
         a.at_bar(5, Act::SideAdd("C:\\a.exe".into()));
         assert!(a.cfg.bar(5).len() == 1 && a.cfg.bar(6).is_empty() && a.set.bar == 6 && a.menu.shown);
+        // its number may go to another page: the settings do not go along
+        let kept = a.cfg.pages.clone();
+        a.cfg.pages.retain(|p| p.id != 6);
+        a.changed();
+        assert_eq!(a.set.bar, 0);
+        a.cfg.pages = kept;
+        // one layout has no pages
+        a.set.bar = 6;
+        a.cfg.layout = Layout::Compact;
+        a.changed();
+        assert_eq!(a.set.bar, 0);
+        (a.cfg.layout, a.set.bar) = (Layout::Slim, 6);
+        // other settings altogether: nothing of before leads into them
+        a.undo.push(a.kept.clone());
+        a.usage.old_look = Some(Default::default());
+        a.all_new();
+        assert!(a.undo.is_empty() && a.usage.old_look.is_none() && a.set.bar == 0);
+        a.set.bar = 6;
         // gone meanwhile: not in the shared one either
         let n = a.cfg.side.len();
         a.cfg.pages.retain(|p| p.id != 5);

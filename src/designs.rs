@@ -1,7 +1,8 @@
 //! Own designs: how everything looks, kept under a name and passed on as a file. And two designs
 //! that take turns, by the hour or with Windows.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -153,22 +154,26 @@ impl App {
     }
     /// The look of now can be brought back. Clicking through designs keeps the one before the first.
     pub fn keep_look(&mut self, whole: bool) {
-        let known = self.cfg.designs.iter().any(|d| self.cfg.wears(&d.look))
-            || (0..crate::looks::designs().len()).filter_map(crate::looks::design).any(|d| {
-                let mut x = self.cfg.clone();
-                x.look_like(&d);
-                x == self.cfg
-            });
-        match &mut self.old_look {
+        let (colours, all) = self.known_look();
+        let old = self.usage.old_look.take();
+        self.usage.old_look = Some(match old {
             // up to now only colours changed: the rest is as it is now
-            Some(o) if known && whole && !o.1 => {
-                let mut c = self.cfg.clone();
-                c.look_like(&o.0.config());
-                *o = (Look::of(&c), true);
-            }
-            Some(_) if known => {}
-            o => *o = Some((Look::of(&self.cfg), whole)),
-        }
+            Some(o) if colours && whole && !o.1 => (self.with_colours_of(&o.0), true),
+            Some(o) if all || colours && (!o.1 || self.with_colours_of(&o.0) == o.0) => o,
+            _ => (Look::of(&self.cfg), whole),
+        });
+        self.fx.push(Fx::SaveUsage);
+    }
+    fn with_colours_of(&self, l: &Look) -> Look {
+        let mut c = self.cfg.clone();
+        c.look_like(&l.config());
+        Look::of(&c)
+    }
+    /// Are the colours of now those of some design, and is all of the look?
+    fn known_look(&self) -> (bool, bool) {
+        let own = self.cfg.designs.iter().any(|d| self.cfg.wears(&d.look));
+        let ready = own || (0..crate::looks::designs().len()).filter_map(crate::looks::design).any(|d| self.cfg.wears(&self.with_colours_of(&Look::of(&d))));
+        (ready, own || ready && self.cfg.designs.iter().any(|d| self.with_colours_of(&d.look) == d.look))
     }
     /// Changes between day and night. What is changed by hand stays until the next change.
     pub fn day_tick(&mut self, minute: u32, windows_light: bool) {
@@ -185,8 +190,11 @@ impl App {
         }
         let day = is_day(c, minute, windows_light);
         let n = if day { c.day } else { c.night };
+        // a ready one has colours only: then both bring nothing else, or the rest of the own one
+        // would stay after its time
+        let whole = c.day >= OWN && c.night >= OWN;
         // not before somebody's eyes: the open menu keeps its look
-        let key = format!("{}{n}", if day { "day " } else { "night " });
+        let key = format!("{}{n}{}", if day { "day " } else { "night " }, if whole { " all" } else { "" });
         if key == self.usage.phase || self.menu.shown {
             return;
         }
@@ -194,9 +202,9 @@ impl App {
         let begins = self.usage.phase.is_empty();
         self.usage.phase = key;
         self.fx.push(Fx::SaveUsage);
-        // a ready one has colours only: then both bring nothing else, or the rest of the own one
-        // would stay after its time
-        let whole = c.day >= OWN && c.night >= OWN;
+        // a question that waits for the second click meant the look of before
+        self.set.drop = None;
+        let c = &self.cfg;
         let Some(new) = c.design(n).map(|d| d.look.config()).or_else(|| crate::looks::design(n as usize)) else { return };
         let mut next = self.cfg.clone();
         if whole {
@@ -205,7 +213,9 @@ impl App {
             next.look_like(&new);
         }
         if next != self.cfg {
-            if begins {
+            // (one made by hand since then is nowhere else either)
+            let (colours, all) = self.known_look();
+            if begins || !(if whole { all } else { colours }) {
                 self.keep_look(whole);
             }
             self.cfg = next;
@@ -314,6 +324,71 @@ impl App {
 
 // ---------------------------------------------------------------- as a file
 
+/// The folder for pictures that came with a design.
+pub fn pictures() -> PathBuf {
+    util::home_dir().join("Bilder")
+}
+/// Every place of a picture in the settings.
+fn places(c: &mut Config) -> Vec<&mut String> {
+    let mut v = vec![&mut c.picture, &mut c.button_picture];
+    for d in &mut c.designs {
+        v.extend([&mut d.look.picture, &mut d.look.button_picture]);
+    }
+    v
+}
+/// The pictures that lie only beside the settings, for a backup: by the names of their files.
+pub fn pack_all(c: &Config, dir: &Path) -> BTreeMap<String, Pic> {
+    let (mut out, mut left) = (BTreeMap::new(), BIGGEST as usize * 6);
+    for p in places(&mut c.clone()) {
+        let f = Path::new(p.as_str());
+        let Some(n) = f.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| f.parent() == Some(dir) && !out.contains_key(n)) else { continue };
+        if let Ok(Some(x)) = pack(p).inspect_err(|e| util::log(&format!("not in the backup: {e}"))) {
+            if x.data.len() <= left {
+                left -= x.data.len();
+                out.insert(n, x);
+            }
+        }
+    }
+    out
+}
+/// Lays them down again and leads the settings there. Names what is missing on this PC.
+pub fn unpack_all(c: &mut Config, v: BTreeMap<String, Pic>, dir: &Path) -> Vec<String> {
+    let new: BTreeMap<String, String> = v.into_iter().filter_map(|(n, p)| Some((n, unpack(Some(p), dir)?))).collect();
+    let mut missing = Vec::new();
+    for p in places(c) {
+        let n = Path::new(p.as_str()).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if let Some(to) = new.get(&n) {
+            *p = to.clone();
+        } else if !p.is_empty() && !util::is_remote(p) && !Path::new(&util::expand(p)).exists() && !missing.contains(&n) {
+            missing.push(n);
+        }
+    }
+    missing
+}
+/// Removes the pictures of designs that are gone. Only files of ours, and only when every file with
+/// settings could be asked.
+pub fn sweep(home: &Path, dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let ours = |p: &Path| p.file_stem().is_some_and(|s| s.len() == 20 && s.to_string_lossy().bytes().all(|b| b.is_ascii_hexdigit())) && p.extension().is_some_and(|e| KINDS.iter().any(|k| e.eq_ignore_ascii_case(k)));
+    let day = std::time::Duration::from_secs(86_400);
+    let v: Vec<PathBuf> = rd.flatten().filter(|e| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|t| t > day))).map(|e| e.path()).filter(|p| ours(p)).collect();
+    if v.is_empty() {
+        return;
+    }
+    let mut all = String::new();
+    let Ok(rd) = std::fs::read_dir(home) else { return };
+    for e in rd {
+        let Ok(e) = e else { return };
+        if e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("json")) {
+            let Ok(s) = std::fs::read(e.path()) else { return };
+            all += &String::from_utf8_lossy(&s).to_lowercase();
+        }
+    }
+    for p in v.iter().filter(|p| !all.contains(&p.file_name().unwrap_or_default().to_string_lossy().to_lowercase())) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 const KIND: &str = "Gimbo Start Design";
 const BIGGEST: u64 = 12 << 20;
 const KINDS: [&str; 7] = ["png", "jpg", "jpeg", "bmp", "gif", "ico", "webp"];
@@ -330,7 +405,7 @@ struct File {
 }
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-struct Pic {
+pub struct Pic {
     kind: String,
     data: String,
 }
@@ -455,7 +530,7 @@ mod tests {
         a.do_act(Act::Design(Some(6)));
         assert_eq!(a.cfg.layout, Layout::Grid);
         a.do_act(Act::Design(None));
-        assert!(a.cfg == before && a.old_look.is_none());
+        assert!(a.cfg == before && a.usage.old_look.is_none());
         // renewed, asked first as well
         let kept = a.cfg.designs.clone();
         a.design_drop(two.id);
@@ -488,6 +563,92 @@ mod tests {
         assert!(a.cfg.layout == Layout::Tiles && a.cfg.color.is_none());
     }
     #[test]
+    fn a_layout_made_by_hand_after_a_design_comes_back() {
+        let mut a = app();
+        // two own ones with the colours of the beginning, which are those of a ready one too
+        for l in [Layout::Grid, Layout::Hub] {
+            a.cfg.layout = l;
+            a.design_keep();
+        }
+        a.cfg.layout = Layout::Columns;
+        a.wear(OWN);
+        (a.cfg.layout, a.cfg.icon, a.cfg.button_style) = (Layout::Tiles, 32, Style::Ring);
+        a.wear(OWN + 1);
+        a.do_act(Act::Design(None));
+        assert!(a.cfg.layout == Layout::Tiles && a.cfg.icon == 32 && a.cfg.button_style == Style::Ring);
+        // clicking through keeps the first
+        a.wear(OWN);
+        a.do_act(Act::Design(Some(6)));
+        a.wear(OWN + 1);
+        // and a new start of the program does not forget it
+        a.usage = serde_json::from_str(&serde_json::to_string(&a.usage).unwrap()).unwrap();
+        a.do_act(Act::Design(None));
+        assert_eq!(a.cfg.layout, Layout::Tiles);
+    }
+    #[test]
+    fn day_and_night_with_own_designs_and_what_was_made_by_hand() {
+        let mut a = app();
+        a.cfg.layout = Layout::Grid;
+        a.design_keep();
+        a.cfg.layout = Layout::Hub;
+        a.cfg.color = Some(0x445566);
+        a.design_keep();
+        a.cfg.layout = Layout::Slim;
+        (a.cfg.day_night, a.cfg.day, a.cfg.night) = (DayNight::Hours, OWN, 9);
+        a.day_tick(600, false);
+        assert_eq!(a.cfg.layout, Layout::Slim);
+        // now both are own ones: all of it counts, and at once
+        a.cfg.night = OWN + 1;
+        a.day_tick(601, false);
+        assert_eq!(a.cfg.layout, Layout::Grid);
+        // changed by hand by day: the evening does not take it away for good
+        (a.cfg.layout, a.cfg.color) = (Layout::Tiles, Some(0x112233));
+        a.set.drop = Some((OWN, std::time::Instant::now(), true));
+        a.day_tick(1300, false);
+        assert!(a.cfg.layout == Layout::Hub && a.set.drop.is_none());
+        a.do_act(Act::Design(None));
+        assert!(a.cfg.layout == Layout::Tiles && a.cfg.color == Some(0x112233));
+    }
+    #[test]
+    fn pictures_travel_in_a_backup() {
+        std::thread::spawn(|| {
+            unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED).unwrap() };
+            let d = std::env::temp_dir().join(format!("gimbo-bilder-{}", std::process::id()));
+            let (here, there) = (d.join("a/Bilder"), d.join("b/Bilder"));
+            [&here, &there].iter().for_each(|p| std::fs::create_dir_all(p).unwrap());
+            let png = util::to_b64(include_bytes!("../docs/icon.png"));
+            let mut c = Config::default();
+            c.picture = unpack(Some(Pic { kind: "png".into(), data: png }), &here).unwrap();
+            c.designs.push(Design { id: OWN, name: "x".into(), look: Look { button_picture: c.picture.clone(), picture: r"C:\gibt es nicht\y.png".into(), ..Default::default() } });
+            let v = pack_all(&c, &here);
+            assert!(v.len() == 1 && pack_all(&c, Path::new("")).is_empty());
+            let v: BTreeMap<String, Pic> = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+            assert_eq!(unpack_all(&mut c, v, &there), ["y.png"]);
+            assert!(Path::new(&c.picture).parent() == Some(there.as_path()) && Path::new(&c.picture).exists() && c.designs[0].look.button_picture == c.picture);
+            // only what nothing leads to any more goes, and only after a day
+            let f = PathBuf::from(&c.picture);
+            let other = there.join("0123456789abcdef0123.png");
+            let mine = there.join("urlaub.png");
+            [&other, &mine].iter().for_each(|p| std::fs::write(p, b"x").unwrap());
+            let (home, old) = (d.join("b"), std::time::SystemTime::now() - std::time::Duration::from_secs(200_000));
+            std::fs::write(home.join("config.json"), serde_json::to_vec(&c).unwrap()).unwrap();
+            sweep(&home, &there);
+            assert!(other.exists(), "too new");
+            for p in [&f, &other, &mine] {
+                std::fs::File::options().write(true).open(p).unwrap().set_modified(old).unwrap();
+            }
+            std::fs::create_dir(home.join("kaputt.json")).unwrap();
+            sweep(&home, &there);
+            assert!(other.exists(), "not every file could be asked");
+            std::fs::remove_dir(home.join("kaputt.json")).unwrap();
+            sweep(&home, &there);
+            assert!(!other.exists() && f.exists() && mine.exists());
+            let _ = std::fs::remove_dir_all(&d);
+        })
+        .join()
+        .unwrap();
+    }
+    #[test]
     fn what_was_made_by_hand_comes_back_from_day_and_night() {
         let mut a = app();
         a.cfg.color = Some(0x112233);
@@ -501,10 +662,10 @@ mod tests {
         assert_eq!(a.cfg.color, Some(0x112233));
         // a backup of the evening, put back by day: nothing to keep, but the day counts
         a.cfg.day_night = DayNight::Hours;
-        a.cfg.color = Some(0x16224A);
+        a.cfg.look_like(&crate::looks::design(9).unwrap());
         a.usage.phase = "?".into();
         a.day_tick(600, false);
-        assert!(a.cfg.color == Some(0xF5ECDC) && a.old_look.is_none());
+        assert!(a.cfg.color == Some(0xF5ECDC) && a.usage.old_look.is_none());
     }
     #[test]
     fn day_and_night_take_turns() {
