@@ -364,6 +364,14 @@ impl Kept {
     }
 }
 
+/// A slow answer never takes the place of a later one.
+fn lay(slot: &std::sync::Mutex<Option<Kept>>, k: Kept) {
+    let mut s = slot.lock().unwrap();
+    if s.as_ref().is_none_or(|o| o.turn < k.turn) {
+        *s = Some(k);
+    }
+}
+
 impl App {
     fn jobs(&self, v: &[Pin]) -> Vec<Job> {
         v.iter()
@@ -378,7 +386,14 @@ impl App {
     pub fn is_scene(&self, g: usize) -> bool {
         self.cfg.pins.get(g).is_some_and(|g| g.items.iter().any(|p| p.room.is_some()))
     }
+    /// More at once than that are a mistake, here as everywhere.
+    pub fn can_start_scene(&self, g: usize) -> bool {
+        self.is_scene(g) && self.cfg.pins[g].items.iter().filter(|p| !p.is_folder()).count() <= crate::menu::MANY
+    }
     pub fn scene_start(&mut self, g: usize) {
+        if !self.can_start_scene(g) {
+            return;
+        }
         let jobs = self.cfg.pins.get(g).map(|g| self.jobs(&g.items)).unwrap_or_default();
         for j in &jobs {
             self.count(&j.target);
@@ -400,7 +415,7 @@ impl App {
             let all: Vec<(usize, &Who)> = known.iter().enumerate().collect();
             let found = deal(&all, &v, |w| proper(HWND(w.h as *mut _)));
             let rooms = jobs.iter().enumerate().map(|(i, j)| (j.target.clone(), found.iter().find(|f| f.0 == i).and_then(|f| room_of(HWND(v[f.1].h as *mut _), &s)))).collect();
-            *slot.lock().unwrap() = Some(Kept { turn, g, rooms });
+            lay(&slot, Kept { turn, g, rooms });
             crate::app::post(h, crate::app::WM_SCENE, 0);
         });
     }
@@ -478,6 +493,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_slow_answer_does_not_replace_a_later_one() {
+        let s = std::sync::Mutex::new(None);
+        let n = |s: &std::sync::Mutex<Option<Kept>>| s.lock().unwrap().as_ref().map(|k| k.turn);
+        for (turn, now) in [(2, 2), (1, 2), (3, 3)] {
+            lay(&s, Kept { turn, g: 0, rooms: Vec::new() });
+            assert_eq!(n(&s), Some(now));
+        }
+    }
     use crate::opened::window;
 
     #[test]

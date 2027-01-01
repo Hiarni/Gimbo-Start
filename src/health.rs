@@ -2,6 +2,7 @@
 //! asked to, on a thread of its own.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::app::{Act, App};
@@ -64,7 +65,8 @@ pub enum Entry {
 /// What the app knows, taken along to the other thread.
 struct Ask {
     cfg: Config,
-    found: Vec<taskbar::Found>,
+    /// read after the wait: it may just have been looked for anew
+    found: Option<Arc<Mutex<Vec<taskbar::Found>>>>,
     locked: bool,
     programs: usize,
     listed: bool,
@@ -83,7 +85,8 @@ impl Ask {
         };
         let main = |h: isize| taskbar::class(windows::Win32::Foundation::HWND(h as *mut _)) == "Shell_TrayWnd";
         let bars = taskbar::trays().into_iter().filter(|t| c.button_all || main(t.0 as isize)).count();
-        let have = self.found.iter().filter(|f| c.button_all || main(f.tray)).count();
+        let found = self.found.as_ref().map(|f| f.lock().unwrap().clone()).unwrap_or_default();
+        let have = found.iter().filter(|f| c.button_all || main(f.tray)).count();
         let auto = crate::settings::autostart_how();
         let mut v = vec![
             Check::Key(key),
@@ -127,12 +130,13 @@ fn lost(p: &str) -> bool {
 /// Does it lead nowhere? A shortcut that is left of a program does too.
 fn gone(t: &str) -> bool {
     if apps::is_packaged(t) {
-        return apps::item(t).is_err();
+        return apps::item(&apps::shell_name(t)).is_err();
     }
     if crate::known::find(t).is_some() || !Path::new(t).is_absolute() {
         return false;
     }
-    lost(t) || t.to_lowercase().ends_with(".lnk") && apps::resolve(t).is_some_and(|to| to != t && lost(&to))
+    // (one on another computer is not even opened)
+    lost(t) || !util::is_remote(t) && t.to_lowercase().ends_with(".lnk") && apps::resolve(t).is_some_and(|to| to != t && lost(&to))
 }
 
 pub struct Line {
@@ -146,20 +150,39 @@ impl App {
     pub fn examine(&mut self, after: u64) {
         self.set.checking = true;
         self.repaint_set();
+        self.look_over(after);
+    }
+    /// Something it told about may have changed: once more, without a word until it is known.
+    pub fn examine_again(&mut self, after: u64) {
+        if self.set.checks.is_some() && !self.set.h.is_invalid() {
+            self.look_over(after);
+        }
+    }
+    /// What of the settings the check talks about.
+    pub fn check_key(&self) -> String {
+        let c = &self.cfg;
+        format!("{:?}", (c.win_key, c.button, c.button_all, c.glass, c.find_files, &c.folders, targets(c)))
+    }
+    fn look_over(&mut self, after: u64) {
+        self.set.asked += 1;
+        self.set.checked = self.check_key();
         if self.demo {
             return;
         }
-        let ask = Ask { cfg: self.cfg.clone(), found: self.bar.as_ref().map(|b| b.found()).unwrap_or_default(), locked: self.locked, programs: self.apps.len(), listed: self.listed };
+        let turn = self.set.asked;
+        let ask = Ask { cfg: self.cfg.clone(), found: self.bar.as_ref().map(|b| b.finds()), locked: self.locked, programs: self.apps.len(), listed: self.listed };
         let (slot, h) = (self.got_checks.clone(), self.main.0 as isize);
         util::spawn_com("check", move || {
             std::thread::sleep(Duration::from_millis(after));
             let v = ask.look();
-            *slot.lock().unwrap() = Some(v);
+            *slot.lock().unwrap() = Some((turn, v));
             crate::app::post(h, crate::app::WM_CHECKS, 0);
         });
     }
     pub fn checks_came(&mut self) {
-        if let Some(v) = self.got_checks.lock().unwrap().take() {
+        // (only the last one asked for counts, and its answer is on the way)
+        let got = self.got_checks.lock().unwrap().take();
+        if let Some((_, v)) = got.filter(|g| g.0 == self.set.asked) {
             self.set.checks = Some(v);
             self.set.checking = false;
             self.repaint_set();
@@ -263,7 +286,7 @@ mod tests {
     use super::*;
     #[test]
     fn what_leads_nowhere() {
-        let dir = std::env::temp_dir().join("gimbo-health");
+        let dir = std::env::temp_dir().join(format!("gimbo-health-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("da.exe");
@@ -276,6 +299,13 @@ mod tests {
             assert!(!gone(&t), "{t}");
         }
         assert!(gone("Gibt.Es.Nicht_123!App"));
+        // a real one is there
+        let real = apps::scan();
+        for a in real.0.iter().filter(|a| apps::is_packaged(&a.target)).take(3) {
+            assert!(!gone(&a.target), "{}", a.target);
+        }
+        let now = std::time::Instant::now();
+        assert!(!gone(r"\\niemand\x\y.lnk") && now.elapsed() < Duration::from_millis(300));
         assert_eq!(saves(&dir), Saves::Good);
         assert!(!dir.join("check.txt").exists());
         // a file where the folder should be

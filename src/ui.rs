@@ -338,12 +338,14 @@ pub struct Field {
     half: Option<u16>,
     /// for addresses
     pub long: bool,
+    /// no more signs than this; 0: as usual
+    pub most: usize,
 }
 
 impl Field {
     pub fn with(s: &str) -> Field {
         let t: Vec<char> = s.chars().collect();
-        Field { caret: t.len(), anchor: 0, t, half: None, long: false }
+        Field { caret: t.len(), anchor: 0, t, half: None, long: false, most: 0 }
     }
     pub fn text(&self) -> String {
         self.t.iter().collect()
@@ -359,7 +361,7 @@ impl Field {
     }
     pub fn insert(&mut self, s: &str) {
         let (a, b) = self.sel();
-        let new: Vec<char> = s.chars().filter(|c| !c.is_control()).take(if self.long { 2000usize } else { 300 }.saturating_sub(self.t.len() - (b - a))).collect();
+        let new: Vec<char> = s.chars().filter(|c| !c.is_control()).take(if self.most > 0 { self.most } else if self.long { 2000 } else { 300 }.saturating_sub(self.t.len() - (b - a))).collect();
         self.caret = a + new.len();
         self.anchor = self.caret;
         self.t.splice(a..b, new);

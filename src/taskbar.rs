@@ -103,6 +103,7 @@ const WM_LOOK: u32 = WM_APP + 1;
 const WM_FOUND: u32 = WM_APP + 2;
 const WM_OPEN: u32 = WM_APP + 3;
 const WM_BACK: u32 = WM_APP + 4;
+const WM_SEEK: u32 = WM_APP + 5;
 const T_MOVE: usize = 1;
 const T_SLOW: usize = 2;
 const T_BACK: usize = 3;
@@ -151,8 +152,16 @@ impl Taskbar {
     pub fn refresh(&self) {
         tell(WM_BACK);
     }
+    /// Looks for the start buttons anew, also after it had given up.
+    pub fn seek(&self) {
+        tell(WM_SEEK);
+    }
     pub fn found(&self) -> Vec<Found> {
         self.found.lock().unwrap().clone()
+    }
+    /// The same for later: what was found by then.
+    pub fn finds(&self) -> Arc<Mutex<Vec<Found>>> {
+        self.found.clone()
     }
     pub fn stop(&self) {
         let h = CONTROL.load(Relaxed);
@@ -1058,6 +1067,12 @@ unsafe extern "system" fn control(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
             WM_BACK => {
                 SetTimer(Some(h), T_BACK, 400, None);
+            }
+            WM_SEEK => {
+                with(|s| {
+                    s.bars = (0, 0);
+                    s.ask.send(())
+                });
             }
             WM_TIMER => match w.0 {
                 T_MOVE => {

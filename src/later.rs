@@ -177,15 +177,34 @@ fn minutes(t: &str) -> Option<u32> {
         let (h, m): (u32, u32) = (h.parse().ok()?, m.strip_suffix(" h").unwrap_or(m).parse().ok()?);
         return (m < 60 && h < 25).then_some(h * 60 + m).filter(|m| (1..=MOST).contains(m));
     }
+    // "45", "2 h", "1 h 30 min", "1 std 15"
+    let (n, unit, rest) = amount(t)?;
+    let m = match rest {
+        "" => (n * unit).round(),
+        _ if unit == 60.0 => {
+            let (min, one, end) = amount(rest)?;
+            if one != 1.0 || !end.is_empty() || min >= 60.0 {
+                return None;
+            }
+            (n * unit + min).round()
+        }
+        _ => return None,
+    };
+    (1.0..=MOST as f32).contains(&m).then_some(m as u32)
+}
+/// A number, the minutes its unit has, and what follows.
+fn amount(t: &str) -> Option<(f32, f32, &str)> {
     let end = t.find(|c: char| !c.is_ascii_digit() && c != ',' && c != '.').unwrap_or(t.len());
     let n: f32 = t[..end].replace(',', ".").parse().ok()?;
-    let unit = match t[end..].trim() {
+    let t = t[end..].trim_start();
+    let end = t.find(|c: char| c == ' ' || c.is_ascii_digit()).unwrap_or(t.len());
+    let unit = match &t[..end] {
         "" | "m" | "min" | "min." | "minute" | "minuten" | "minutes" | "mins" => 1.0,
         "h" | "std" | "std." | "stunde" | "stunden" | "hour" | "hours" => 60.0,
         _ => return None,
     };
-    let m = (n * unit).round();
-    (1.0..=MOST as f32).contains(&m).then_some(m as u32)
+    let rest = t[end..].trim_start();
+    Some((n, unit, rest.strip_prefix("und ").or(rest.strip_prefix("and ")).unwrap_or(rest)))
 }
 fn of_day(t: &str) -> Option<u32> {
     let t = t.trim();
@@ -292,6 +311,10 @@ impl App {
             l.due += over + 1800;
             self.later_set(Some(l));
         }
+    }
+    /// Does "right now" wait for a second word?
+    pub fn later_asks(&self) -> bool {
+        self.usage.later.as_ref().is_some_and(|l| self.asks_first(l.what))
     }
     pub fn later_now(&mut self) {
         if let Some(l) = self.usage.later.clone() {
@@ -540,6 +563,12 @@ mod tests {
             ("shut down in half an hour", Some((Shutdown, i(30)))),
             ("neu starten in 1,5 std", Some((Restart, i(90)))),
             ("neustart in 1:30", Some((Restart, i(90)))),
+            ("neustart in 1 h 30 min", Some((Restart, i(90)))),
+            ("neustart in 1 std 15", Some((Restart, i(75)))),
+            ("neustart in 2h5m", Some((Restart, i(125)))),
+            ("neustart in 2 stunden und 5 minuten", Some((Restart, i(125)))),
+            ("neustart in 5 min 2 h", Some((Restart, Said::Part))),
+            ("neustart in 1 h 75 min", Some((Restart, Said::Part))),
             ("ruhezustand um 23", Some((Hibernate, a(23, 0)))),
             ("energie sparen um 23.15", Some((Sleep, a(23, 15)))),
             ("sleep at 11:15 pm", Some((Sleep, a(23, 15)))),

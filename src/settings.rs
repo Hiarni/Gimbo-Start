@@ -145,7 +145,8 @@ pub struct Set {
     sure: Option<std::time::Instant>,
     /// the own design last chosen, and the one asked about before it goes
     pub mine: u32,
-    pub drop: Option<(u32, std::time::Instant)>,
+    /// (or is written over)
+    pub drop: Option<(u32, std::time::Instant, bool)>,
     /// pictures of own designs by their file, and how the designs look in small
     pub thumbs: HashMap<String, Option<Arc<Img>>>,
     cards: HashMap<u32, (crate::designs::Look, bool, u32, Arc<Img>)>,
@@ -183,6 +184,13 @@ pub struct Set {
     /// what the check found, and whether one is running
     pub checks: Option<Vec<crate::health::Check>>,
     pub checking: bool,
+    /// the last one started, and the settings it was about
+    pub asked: u32,
+    pub checked: String,
+    /// a field to bring into view
+    show: Option<Txt>,
+    /// the key that chose something also writes a space
+    eat: bool,
 }
 /// An entry of the side bar on its way to another place.
 #[derive(Clone, Copy)]
@@ -557,14 +565,14 @@ impl App {
                     mine.push(row(' ', "", "", Ctl::Mine).of(true));
                 }
                 if let Some(d) = self.design_open() {
-                    let sure = self.set.drop.is_some_and(|x| x.0 == d.id);
+                    let sure = |over: bool| self.set.drop.is_some_and(|x| (x.0, x.2) == (d.id, over));
                     mine.push(row(' ', tr("Name", "Name"), "", Ctl::Texts(vec![(Txt::Design(d.id), d.name.clone(), tr("Name des Designs", "Name of the design"), 310.0)], Vec::new())).of(true));
                     let mut b = Vec::new();
                     if !c.wears(&d.look) {
-                        b.push((tr("Jetziges Aussehen übernehmen", "Take over the present look").into(), Act::DesignOver(d.id), false));
+                        b.push((if sure(true) { tr("Wirklich überschreiben", "Really overwrite") } else { tr("Jetziges Aussehen übernehmen", "Take over the present look") }.into(), Act::DesignOver(d.id), sure(true)));
                     }
                     b.push(button(tr("Als Datei weitergeben …", "Pass on as a file …"), Do::DesignSave(d.id)));
-                    b.push((if sure { tr("Wirklich entfernen", "Really remove") } else { tr("Entfernen", "Remove") }.into(), Act::DesignDrop(d.id), sure));
+                    b.push((if sure(false) { tr("Wirklich entfernen", "Really remove") } else { tr("Entfernen", "Remove") }.into(), Act::DesignDrop(d.id), sure(false)));
                     mine.push(row(' ', "", "", Ctl::Buttons(b)).of(true));
                 }
                 let turns = c.day_night != DayNight::Off;
@@ -1214,6 +1222,17 @@ impl App {
             }
         }
         self.set.ring = self.set.focus.and_then(|i| self.set.hot.get(i)).map_or((0, Rect::default()), |h| (self.set.hot.len(), h.0));
+        if let Some(id) = self.set.show.take() {
+            if let Some((i, r)) = self.set.hot.iter().position(|h| matches!(&h.1, Hot::Text(x, _) if *x == id)).map(|i| (i, self.set.hot[i].0)) {
+                let was = self.set.at;
+                if r.y < 60.0 || r.bottom() > h - 20.0 {
+                    self.set.at = (was + r.y - h / 2.0).clamp(0.0, max);
+                }
+                self.set.focus = Some(i);
+                self.set.ring = (self.set.hot.len(), Rect { y: r.y + was - self.set.at, ..r });
+                self.repaint_set();
+            }
+        }
         if let Some(n) = self.set.seek.take() {
             // the entry asked for from the menu, or where to add one
             let add = self.set.hot.iter().find(|h| matches!(h.1, Hot::Act(Act::Do(Do::AddFile)))).map(|h| h.0.y - 110.0).filter(|_| n < 0);
@@ -1831,9 +1850,10 @@ impl App {
         for (p, page) in names.iter().enumerate() {
             for (title, rows) in self.rows_of(p) {
                 let head = util::fold(&format!("{} {title}", page.1));
-                let v: Vec<Row> = rows
-                    .into_iter()
-                    .filter(|r| {
+                let of = util::fold(&title);
+                // the group is meant, all of it
+                let all = !words.is_empty() && of == words.join(" ");
+                let fits = |r: &Row| {
                         let more = match &r.ctl {
                             Ctl::Seg(v) => v.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(" "),
                             Ctl::Buttons(v) => v.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(" "),
@@ -1846,9 +1866,11 @@ impl App {
                             _ => String::new(),
                         };
                         let own = util::fold(&format!("{} {} {more}", r.label, r.sub));
-                        !r.label.is_empty() && words.iter().any(|w| own.contains(w)) && words.iter().all(|w| own.contains(w) || head.contains(w))
-                    })
-                    .collect();
+                        (!r.label.is_empty() || matches!(r.ctl, Ctl::Mine)) && words.iter().any(|w| own.contains(w)) && words.iter().all(|w| own.contains(w) || head.contains(w))
+                };
+                // by its name alone only when nothing in it says more
+                let all = all || q.trim().chars().count() > 2 && of.starts_with(q.trim()) && !rows.iter().any(fits);
+                let v: Vec<Row> = rows.into_iter().filter(|r| all || fits(r)).collect();
                 if !v.is_empty() {
                     out.push((format!("{} › {title}", page.1), v));
                 }
@@ -1970,7 +1992,7 @@ impl App {
         if !sure && !matches!(&h, Hot::Act(Act::Do(Do::Fold(_)))) {
             self.set.sure = None;
             self.set.note.clear();
-            if !matches!(&h, Hot::Act(Act::DesignDrop(_))) {
+            if !matches!(&h, Hot::Act(Act::DesignDrop(_) | Act::DesignOver(_))) {
                 self.set.drop = None;
             }
         }
@@ -2074,6 +2096,9 @@ impl App {
     fn begin_edit(&mut self, id: Txt, now: &str) {
         let mut e = Field::with(now);
         e.long = matches!(id, Txt::Url(_) | Txt::Site);
+        if matches!(id, Txt::Design(_)) {
+            e.most = crate::designs::LONGEST;
+        }
         self.set.before = now.into();
         self.set.edit = Some((id, e));
     }
@@ -2127,6 +2152,9 @@ impl App {
         self.changed();
     }
     fn set_char(&mut self, u: u16) {
+        if std::mem::take(&mut self.set.eat) && u == 32 {
+            return;
+        }
         // letters of a shortcut are one word
         if matches!(self.set.edit, Some((Txt::Key(_), _))) && (u == 32 || u == 33) {
             return;
@@ -2267,6 +2295,8 @@ impl App {
                 // a space would land in the field right after
                 let field = self.set.focus.and_then(|i| self.set.hot.get(i)).is_some_and(|h| matches!(h.1, Hot::Text(..)));
                 if let Some(i) = self.set.focus.filter(|_| vk == VK_RETURN || !field) {
+                    // (or in one that opens now)
+                    self.set.eat = vk == VK_SPACE;
                     self.set_run(i);
                 }
             }
@@ -2338,7 +2368,12 @@ impl App {
     pub fn name_design(&mut self, id: u32) {
         self.set.mine = id;
         if let Some(n) = self.cfg.design(id).map(|d| d.name.clone()) {
+            // not among the hits of the search, and where it can be seen
+            self.set.find.clear();
+            self.set.page = 1;
             self.begin_edit(Txt::Design(id), &n);
+            self.set.show = Some(Txt::Design(id));
+            self.repaint_set();
         }
     }
     pub fn open_entry(&mut self, i: usize) {
@@ -2507,6 +2542,7 @@ pub fn redress() {
     app::with(|a| {
         if !a.set.h.is_invalid() {
             a.set.samples = Default::default();
+            a.set.cards.clear();
             a.set.back = None;
             ui::dress_frame(a.set.h, &a.theme, a.theme.base);
         }
@@ -2551,6 +2587,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_ACTIVATE => {
                 // only peek: it may come while the menu is still being hidden
                 app::peek(|a| a.repaint_set());
+                // back from the settings of Windows, perhaps
+                if loword(w.0 as isize) != 0 {
+                    app::with(|a| a.examine_again(0));
+                }
                 if loword(w.0 as isize) == 0 {
                     app::with(|a| a.grab_end());
                     // the menu may change the same text meanwhile
@@ -2722,8 +2762,22 @@ fn note(s: String) {
 }
 
 
+impl App {
+    /// Changes the side bar that was shown before a dialog, whichever is shown now. Gone: nothing.
+    fn at_bar(&mut self, bar: u32, x: Act) {
+        if bar != 0 && !self.cfg.own_bar(bar) {
+            return;
+        }
+        let now = std::mem::replace(&mut self.set.bar, bar);
+        let open = std::mem::replace(&mut self.menu.shown, false);
+        self.do_act(x);
+        (self.set.bar, self.menu.shown) = (now, open);
+    }
+}
+
 pub fn perform(d: Do) {
-    let Some((h, c, bar)) = app::with(|a| (a.set.h, a.cfg.clone(), a.set.bar)) else { return };
+    // (a page without a side bar of its own shows the one they share)
+    let Some((h, c, bar)) = app::with(|a| (a.set.h, a.cfg.clone(), if a.cfg.own_bar(a.set.bar) { a.set.bar } else { 0 })) else { return };
     let set = |f: &dyn Fn(&mut Config)| {
         app::with(|a| {
             f(&mut a.cfg);
@@ -2756,7 +2810,10 @@ pub fn perform(d: Do) {
             if !crate::shellmenu::set(on) {
                 note(tr("Windows hat die Änderung nicht angenommen", "Windows did not accept the change").into());
             }
-            app::with(|a| a.repaint_set());
+            app::with(|a| {
+                a.examine_again(0);
+                a.repaint_set();
+            });
         }
         Do::Autostart(on) => {
             let ok = set_autostart(on);
@@ -2764,7 +2821,10 @@ pub fn perform(d: Do) {
             if !ok {
                 note(tr("Windows hat die Änderung nicht angenommen", "Windows did not accept the change").into());
             }
-            app::with(|a| a.repaint_set());
+            app::with(|a| {
+                a.examine_again(0);
+                a.repaint_set();
+            });
         }
         Do::MenuPicture | Do::ButtonPicture => {
             if let Some(p) = pick(h, tr("Bild auswählen", "Choose a picture"), Pick::Picture) {
@@ -2795,6 +2855,7 @@ pub fn perform(d: Do) {
                     Paint::Ink => c.ink = Some(n),
                     Paint::Bar => c.side_color = n,
                     // the bar may have been put in another order meanwhile
+                    Paint::Side(_) if bar != 0 && !c.own_bar(bar) => {}
                     Paint::Side(i) => if let Some(s) = c.bar_mut(bar).get_mut(i).filter(|s| Some(&s.target) == whose.as_ref()) { s.color = Some(n) },
                 });
             }
@@ -2802,7 +2863,7 @@ pub fn perform(d: Do) {
         Do::AddFile | Do::AddFolder => {
             let what = if d == Do::AddFile { Pick::Program } else { Pick::Folder };
             if let Some(p) = pick(h, tr("Zur Symbolleiste hinzufügen", "Add to the side bar"), what) {
-                app::with(|a| a.do_act(Act::SideAdd(p)));
+                app::with(|a| a.at_bar(bar, Act::SideAdd(p)));
             }
         }
         Do::AddSite => {
@@ -2837,7 +2898,7 @@ pub fn perform(d: Do) {
         Do::SideIcon(n, target, program) => {
             let (title, what) = if program { (tr("Programm auswählen", "Choose a program"), Pick::Program) } else { (tr("Symbol auswählen", "Choose an icon"), Pick::Icon) };
             if let Some(p) = pick(h, title, what) {
-                app::with(|a| a.do_act(Act::SideSet(n, target, Rc::new(move |s| {
+                app::with(|a| a.at_bar(bar, Act::SideSet(n, target, Rc::new(move |s| {
                     s.icon = p.clone();
                     s.glyph.clear();
                 }))));
@@ -2910,6 +2971,8 @@ pub fn perform(d: Do) {
                         if !keep_before(&app::with(|a| a.cfg.clone()).unwrap_or(c)) {
                             return;
                         }
+                        // its look may be that of the night: day or night is looked at anew
+                        app::with(|a| a.usage.phase = "?".into());
                         set(&|c| *c = new.clone());
                         // the page left open was one of the settings before
                         app::with(|a| {
@@ -2991,7 +3054,7 @@ pub fn perform(d: Do) {
             app::with(|a| a.examine(900));
         }
         Do::FindBars => {
-            app::with(|a| if let Some(b) = &a.bar { b.refresh() });
+            app::with(|a| if let Some(b) = &a.bar { b.seek() });
         }
         Do::Taskbar(n, v) => {
             let (k, name, _) = tb(n);
@@ -3000,7 +3063,10 @@ pub fn perform(d: Do) {
             } else {
                 note(tr("Windows hat die Änderung nicht angenommen", "Windows did not accept the change").into());
             }
-            app::with(|a| a.repaint_set());
+            app::with(|a| {
+                a.examine_again(0);
+                a.repaint_set();
+            });
         }
         Do::AutoHide(on) => {
             use windows::Win32::UI::Shell::*;
@@ -3397,6 +3463,83 @@ mod tests {
             let own = a.rows_of(3).into_iter().flat_map(|g| g.1).any(|r| matches!(&r.ctl, Ctl::Buttons(v) if v.iter().any(|b| b.0 == "Original")));
             assert_eq!(own, there, "{:?}", a.cfg.side[i].target);
         }
+    }
+    #[test]
+    fn a_design_just_kept_can_be_named() {
+        for h in [480.0, 721.0] {
+            let (mut a, s) = window(720.0, h);
+            a.set.find = tr("merken", "keep the").into();
+            a.draw_set(&s);
+            let i = a.set.hot.iter().position(|h| matches!(h.1, Hot::Act(Act::DesignKeep))).unwrap();
+            a.set.focus = Some(i);
+            // the key that did it writes nothing
+            a.set_key(VK_SPACE);
+            a.set_char(32);
+            a.draw_set(&s);
+            a.draw_set(&s);
+            let d = a.cfg.designs[0].clone();
+            assert_eq!(a.set.edit.as_ref().unwrap().1.text(), d.name);
+            assert!(a.set.find.is_empty() && a.set.page == 1);
+            let i = a.set.hot.iter().position(|x| matches!(x.1, Hot::Text(Txt::Design(_), _))).unwrap();
+            let r = a.set.hot[i].0;
+            assert!(a.set.focus == Some(i) && r.y >= 0.0 && r.bottom() <= h, "{h}: {r:?} {:?}", a.set.focus);
+            // typed over, a space among it, and no longer than it is kept
+            for c in "Ein Name".encode_utf16().chain(std::iter::repeat_n(120, 60)) {
+                a.set_char(c);
+            }
+            let t = a.set.edit.as_ref().unwrap().1.text();
+            assert!(t.starts_with("Ein Name") && t.chars().count() == crate::designs::LONGEST && a.cfg.designs[0].name == t, "{t}");
+        }
+    }
+    #[test]
+    fn groups_and_designs_are_found() {
+        let (mut a, _) = window(1064.0, 721.0);
+        a.cfg.keep_design("Abendrot", crate::designs::Look::of(&a.cfg));
+        let has = |a: &App, q: &str, t: &str| a.rows_found(q).iter().any(|g| g.0.ends_with(t));
+        let test = tr("Selbsttest", "Self-test");
+        assert!(has(&a, test, test), "{:?}", a.rows_of(7).iter().map(|g| &g.0).collect::<Vec<_>>());
+        let own = tr("Eigene Designs", "Own designs");
+        let v = a.rows_found(own);
+        assert!(v.iter().any(|g| g.0.ends_with(own) && g.1.iter().any(|r| matches!(r.ctl, Ctl::Mine))));
+        assert!(has(&a, "abendrot", own));
+        assert!(a.rows_found("gibtesnicht").is_empty());
+    }
+    #[test]
+    fn a_file_chosen_late_goes_where_it_was_asked_for() {
+        let (mut a, _) = window(1064.0, 721.0);
+        for (id, name) in [(5, "Arbeit"), (6, "Spiele")] {
+            a.cfg.pages.push(crate::cfg::Page { id, name: name.into(), side: Some(Vec::new()), ..Default::default() });
+        }
+        a.set.bar = 6;
+        a.menu.shown = true;
+        a.at_bar(5, Act::SideAdd("C:\\a.exe".into()));
+        assert!(a.cfg.bar(5).len() == 1 && a.cfg.bar(6).is_empty() && a.set.bar == 6 && a.menu.shown);
+        // gone meanwhile: not in the shared one either
+        let n = a.cfg.side.len();
+        a.cfg.pages.retain(|p| p.id != 5);
+        a.at_bar(5, Act::SideAdd("C:\\b.exe".into()));
+        assert!(a.cfg.side.len() == n && a.cfg.bar(6).is_empty());
+        a.at_bar(0, Act::SideAdd("C:\\b.exe".into()));
+        assert_eq!(a.cfg.side.len(), n + 1);
+    }
+    #[test]
+    fn the_check_follows_what_is_switched() {
+        let (mut a, _) = window(1064.0, 721.0);
+        a.examine(0);
+        *a.got_checks.lock().unwrap() = Some((a.set.asked, Vec::new()));
+        a.checks_came();
+        a.set.h = HWND(8 as *mut _);
+        let n = a.set.asked;
+        a.apply();
+        assert_eq!(a.set.asked, n, "nothing it is about");
+        a.cfg.win_key = !a.cfg.win_key;
+        a.apply();
+        assert_eq!(a.set.asked, n + 1);
+        // an answer from before does not count
+        *a.got_checks.lock().unwrap() = Some((n, crate::health::every()));
+        a.checks_came();
+        assert_eq!(a.set.checks, Some(Vec::new()));
+        a.set.h = HWND::default();
     }
     #[test]
     fn a_low_window_keeps_its_places_apart() {

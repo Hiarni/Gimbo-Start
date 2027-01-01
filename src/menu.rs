@@ -977,7 +977,7 @@ impl App {
         (a, b)
     }
     /// Nothing found that could be started or worked out.
-    fn no_program(&self) -> bool {
+    pub fn no_program(&self) -> bool {
         let q = util::fold(self.menu.q.text().trim());
         // one that is hidden from the search as well is there all the same
         if !self.cfg.find_hidden && self.apps.iter().any(|a| self.cfg.is_hidden(&a.target) && search::score(&q, &a.key).is_some_and(|s| s >= 200)) {
@@ -985,7 +985,7 @@ impl App {
         }
         // one found only by a guess at a typing mistake may well be another one
         let sure = |c: &Cell| search::score(&q, &util::fold(&c.label)).is_none_or(|s| s >= 200);
-        !self.menu.cells.iter().any(|c| matches!(c.what, What::Hit(Hit::App(_))) && sure(c) || matches!(c.what, What::Hit(Hit::Sum(_) | Hit::Command(..) | Hit::Site(_) | Hit::Fill(_) | Hit::Later(..) | Hit::Scene(_))))
+        !self.menu.cells.iter().any(|c| matches!(c.what, What::Hit(Hit::App(_))) && sure(c) || matches!(c.what, What::Hit(Hit::Sum(_) | Hit::Command(..) | Hit::Site(_) | Hit::Later(..) | Hit::Scene(_))) || matches!(&c.what, What::Hit(Hit::Fill(s)) if s.starts_with('!')))
     }
     fn push_windows(&mut self, v: Vec<crate::opened::Window>, row: f32) {
         if !v.is_empty() {
@@ -1028,7 +1028,7 @@ impl App {
             return;
         }
         if let Some((p, Said::Part)) = later {
-            self.push_later(p, row);
+            self.push_later(p, Some(&text), row);
         }
         if let Some((words, f)) = search::filter(&text, now, search::midnight(now)).filter(|_| self.cfg.find_files) {
             self.push_files(&util::fold(&words), Some(&f), 60);
@@ -1038,12 +1038,10 @@ impl App {
             return;
         }
         // a group by its name, where its programs have places
-        for g in 0..self.cfg.pins.len() {
-            let name = self.cfg.pins[g].name.clone();
-            if self.is_scene(g) && search::score(&q, &util::fold(&name)).is_some_and(|s| s >= 340) {
-                self.push_row(0, What::Hit(Hit::Scene(g)), name, tr("Arbeitsumgebung starten", "Start workspace").into(), row.max(42.0));
-            }
-        }
+        let mut scenes: Vec<(i32, usize)> = (0..self.cfg.pins.len())
+            .filter(|g| self.can_start_scene(*g))
+            .filter_map(|g| search::score(&q, &util::fold(&self.cfg.pins[g].name)).filter(|s| *s >= 340).map(|s| (s, g)))
+            .collect();
         let mut apps: Vec<(i32, String, String, String)> = self
             .apps
             .iter()
@@ -1069,6 +1067,11 @@ impl App {
         // the same name in two folders are two programs
         apps.retain(|a| seen.insert((util::fold(&a.2), util::fold(&a.3))));
         let twice = |n: &str| seen.iter().filter(|s| s.0 == util::fold(n)).count() > 1;
+        // only in front when it is meant rather than a program: it starts all of them
+        let best = apps.first().map_or(0, |a| a.0);
+        scenes.sort_by_key(|s| -s.0);
+        let (first, behind): (Vec<_>, Vec<_>) = scenes.into_iter().partition(|s| s.0 > best);
+        self.push_scenes(first, row);
 
         if let Some(v) = search::calc(&text) {
             let s = search::show_number(v);
@@ -1090,8 +1093,9 @@ impl App {
         }
         self.push_windows(mine, row);
         // (what comes first does not change what counts as found)
-        let nothing = self.no_program() && !apps.iter().take(self.cfg.find_count as usize).any(|a| search::score(&q, &util::fold(&a.2)).is_none_or(|s| s >= 200));
+        let nothing = self.no_program() && behind.is_empty() && !apps.iter().take(self.cfg.find_count as usize).any(|a| search::score(&q, &util::fold(&a.2)).is_none_or(|s| s >= 200));
         let mut other = Some(other);
+        let mut behind = Some(behind);
         for part in self.cfg.find_order.clone() {
             match part {
                 Part::Apps => {
@@ -1102,6 +1106,7 @@ impl App {
                         self.push_row(0, What::Hit(Hit::App(t)), n, sub, row);
                     }
                 }
+                self.push_scenes(behind.take().unwrap_or_default(), row);
                 self.push_windows(other.take().unwrap_or_default(), row);
                 }
                 Part::Settings => {
@@ -1156,17 +1161,23 @@ impl App {
             }
         }
         if let Some((p, Said::Word)) = later {
-            self.push_later(p, row);
+            self.push_later(p, None, row);
         }
         if self.menu.cells.iter().all(|c| c.pane != 0) {
             self.push_row(0, What::Nothing, tr("Nichts gefunden", "Nothing found").into(), String::new(), 60.0).kind = Kind::Hint;
         }
     }
 
-    /// How a later time is written; chosen, it begins one.
-    fn push_later(&mut self, p: PowerDo, row: f32) {
+    fn push_scenes(&mut self, v: Vec<(i32, usize)>, row: f32) {
+        for (_, g) in v {
+            let name = self.cfg.pins[g].name.clone();
+            self.push_row(0, What::Hit(Hit::Scene(g)), name, tr("Arbeitsumgebung starten", "Start workspace").into(), row.max(42.0));
+        }
+    }
+    /// How a later time is written; chosen, it begins one. What was begun is kept.
+    fn push_later(&mut self, p: PowerDo, begun: Option<&str>, row: f32) {
         let (l, at) = (power_name(p).to_lowercase(), tr("um", "at"));
-        self.push_row(0, What::Hit(Hit::Fill(format!("{l} {at} "))), format!("{} {at} 23:00, in 45 min …", power_name(p)), tr("Mit Zeitangabe", "At a later time").into(), row.max(42.0));
+        self.push_row(0, What::Hit(Hit::Fill(begun.map_or_else(|| format!("{l} {at} "), str::to_string))), format!("{} {at} 23:00, in 45 min …", power_name(p)), tr("Mit Zeitangabe", "At a later time").into(), row.max(42.0));
     }
     fn push_files(&mut self, q: &str, f: Option<&search::Filter>, max: usize) {
         let v = self.finder.best(q, f, max);
@@ -1487,7 +1498,14 @@ impl App {
             let hit = self.groups_shown().into_iter().filter(|g| !self.cfg.pins[*g].closed).flat_map(|g| (0..self.cfg.pins[g].items.len()).map(move |i| at(g, i))).nth(n);
             match hit.and_then(|a| Some((a, self.cfg.at(a)?.clone()))) {
                 Some((a, p)) if p.is_folder() => {
-                    self.menu.stack = if self.menu.stack == Some(a) { None } else { Some(a) };
+                    // the pins are not to be seen just now: back to them
+                    let away = self.searching() || self.menu.view == View::All && self.cfg.layout != Layout::Tiles;
+                    if away {
+                        self.menu.q.clear();
+                        self.menu.view = View::Home;
+                        self.menu.active = None;
+                    }
+                    self.menu.stack = if self.menu.stack == Some(a) && !away { None } else { Some(a) };
                     self.build();
                     self.repaint_menu();
                 }
@@ -1674,7 +1692,7 @@ impl App {
                     What::Group(g) => {
                         let n = self.cfg.pins.get(g).map_or(0, |g| g.items.iter().filter(|p| !p.is_folder()).count());
                         let scene = self.is_scene(g);
-                        if scene && n <= MANY {
+                        if self.can_start_scene(g) {
                             v.push(Item::new('\u{E768}', &format!("{} ({n})", tr("Arbeitsumgebung starten", "Start workspace")), Act::SceneStart(g)));
                         } else if (2..=MANY).contains(&n) {
                             v.push(Item::new('\u{E768}', &format!("{} ({n})", tr("Alle starten", "Start all")), Act::LaunchAll(g)));
@@ -2947,7 +2965,7 @@ impl App {
                 ""
             } else {
                 match self.cfg.pins.first() {
-                    Some(g) if !g.name.is_empty() || g.closed => "",
+                    Some(g) if !g.name.is_empty() || g.closed || self.is_scene(0) => "",
                     None => tr("Alle Programme", "All programs"),
                     _ => tr("Angeheftet", "Pinned"),
                 }
@@ -3142,7 +3160,7 @@ fn has_arrow(c: &Cell) -> bool {
 }
 
 /// More than this many programs at once are a mistake, not a wish.
-const MANY: usize = 15;
+pub const MANY: usize = 15;
 /// The part after "https://" of a web address.
 pub fn web_address(t: &str) -> Option<&str> {
     let i = if t.get(..8).is_some_and(|x| x.eq_ignore_ascii_case("https://")) { 8 } else if t.get(..7).is_some_and(|x| x.eq_ignore_ascii_case("http://")) { 7 } else { return None };

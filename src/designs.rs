@@ -65,7 +65,7 @@ pub struct Design {
 pub const MAX: usize = 24;
 /// Numbers from here on are own designs, those below the ready ones.
 pub const OWN: u32 = 1000;
-const LONGEST: usize = 40;
+pub const LONGEST: usize = 40;
 
 fn neat(s: &str) -> String {
     let s: String = s.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(LONGEST).collect();
@@ -185,19 +185,25 @@ impl App {
         if key == self.usage.phase || self.menu.shown {
             return;
         }
+        // just switched on: what was made by hand until now is nowhere else
+        let begins = self.usage.phase.is_empty();
         self.usage.phase = key;
         self.fx.push(Fx::SaveUsage);
         // a ready one has colours only: then both bring nothing else, or the rest of the own one
         // would stay after its time
         let whole = c.day >= OWN && c.night >= OWN;
         let Some(new) = c.design(n).map(|d| d.look.config()).or_else(|| crate::looks::design(n as usize)) else { return };
-        let before = self.cfg.clone();
+        let mut next = self.cfg.clone();
         if whole {
-            Look::of(&new).put(&mut self.cfg);
+            Look::of(&new).put(&mut next);
         } else {
-            self.cfg.look_like(&new);
+            next.look_like(&new);
         }
-        if before != self.cfg {
+        if next != self.cfg {
+            if begins {
+                self.keep_look(whole);
+            }
+            self.cfg = next;
             self.changed();
         }
     }
@@ -222,31 +228,46 @@ impl App {
             self.name_design(id);
         }
     }
+    /// Asks first as well: what it was is gone then.
     pub fn design_over(&mut self, id: u32) {
+        if !self.design_sure(id, true) {
+            return;
+        }
         let now = Look::of(&self.cfg);
         if let Some(d) = self.cfg.designs.iter_mut().find(|d| d.id == id) {
             d.look = now;
             self.changed();
         }
     }
-    /// Asks first: it is nowhere else.
-    pub fn design_drop(&mut self, id: u32) {
+    /// The second click is the yes; `over`: to be written over, not removed.
+    fn design_sure(&mut self, id: u32, over: bool) -> bool {
         let least = std::time::Duration::from_millis(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u64);
         match self.set.drop {
-            Some((d, t)) if d == id => {
+            Some((d, t, o)) if d == id && o == over => {
                 // (the second half of a double click is no answer)
-                if t.elapsed() > least {
+                let yes = t.elapsed() > least;
+                if yes {
                     self.set.drop = None;
-                    let was = self.cfg.day_night;
-                    self.cfg.designs.retain(|d| d.id != id);
-                    self.cfg.tidy();
-                    self.changed();
-                    if was != self.cfg.day_night {
-                        self.set_note(tr("Der Wechsel zwischen Tag und Nacht ist aus: Dieses Design gehörte dazu.", "Changing between day and night is off: this design was part of it."));
-                    }
                 }
+                yes
             }
-            _ => self.set.drop = Some((id, std::time::Instant::now())),
+            _ => {
+                self.set.drop = Some((id, std::time::Instant::now(), over));
+                false
+            }
+        }
+    }
+    /// Asks first: it is nowhere else.
+    pub fn design_drop(&mut self, id: u32) {
+        if !self.design_sure(id, false) {
+            return;
+        }
+        let was = self.cfg.day_night;
+        self.cfg.designs.retain(|d| d.id != id);
+        self.cfg.tidy();
+        self.changed();
+        if was != self.cfg.day_night {
+            self.set_note(tr("Der Wechsel zwischen Tag und Nacht ist aus: Dieses Design gehörte dazu.", "Changing between day and night is off: this design was part of it."));
         }
     }
 
@@ -425,7 +446,13 @@ mod tests {
         assert_eq!(a.cfg.layout, Layout::Grid);
         a.do_act(Act::Design(None));
         assert!(a.cfg == before && a.old_look.is_none());
-        // renewed
+        // renewed, asked first as well
+        let kept = a.cfg.designs.clone();
+        a.design_drop(two.id);
+        a.design_over(two.id);
+        a.design_over(two.id);
+        assert!(a.cfg.designs == kept);
+        a.set.drop.as_mut().unwrap().1 -= std::time::Duration::from_secs(5);
         a.design_over(two.id);
         assert!(a.cfg.wears(&a.cfg.design(two.id).unwrap().look) && !a.cfg.wears(&one.look));
         // asks first; the second half of a double click does not count
@@ -449,6 +476,25 @@ mod tests {
         assert_eq!(a.cfg.layout, Layout::Slim);
         a.do_act(Act::Design(None));
         assert!(a.cfg.layout == Layout::Tiles && a.cfg.color.is_none());
+    }
+    #[test]
+    fn what_was_made_by_hand_comes_back_from_day_and_night() {
+        let mut a = app();
+        a.cfg.color = Some(0x112233);
+        a.cfg.day_night = DayNight::Hours;
+        a.day_tick(600, false);
+        assert_eq!(a.cfg.color, Some(0xF5ECDC));
+        // the change in the evening is none of it
+        a.day_tick(1300, false);
+        a.cfg.day_night = DayNight::Off;
+        a.do_act(Act::Design(None));
+        assert_eq!(a.cfg.color, Some(0x112233));
+        // a backup of the evening, put back by day: nothing to keep, but the day counts
+        a.cfg.day_night = DayNight::Hours;
+        a.cfg.color = Some(0x16224A);
+        a.usage.phase = "?".into();
+        a.day_tick(600, false);
+        assert!(a.cfg.color == Some(0xF5ECDC) && a.old_look.is_none());
     }
     #[test]
     fn day_and_night_take_turns() {

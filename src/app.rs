@@ -251,8 +251,10 @@ pub struct App {
     button: Option<Arc<Img>>,
     button_of: String,
     got_button: Coming,
+    /// the displays the open menu was last measured for
+    watched: Vec<Widget>,
     pub got_rooms: Arc<Mutex<Option<crate::scene::Kept>>>,
-    pub got_checks: Arc<Mutex<Option<Vec<crate::health::Check>>>>,
+    pub got_checks: Arc<Mutex<Option<(u32, Vec<crate::health::Check>)>>>,
     pub got_thumbs: Arc<Mutex<Vec<(String, Option<Img>)>>>,
     asked_button: bool,
     got_user: Arc<Mutex<Option<User>>>,
@@ -358,6 +360,7 @@ impl App {
             button: None,
             button_of: String::new(),
             got_button: Default::default(),
+            watched: Vec::new(),
             got_rooms: Default::default(),
             got_checks: Default::default(),
             got_thumbs: Default::default(),
@@ -550,6 +553,12 @@ impl App {
             }
             Act::LaterMore => self.later_more(),
             Act::LaterOff => self.later_set(None),
+            // (the window a minute before asks itself)
+            Act::LaterNow if self.later_asks() => {
+                if let Some(p) = self.usage.later.as_ref().map(|l| l.what) {
+                    self.power_sure(p, false);
+                }
+            }
             Act::LaterNow => self.later_now(),
             Act::AllApps => self.toggle_all(),
             Act::HideApp(t, on) => {
@@ -884,16 +893,35 @@ impl App {
             }
         }
         self.set.stale = true;
+        if self.set.checks.is_some() && self.set.checked != self.check_key() {
+            self.examine_again(900);
+        }
         let size = (self.cfg.icon, self.cfg.scale);
         if !self.demo && std::mem::replace(&mut self.icon_size, size) != size {
             self.icons.new_sizes();
             self.icons_ahead();
         }
         if self.menu.shown {
+            if self.watched != self.cfg.widgets() {
+                self.watch();
+            }
             self.load_texture();
             ui::dress(self.menu.h, &self.mtheme, ui::glass_now(self.cfg.glass), self.cfg.corner);
             self.build();
             self.repaint_menu();
+        }
+    }
+    /// Measures what the open menu shows, and listens to the music if it is there.
+    fn watch(&mut self) {
+        self.watched = self.cfg.widgets().to_vec();
+        if self.demo {
+            return;
+        }
+        let has = |w: Widget| self.watched.contains(&w);
+        let (system, drives, music) = (has(Widget::System), has(Widget::Drives), has(Widget::Music));
+        self.meter.start(system, drives, self.main.0 as isize, WM_STATS, false);
+        if music {
+            self.player.open(self.main.0 as isize, WM_STATS, false);
         }
     }
     /// Which picture belongs behind the menu, and in what state; empty = none.
@@ -1418,12 +1446,7 @@ pub fn show(tray: Option<isize>, view: View) {
             let n = crate::widgets::now();
             (a.menu.meant, a.menu.page) = crate::menu::opening_page(&a.cfg, a.usage.page, n.hour, crate::widgets::weekday(n.date));
             a.menu.minute = n.time;
-            let w = a.cfg.widgets();
-            let (system, drives) = (w.contains(&Widget::System), w.contains(&Widget::Drives));
-            a.meter.start(system, drives, a.main.0 as isize, WM_STATS, false);
-            if w.contains(&Widget::Music) {
-                a.player.open(a.main.0 as isize, WM_STATS, false);
-            }
+            a.watch();
             a.menu.panes = Default::default();
             // where the pointer is now does not choose anything
             let mut p = POINT::default();
@@ -1474,9 +1497,8 @@ pub fn show(tray: Option<isize>, view: View) {
         let _ = RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
         front(h);
         SetTimer(Some(h), T_FRONT, 120, None);
-        if peek(|a| a.cfg.layout == Layout::Hub || !a.cfg.widgets().is_empty() || a.usage.later.is_some()) == Some(true) {
-            SetTimer(Some(h), T_TICK, 1000, None);
-        }
+        // (always: a clock or a time to shut down may come while it is open)
+        SetTimer(Some(h), T_TICK, 1000, None);
         if peek(|a| a.slide.is_some()) == Some(true) {
             SetTimer(Some(h), T_SLIDE, 8, None);
         }
@@ -3772,7 +3794,7 @@ mod tests {
         // while it runs nothing old is shown as the answer, and the answer ends it
         a.examine(0);
         assert!(a.set.checking && a.check_sum() != two);
-        *a.got_checks.lock().unwrap() = Some(Vec::new());
+        *a.got_checks.lock().unwrap() = Some((a.set.asked, Vec::new()));
         a.checks_came();
         assert!(!a.set.checking && a.set.checks.as_ref().is_some_and(|v| v.is_empty()));
     }
@@ -3841,6 +3863,90 @@ mod tests {
         for x in [Act::SceneStart(9), Act::SceneKeep(9), Act::SceneForget(9), Act::RoomMenu(crate::cfg::at(9, 9)), Act::RoomSet(crate::cfg::at(9, 9), String::new(), None)] {
             a.do_act(x);
         }
+    }
+    #[test]
+    fn a_place_to_work_is_not_started_for_a_program() {
+        use crate::menu::{Hit, What};
+        let mut a = demo(3);
+        a.cfg.pins[0].name = "Word und Mail".into();
+        a.cfg.pins[0].items[1].room = Some(crate::scene::zones()[1].1.clone());
+        a.cfg.pins[0].items[0].name = "Word".into();
+        let first = |a: &mut App, q: &str| {
+            a.menu.q.clear();
+            a.menu.q.insert(q);
+            a.typed();
+            let hits: Vec<What> = a.menu.cells.iter().filter(|c| matches!(c.what, What::Hit(Hit::App(_) | Hit::Scene(_)))).map(|c| c.what.clone()).collect();
+            (hits[0].clone(), hits.contains(&What::Hit(Hit::Scene(0))))
+        };
+        for q in ["w", "word"] {
+            let (f, there) = first(&mut a, q);
+            assert!(matches!(f, What::Hit(Hit::App(_))) && there, "{q}: {f:?}");
+        }
+        assert_eq!(first(&mut a, "word und").0, What::Hit(Hit::Scene(0)));
+        // as many as start at once anywhere else, and no more
+        while a.cfg.pins[0].items.len() < 15 {
+            let n = a.cfg.pins[0].items.len();
+            a.cfg.pin(&format!("demo!x{n}"));
+        }
+        assert!(a.can_start_scene(0));
+        a.cfg.pin("demo!zuviel");
+        a.menu.q.clear();
+        a.menu.q.insert("word und");
+        a.typed();
+        assert!(!a.can_start_scene(0) && !a.menu.cells.iter().any(|c| matches!(c.what, What::Hit(Hit::Scene(_)))));
+        a.fx.clear();
+        a.do_act(Act::SceneStart(0));
+        assert!(a.fx.is_empty());
+    }
+    #[test]
+    fn a_later_time_asks_and_keeps_what_is_typed() {
+        use crate::menu::{Hit, Spot, What};
+        let mut a = demo(1);
+        a.cfg.power_ask = true;
+        let goes = |a: &App| a.fx.iter().any(|x| matches!(x, Fx::Power(..)));
+        a.do_act(Act::LaterSet(PowerDo::Shutdown, crate::later::When::In(60)));
+        a.build();
+        a.do_act(Act::LaterAsk);
+        let i = a.popup.items.iter().position(|i| matches!(i.act, Act::LaterNow)).unwrap();
+        a.popup_act(i);
+        assert!(!goes(&a) && a.popup.items.len() == 2 && a.usage.later.is_some());
+        let yes = a.popup.items[0].act.clone();
+        a.do_act(yes);
+        assert!(goes(&a));
+        // without the question at once
+        a.fx.clear();
+        a.cfg.power_ask = false;
+        a.do_act(Act::LaterNow);
+        assert!(goes(&a) && a.usage.later.is_none());
+        // a time not understood stays as it was typed
+        let t = format!("{} in 1 h 99", crate::menu::power_name(PowerDo::Shutdown).to_lowercase());
+        a.menu.q.insert(&t);
+        a.typed();
+        let i = a.menu.cells.iter().position(|c| matches!(c.what, What::Hit(Hit::Fill(_)))).unwrap();
+        a.choose(Spot::Cell(i), true);
+        assert_eq!(a.menu.q.text(), t);
+        // the word alone is no reason not to look for a program of that name
+        a.menu.q.clear();
+        a.menu.q.insert("standby");
+        a.typed();
+        assert!(a.menu.cells.iter().any(|c| matches!(c.what, What::Hit(Hit::Fill(_)))) && a.no_program());
+    }
+    #[test]
+    fn a_folder_opened_by_its_digit_is_seen() {
+        use crate::menu::{View, What};
+        let mut a = demo(2);
+        a.cfg.pins[0].items[1] = crate::cfg::Pin { name: "Mappe".into(), items: vec![crate::cfg::Pin { target: "demo!9".into(), ..Default::default() }], ..Default::default() };
+        let seen = |a: &App| a.menu.cells.iter().any(|c| c.indent && matches!(c.what, What::App(_, Some(_))));
+        a.menu.view = View::All;
+        a.build();
+        a.launch_nth(2);
+        assert!(seen(&a) && a.menu.view == View::Home);
+        a.launch_nth(2);
+        assert!(!seen(&a));
+        a.menu.q.insert("demo");
+        a.typed();
+        a.launch_nth(2);
+        assert!(seen(&a) && a.menu.q.is_empty());
     }
     #[test]
     fn places_read_late_change_nothing() {
