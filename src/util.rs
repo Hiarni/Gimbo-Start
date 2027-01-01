@@ -170,6 +170,10 @@ pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
         if std::fs::rename(from, to).is_ok() {
             return Ok(());
         }
+        // waiting does not help: it is not there, or nothing may be written over that one
+        if !from.exists() || to.metadata().is_ok_and(|m| m.permissions().readonly()) {
+            break;
+        }
         std::thread::sleep(std::time::Duration::from_millis(15 << i));
     }
     std::fs::rename(from, to)
@@ -406,6 +410,22 @@ mod tests {
         write_safe(&p, b"a").unwrap();
         write_safe(&p, b"bb").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"bb");
+        std::fs::remove_file(&p).unwrap();
+    }
+    #[test]
+    fn a_write_protected_file_does_not_hold_up() {
+        let p = std::env::temp_dir().join(format!("gimbo-start-ro-{}.json", std::process::id()));
+        std::fs::write(&p, b"a").unwrap();
+        let protect = |on| {
+            let mut m = p.metadata().unwrap().permissions();
+            m.set_readonly(on);
+            std::fs::set_permissions(&p, m).unwrap();
+        };
+        protect(true);
+        let t = std::time::Instant::now();
+        assert!(write_safe(&p, b"b").is_err() && t.elapsed().as_millis() < 300);
+        protect(false);
+        write_safe(&p, b"b").unwrap();
         std::fs::remove_file(&p).unwrap();
     }
     #[test]

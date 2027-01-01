@@ -76,6 +76,8 @@ pub struct Found {
     pub r: RECT,
     /// where the invisible window of Windows was then
     pub at: Option<i32>,
+    /// Windows told the place itself; else it is that of the invisible window, which is near
+    pub exact: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -254,7 +256,8 @@ fn look_for(tray: HWND, eyes: Option<&Eyes>) -> Option<Found> {
     let mut f = None;
     for _ in 0..3 {
         let at = quick(tray).map(|q| q.left);
-        f = Some(Found { tray: tray.0 as isize, r: eyes.and_then(|e| e.start_button(tray)).or_else(|| quick(tray))?, at });
+        let told = eyes.and_then(|e| e.start_button(tray));
+        f = Some(Found { tray: tray.0 as isize, r: told.or_else(|| quick(tray))?, at, exact: told.is_some() });
         // moved meanwhile: which of the two places that was nobody knows
         if quick(tray).map(|q| q.left) == at {
             break;
@@ -1123,7 +1126,7 @@ unsafe extern "system" fn control(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         s.raise();
                         s.draw_all();
                         let n = if !s.now.on { 0 } else if s.now.all { trays().len() } else { 1 };
-                        if look_again(&mut s.bars, n, s.v.len()) {
+                        if look_again(&mut s.bars, n, s.v.len(), s.v.iter().all(|b| b.f.exact)) {
                             let _ = s.ask.send(());
                         }
                     });
@@ -1280,12 +1283,12 @@ pub fn report() -> String {
 }
 
 /// A taskbar without our button may have been late: ask for a minute, then only when something
-/// changed. Without any button at all, always.
-fn look_again(bars: &mut (usize, u32), want: usize, have: usize) -> bool {
-    if want != bars.0 || have >= want {
+/// changed. Without any button at all, always. The same while the place is known only about (`sure`).
+fn look_again(bars: &mut (usize, u32), want: usize, have: usize, sure: bool) -> bool {
+    if want != bars.0 || have >= want && sure {
         *bars = (want, 0);
     }
-    if have == 0 || have >= want {
+    if have == 0 || have >= want && sure {
         return have < want;
     }
     bars.1 += 1;
@@ -1298,10 +1301,13 @@ mod tests {
     #[test]
     fn a_late_taskbar_gets_its_button() {
         let mut b = (0, 0);
-        assert!((0..50).all(|_| look_again(&mut b, 2, 0)));
-        assert_eq!((0..50).filter(|_| look_again(&mut b, 2, 1)).count(), 12);
-        assert!(!look_again(&mut b, 2, 2) && look_again(&mut b, 2, 1));
-        assert!(!look_again(&mut b, 0, 0) && look_again(&mut b, 3, 1));
+        assert!((0..50).all(|_| look_again(&mut b, 2, 0, true)));
+        assert_eq!((0..50).filter(|_| look_again(&mut b, 2, 1, true)).count(), 12);
+        assert!(!look_again(&mut b, 2, 2, true) && look_again(&mut b, 2, 1, true));
+        assert!(!look_again(&mut b, 0, 0, true) && look_again(&mut b, 3, 1, true));
+        // all there, but one of them only about where it belongs
+        assert_eq!((0..50).filter(|_| look_again(&mut b, 2, 2, false)).count(), 12);
+        assert!(!look_again(&mut b, 2, 2, true) && look_again(&mut b, 2, 2, false));
     }
     fn r(l: i32, t: i32, rr: i32, b: i32) -> RECT {
         RECT { left: l, top: t, right: rr, bottom: b }
@@ -1328,7 +1334,7 @@ mod tests {
         }
     }
     fn button_at(rect: RECT) -> Button {
-        let mut b = Button::new(HWND::default(), Found { tray: 0, r: rect, at: None });
+        let mut b = Button::new(HWND::default(), Found { tray: 0, r: rect, at: None, exact: true });
         b.t = 0.0;
         b
     }
@@ -1440,7 +1446,7 @@ mod tests {
     }
     #[test]
     fn an_old_place_does_not_count() {
-        let f = |left, at| Found { tray: 1, r: r(left, 0, left + 31, 32), at };
+        let f = |left, at| Found { tray: 1, r: r(left, 0, left + 31, 32), at, exact: true };
         // it moved on after the look
         assert!(too_early(&f(1204, Some(1204)), 1219, true));
         // the invisible window is there, the button of Windows not yet

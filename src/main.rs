@@ -98,6 +98,10 @@ fn main() {
     }
     if cmd == 3 {
         early::leave();
+        // the setup ends it too, but starts it again itself
+        if !has("--setup") {
+            early::ended();
+        }
     }
     if has("--autostart") && !early::wait() {
         return;

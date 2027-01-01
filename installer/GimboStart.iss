@@ -166,7 +166,7 @@ begin
     ExtractTemporaryFile('{#AppExe}');
     Exe := ExpandConstant('{tmp}\{#AppExe}');
   end;
-  Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Exec(Exe, '--quit --setup', '', SW_HIDE, ewWaitUntilTerminated, Code);
   for I := 1 to 50 do
   begin
     if not CheckForMutexes(Running) then

@@ -171,7 +171,9 @@ fn signed_in() -> Option<u64> {
 }
 /// Somebody ended the program. Windows' list, which comes later than the task, is not to start it again.
 pub fn ended() {
-    ended_in(ENDED);
+    if std::env::var_os("GIMBO_START_HOME").is_none() {
+        ended_in(ENDED);
+    }
 }
 fn ended_in(key: &str) {
     if let Some(t) = signed_in() {

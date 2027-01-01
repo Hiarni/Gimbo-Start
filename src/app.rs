@@ -56,6 +56,8 @@ pub const WM_SCENE: u32 = WM_APP + 16;
 pub const WM_CHECKS: u32 = WM_APP + 17;
 
 const T_SAVE: usize = 1;
+/// what could not be written is tried again after this time
+const AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
 const T_SCAN: usize = 2;
 const T_UPDATE: usize = 3;
 const T_FRONT: usize = 4;
@@ -217,6 +219,8 @@ pub struct App {
     pub locked: bool,
     /// the last try to write the settings failed
     pub unsaved: bool,
+    /// the settings could not be saved: not before this moment again, or when they change
+    save_at: Option<Instant>,
     pub usage: Usage,
     pub apps: Vec<apps::App>,
     pub ready: bool,
@@ -278,6 +282,8 @@ pub struct App {
     gone: Vec<String>,
     /// lists in a row that were not whole
     short_scans: u32,
+    /// when a list with holes came last
+    short_at: Option<Instant>,
     dirty: (bool, bool),
     slide: Option<(Instant, i32, i32, i32, i32)>,
     active: bool,
@@ -331,6 +337,7 @@ impl App {
             kept,
             locked: l.locked,
             unsaved: false,
+            save_at: None,
             fresh,
             usage,
             apps: Vec::new(),
@@ -371,6 +378,7 @@ impl App {
             user_tries: (0, None),
             asked_user: false,
             short_scans: 0,
+            short_at: None,
             user: User { name: std::env::var("USERNAME").unwrap_or_default(), ..Default::default() },
             demo: false,
             fx: Vec::new(),
@@ -877,7 +885,7 @@ impl App {
     }
     /// Nothing would be lost if the program started anew now.
     pub fn may_restart(&self) -> bool {
-        !self.dirty.0 && !crate::launch::window_open()
+        !self.dirty.0 && self.save_at.is_none() && !crate::launch::window_open()
     }
     /// Takes the settings over into everything that runs.
     pub fn apply(&mut self) {
@@ -1082,6 +1090,11 @@ impl App {
         });
         self.ask_user();
     }
+    /// Opening the menu: does the list still have holes after all the tries? The folder in the network
+    /// may be there by now.
+    fn list_due(&self) -> bool {
+        self.short_scans > 5 && self.short_at.is_some_and(|t| t.elapsed().as_secs() > 60)
+    }
     /// Opening the menu: is the full name to be asked for again?
     fn name_due(&self) -> bool {
         let (n, t) = self.user_tries;
@@ -1105,6 +1118,7 @@ impl App {
         apps::without(&mut v, &gone);
         // right after signing in the shell may have little to tell: ask again, a few times
         self.short_scans = if whole { 0 } else { self.short_scans + 1 };
+        self.short_at = (!whole).then(Instant::now);
         let again = (1..6).contains(&self.short_scans);
         if again {
             unsafe { SetTimer(Some(self.main), T_SCAN, 1500 << self.short_scans, None) };
@@ -1118,7 +1132,7 @@ impl App {
         if !v.is_empty() && (whole || self.apps.is_empty() || !again) {
             let changed = v != self.apps;
             self.apps = v;
-            if changed || !std::mem::replace(&mut self.listed, true) {
+            if changed || !self.listed {
                 let now = util::unix_now();
                 // what only comes later is not new
                 if whole && self.usage.note(self.apps.iter().flat_map(|a| std::iter::once(&a.target).chain(&a.also)).cloned(), now) {
@@ -1132,6 +1146,10 @@ impl App {
             if self.fresh && !again && self.cfg.pins.is_empty() {
                 self.first_pins();
             }
+        }
+        // (no programs at all is an answer too)
+        if !again && !std::mem::replace(&mut self.listed, true) {
+            self.examine_again(0);
         }
         // a Start menu folder in the network can be read: now it can be watched without waiting
         if whole && !self.demo && !FOLDERS_READ.swap(true, Relaxed) {
@@ -1282,12 +1300,19 @@ fn exec(x: Fx) {
     }
 }
 
-/// Writes what is waiting to be written.
+/// Writes what is waiting to be written, also what failed a moment ago.
 pub fn save() {
+    peek(|a| a.dirty.0 |= a.save_at.take().is_some());
+    save_due();
+}
+fn save_due() {
     let new = peek(|a| {
         // from the Explorer, only just now
         let new = a.pin_waiting();
         if new {
+            a.dirty.0 = true;
+        }
+        if a.save_at.is_some_and(|t| t <= Instant::now()) {
             a.dirty.0 = true;
         }
         if std::mem::take(&mut a.dirty.0) && !a.locked && !a.demo {
@@ -1296,7 +1321,10 @@ pub fn save() {
         if std::mem::take(&mut a.dirty.1) && !a.demo && !a.usage.save() {
             // held by another program: again in a while
             a.dirty.1 = true;
-            unsafe { SetTimer(Some(a.main), T_SAVE, 30_000, None) };
+            unsafe { SetTimer(Some(a.main), T_SAVE, AGAIN.as_millis() as u32, None) };
+        }
+        if let Some(t) = a.save_at {
+            unsafe { SetTimer(Some(a.main), T_SAVE, t.saturating_duration_since(Instant::now()).as_millis() as u32 + 20, None) };
         }
         new
     });
@@ -1309,9 +1337,9 @@ fn save_cfg(a: &mut App) {
     let failed = !crate::cfg::save(&a.cfg);
     if failed {
         // a full disk, a file held by another program: again in a while
-        a.dirty.0 = true;
-        unsafe { SetTimer(Some(a.main), T_SAVE, 30_000, None) };
+        util::log("settings: again in 30 seconds");
     }
+    a.save_at = failed.then(|| Instant::now() + AGAIN);
     if a.unsaved != failed {
         a.unsaved = failed;
         a.repaint_set();
@@ -1413,8 +1441,10 @@ pub fn toggle(tray: Option<isize>) {
 pub fn show(tray: Option<isize>, view: View) {
     popup_hide();
     let ready = peek(|a| {
-        let found = a.bar.as_ref().map(|b| b.found()).unwrap_or_default();
+        let mut found = a.bar.as_ref().map(|b| b.found()).unwrap_or_default();
         unsafe {
+            // the Explorer may be gone, and its taskbars with it
+            found.retain(|f| IsWindow(Some(HWND(f.tray as *mut _))).as_bool());
             let front = a.screen.map_or_else(|| MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY), |s| HMONITOR(s as *mut _));
             let on = crate::taskbar::monitor;
             // the taskbar clicked, else the one on the screen in use, else the main one
@@ -1431,6 +1461,9 @@ pub fn show(tray: Option<isize>, view: View) {
             a.icons.again();
             a.instead = None;
             // right after signing in the company may not have told it (many accounts have none)
+            if !a.demo && a.list_due() {
+                a.scan();
+            }
             if !a.demo && a.name_due() {
                 a.user_tries.0 += 1;
                 a.ask_user();
@@ -2111,7 +2144,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             WM_TIMER => match w.0 {
                 T_SAVE => {
                     let _ = KillTimer(Some(h), T_SAVE);
-                    save();
+                    save_due();
                 }
                 T_PIN => {
                     let _ = KillTimer(Some(h), T_PIN);
@@ -3278,6 +3311,11 @@ mod tests {
         // the update waits for what is not written yet
         a.dirty.0 = true;
         assert!(!a.may_restart() && !a.quiet(500));
+        // also for what failed a moment ago
+        (a.dirty.0, a.save_at) = (false, Some(Instant::now()));
+        assert!(!a.may_restart());
+        a.save_at = None;
+        assert!(a.may_restart());
     }
     #[test]
     fn the_question_before_deleting_fits() {
@@ -4220,7 +4258,11 @@ mod tests {
         for _ in 0..6 {
             say(&mut a, vec![], false);
         }
-        assert!(a.short_scans > 5 && a.apps.len() == 2);
+        assert!(a.short_scans > 5 && a.apps.len() == 2 && a.listed);
+        // opening the menu asks once more, but not every time
+        assert!(!a.list_due());
+        a.short_at = Instant::now().checked_sub(std::time::Duration::from_secs(61));
+        assert!(a.list_due());
         say(&mut a, vec![app("paint")], false);
         assert!(a.apps.len() == 1 && a.apps[0].name == "paint");
         // the same on the very first start: something gets pinned in the end
@@ -4230,6 +4272,11 @@ mod tests {
             say(&mut a, vec![app("paint")], false);
         }
         assert!(!a.fresh && a.cfg.is_pinned("paint.lnk"));
+        // a list that is whole at once has been read, and is not asked for again
+        let mut a = demo(0);
+        a.apps.clear();
+        say(&mut a, vec![app("paint")], true);
+        assert!(a.listed && !a.list_due());
     }
     #[test]
     fn taking_back_leaves_quiet_changes() {
