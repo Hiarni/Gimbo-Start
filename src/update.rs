@@ -584,6 +584,7 @@ pub fn changelog() -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::process::CommandExt;
 
     fn dir(n: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("gimbo-start-upd-{n}-{}", std::process::id()));
@@ -648,7 +649,7 @@ mod tests {
         let d = dir("zip");
         std::fs::write(d.join(EXE), "x").unwrap();
         let tar = util::expand(r"%windir%\System32\tar.exe");
-        assert!(std::process::Command::new(tar).args(["-a", "-cf"]).arg(d.join("p.zip")).arg("-C").arg(&d).arg(EXE).status().unwrap().success());
+        assert!(std::process::Command::new(tar).creation_flags(0x0800_0000).args(["-a", "-cf"]).arg(d.join("p.zip")).arg("-C").arg(&d).arg(EXE).status().unwrap().success());
         std::fs::create_dir(d.join("neu")).unwrap();
         assert!(unzip(&d.join("p.zip"), &d.join("neu")));
         assert_eq!(read(&d.join("neu").join(EXE)), "x");
@@ -701,7 +702,7 @@ mod tests {
         std::fs::create_dir_all(d.join("neu")).unwrap();
         std::fs::write(d.join(EXE), "x").unwrap();
         let tar = util::expand(r"%windir%\System32\tar.exe");
-        assert!(std::process::Command::new(tar).current_dir(&d).args(["-a", "-cf", "p.zip", EXE]).status().unwrap().success());
+        assert!(std::process::Command::new(tar).current_dir(&d).creation_flags(0x0800_0000).args(["-a", "-cf", "p.zip", EXE]).status().unwrap().success());
         assert!(unzip(&d.join("p.zip"), &d.join("neu")) && read(&d.join("neu").join(EXE)) == "x");
         let _ = std::fs::remove_dir_all(d);
     }
