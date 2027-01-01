@@ -721,6 +721,37 @@ mod tests {
         back(&old, &exe).unwrap();
         assert_eq!(read(&exe), "alt");
         assert!(back(&d.join("weg"), &exe).is_err() && read(&exe) == "alt");
+        // the new one is held for good: the program is back in its place, nothing lies about
+        {
+            let p = d.join("GimboStart.exe.new");
+            let (tell, told) = std::sync::mpsc::channel::<()>();
+            let t = std::thread::spawn(move || {
+                // (may be written, but not renamed)
+                let f = (0..2000).find_map(|_| std::fs::OpenOptions::new().read(true).share_mode(3).open(&p).map_err(|_| std::thread::sleep(std::time::Duration::from_millis(1))).ok());
+                let _ = told.recv();
+                f.is_some()
+            });
+            std::fs::write(&new, vec![b'n'; 4 << 20]).unwrap();
+            assert!(swap(&new, &exe).is_err());
+            assert!(read(&exe) == "alt" && !d.join("GimboStart.exe.old").exists());
+            tell.send(()).unwrap();
+            assert!(t.join().unwrap());
+            std::fs::write(&new, "neu").unwrap();
+        }
+        // taken back while it runs
+        {
+            let run = d.join("läuft.exe");
+            std::fs::copy(util::expand(r"%windir%\System32\cmd.exe"), &run).unwrap();
+            let old = d.join("vorher.exe");
+            std::fs::write(&old, "alt").unwrap();
+            let mut c = std::process::Command::new(&run).creation_flags(0x0800_0000).args(["/c", "set /p x="]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+            let r = back(&old, &run);
+            let on = c.try_wait().unwrap().is_none();
+            drop(c.stdin.take());
+            let _ = c.wait();
+            r.unwrap();
+            assert!(on && read(&run) == "alt");
+        }
         // the virus scanner holds the new one for a moment: before it is put in place, and after
         use std::os::windows::fs::OpenOptionsExt;
         let hold = |p: PathBuf| {

@@ -956,8 +956,8 @@ impl Usage {
         Usage { locked: true, ..Default::default() }
     }
     /// False: to be tried again.
-    pub fn save(&self) -> bool {
-        self.locked || self.save_to(&util::home_dir().join("state.json"))
+    pub fn save(&self, home: &std::path::Path) -> bool {
+        self.locked || self.save_to(&home.join("state.json"))
     }
     fn save_to(&self, p: &std::path::Path) -> bool {
         let Ok(b) = serde_json::to_vec(self) else { return true };

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -1317,19 +1317,8 @@ fn save_due() {
         if new {
             a.dirty.0 = true;
         }
-        if a.save_at.is_some_and(|t| t <= Instant::now()) {
-            a.dirty.0 = true;
-        }
-        if std::mem::take(&mut a.dirty.0) && !a.locked && !a.demo {
-            save_cfg(a);
-        }
-        if std::mem::take(&mut a.dirty.1) && !a.demo && !a.usage.save() {
-            // held by another program: again in a while
-            a.dirty.1 = true;
-            unsafe { SetTimer(Some(a.main), T_SAVE, AGAIN.as_millis() as u32, None) };
-        }
-        if let Some(t) = a.save_at {
-            unsafe { SetTimer(Some(a.main), T_SAVE, t.saturating_duration_since(Instant::now()).as_millis() as u32 + 20, None) };
+        if let Some(t) = a.write_due(&util::home_dir()) {
+            unsafe { SetTimer(Some(a.main), T_SAVE, t.as_millis() as u32, None) };
         }
         new
     });
@@ -1338,16 +1327,34 @@ fn save_due() {
         with(|_| {});
     }
 }
-fn save_cfg(a: &mut App) {
-    let failed = !crate::cfg::save(&a.cfg);
-    if failed {
-        // a full disk, a file held by another program: again in a while
-        util::log("settings: again in 30 seconds");
+impl App {
+    /// Writes what is due, and tells when to come again for what could not be written.
+    fn write_due(&mut self, home: &std::path::Path) -> Option<Duration> {
+        if self.save_at.is_some_and(|t| t <= Instant::now()) {
+            self.dirty.0 = true;
+        }
+        if std::mem::take(&mut self.dirty.0) && !self.locked && !self.demo {
+            self.save_cfg(home);
+        }
+        let mut next = self.save_at.map(|t| t.saturating_duration_since(Instant::now()) + Duration::from_millis(20));
+        if std::mem::take(&mut self.dirty.1) && !self.demo && !self.usage.save(home) {
+            // held by another program: again in a while
+            self.dirty.1 = true;
+            next = Some(next.map_or(AGAIN, |t| t.min(AGAIN)));
+        }
+        next
     }
-    a.save_at = failed.then(|| Instant::now() + AGAIN);
-    if a.unsaved != failed {
-        a.unsaved = failed;
-        a.repaint_set();
+    fn save_cfg(&mut self, home: &std::path::Path) {
+        let failed = !crate::cfg::save_to(&home.join("config.json"), &self.cfg);
+        if failed {
+            // a full disk, a file held by another program: again in a while
+            util::log("settings: again in 30 seconds");
+        }
+        self.save_at = failed.then(|| Instant::now() + AGAIN);
+        if self.unsaved != failed {
+            self.unsaved = failed;
+            self.repaint_set();
+        }
     }
 }
 
@@ -3330,6 +3337,34 @@ mod tests {
         assert!(!a.may_restart());
         a.save_at = None;
         assert!(a.may_restart());
+    }
+    #[test]
+    fn what_could_not_be_written_is_written_later() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("gimbo-spaeter-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let mut a = App::new(HWND::default(), crate::cfg::Loaded { cfg: Default::default(), locked: false, fresh: false }).unwrap();
+        (a.demo, a.usage.locked) = (false, false);
+        let (cfg, state) = (d.join("config.json"), d.join("state.json"));
+        let rows = || -> Option<u64> { serde_json::from_slice::<serde_json::Value>(&std::fs::read(&cfg).ok()?).ok()?["rows"].as_u64() };
+        a.cfg.rows = 9;
+        a.dirty = (true, true);
+        assert!(a.write_due(&d).is_none() && rows() == Some(9) && a.dirty == (false, false));
+        // another program holds both
+        let hold = |p| std::fs::OpenOptions::new().read(true).share_mode(1).open(p).unwrap();
+        let held = (hold(&cfg), hold(&state));
+        a.cfg.rows = 7;
+        a.usage.hit("x", 1);
+        a.dirty = (true, true);
+        let next = a.write_due(&d).unwrap();
+        assert!(next > AGAIN / 2 && next <= AGAIN && a.save_at.is_some() && a.unsaved && a.dirty == (false, true));
+        drop(held);
+        // not before its time, unless the program ends
+        a.write_due(&d);
+        assert!(rows() == Some(9) && !a.dirty.1 && std::fs::read_to_string(&state).unwrap().contains("\"x\""));
+        a.save_at = Some(Instant::now());
+        assert!(a.write_due(&d).is_none() && rows() == Some(7) && !a.unsaved && a.save_at.is_none());
+        let _ = std::fs::remove_dir_all(d);
     }
     #[test]
     fn the_question_before_deleting_fits() {

@@ -895,7 +895,7 @@ mod tests {
         let at = |h: &Hall, t: &str| h.seats.iter().find(|s| s.target == t).and_then(|s| s.at).map(|a| a.h);
         assert_eq!((at(&h, a), at(&h, b), at(&h, c)), (Some(-6), Some(-7), None));
         // those windows are none of this test's making, so they are gone again: the next one counts
-        assert!(h.look().is_some() && at(&h, a).is_none());
+        assert!(h.look().is_some() && at(&h, a).is_none() && h.seats.iter().find(|s| s.target == a).unwrap().gone.is_some());
         assert!(enter(&mut h, &[(a, true)], &first).is_empty(), "only the window to sign in was closed");
         h.seats.iter_mut().for_each(|s| s.gone = s.gone.map(|t| t.checked_sub(NEXT * 2).unwrap()));
         h.seats.iter_mut().find(|s| s.target == a).unwrap().gone = Instant::now().checked_sub(NEXT * 2);
@@ -920,6 +920,26 @@ mod tests {
             assert!(h.enter(j, k, &first, |_| true).is_empty());
             assert!(h.seats.iter().find(|s| s.target == b).unwrap().at.unwrap().stands);
             let _ = DestroyWindow(own);
+        }
+        // the window came before the second start, and is none that counts as open: it is not one of before
+        let mut h2 = Hall::default();
+        assert_eq!(enter(&mut h2, &[(a, true)], &first), [a]);
+        let game = win(-10, 5, r"C:\P\A\spiel.exe", "Spiel");
+        assert!(enter(&mut h2, &[(a, true)], &[game.clone(), first[0].clone()]).is_empty());
+        h2.fill(&[game.clone()], |_| true);
+        assert_eq!(at(&h2, a), Some(-10));
+        // and one of a program that ran before is none of ours
+        let mut h2 = Hall::default();
+        enter(&mut h2, &[(a, true)], &[win(-11, 5, r"C:\P\A\spiel.exe", "alt")]);
+        h2.fill(&[game.clone()], |_| true);
+        assert_eq!(at(&h2, a), None);
+        // a window that was given is not given again
+        let mut h2 = Hall::default();
+        let same = || Who { exe: a.to_lowercase(), ..Default::default() };
+        h2.enter(jobs(&[("x", true), ("y", true)]), vec![same(), same()], &[], |_| false);
+        for _ in 0..2 {
+            h2.fill(&[win(-12, 6, a, "a")], |_| true);
+            assert_eq!((at(&h2, "x"), at(&h2, "y")), (Some(-12), None));
         }
         // over at last
         h.seats.iter_mut().for_each(|s| s.begin = Instant::now().checked_sub(PATIENCE).unwrap());

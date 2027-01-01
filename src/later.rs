@@ -799,6 +799,14 @@ mod tests {
         let l: Later = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
         assert!(l.holds(on(60)));
         assert!(!l.holds(Clock { unix: C.unix + 600, up: 300, ..C }), "started anew");
+        // at the start: one of an earlier time is thrown away, and that is written down
+        let mut a = App::new(HWND::default(), crate::cfg::Loaded { cfg: Default::default(), locked: true, fresh: false }).unwrap();
+        a.usage.later = Some(Later::new(PowerDo::Restart, When::In(600), clock()));
+        a.later_kept();
+        assert!(a.usage.later.is_some() && !a.fx.iter().any(|f| matches!(f, Fx::SaveUsage)));
+        a.usage.later = Some(Later::new(PowerDo::Restart, When::In(600), Clock { unix: clock().unix, up: clock().up + 900_000, ..C }));
+        a.later_kept();
+        assert!(a.usage.later.is_none() && a.fx.iter().any(|f| matches!(f, Fx::SaveUsage)));
         assert!(!l.holds(Clock { login: 8, ..on(60) }), "signed in anew after a fast start");
         // the clock was wrong by far; and where nobody knows when the user signed in
         assert!(l.holds(Clock { unix: C.unix + 90_000, up: C.up + 100, ..C }));

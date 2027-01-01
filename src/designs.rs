@@ -580,7 +580,9 @@ mod tests {
             a.design_keep();
         }
         a.cfg.layout = Layout::Columns;
+        a.fx.clear();
         a.wear(OWN);
+        assert!(a.fx.iter().any(|f| matches!(f, crate::app::Fx::SaveUsage)), "kept over a new start");
         (a.cfg.layout, a.cfg.icon, a.cfg.button_style) = (Layout::Tiles, 32, Style::Ring);
         a.wear(OWN + 1);
         a.do_act(Act::Design(None));
@@ -658,6 +660,17 @@ mod tests {
             assert!(f.metadata().unwrap().modified().unwrap().elapsed().unwrap().as_secs() < 60);
             std::fs::File::options().write(true).open(&f).unwrap().set_modified(old).unwrap();
             std::fs::write(home.join("config.json"), serde_json::to_vec(&c).unwrap()).unwrap();
+            // or only an older or newer state of the settings
+            for n in ["config.bak.json", "config.newer.json"] {
+                std::fs::write(home.join("config.json"), "{}").unwrap();
+                std::fs::write(home.join(n), serde_json::to_vec(&c).unwrap()).unwrap();
+                sweep(&home, &there);
+                assert!(f.exists(), "{n}");
+                std::fs::remove_file(home.join(n)).unwrap();
+            }
+            std::fs::write(home.join("config.json"), serde_json::to_vec(&c).unwrap()).unwrap();
+            [&other].iter().for_each(|p| std::fs::write(p, b"x").unwrap());
+            std::fs::File::options().write(true).open(&other).unwrap().set_modified(old).unwrap();
             std::fs::create_dir(home.join("kaputt.json")).unwrap();
             sweep(&home, &there);
             assert!(other.exists(), "not every file could be asked");
