@@ -3403,6 +3403,11 @@ mod tests {
         a.picture_seen(seen(true, 2, "d", ""));
         a.picture_seen(seen(false, 1, "d", ""));
         assert!(a.cfg.picture.is_empty() && a.cfg.button_picture.is_empty());
+        // and all settings anew
+        let n = a.pictures_asked[1];
+        a.all_new();
+        a.picture_seen(seen(true, n, "d", ""));
+        assert!(a.cfg.picture.is_empty());
     }
     #[test]
     fn the_state_before_can_be_restored() {

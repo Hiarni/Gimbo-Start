@@ -736,6 +736,11 @@ mod tests {
         (a.notice.failed, a.notice.shown) = (Some((PowerDo::Sleep, "x".into())), true);
         assert!(matches!(a.later_step(on(1700)), Some(Step::Wait(_))) && a.notice.failed.is_some() && a.notice_buttons().len() == 1);
         assert!(a.later_step(on(1741)) == Some(Step::Warn(60)) && a.notice.failed.is_none() && !a.notice.shown && a.notice_buttons().len() == 3);
+        // one that comes in the last second does not stay behind either
+        let kept = a.usage.later.clone();
+        (a.notice.failed, a.notice.since, a.notice.seen) = (Some((PowerDo::Sleep, "x".into())), Some(C.up + 1741), C.up + 1800);
+        assert!(matches!(a.later_step(on(1801)), Some(Step::Go(_))) && a.notice.failed.is_none());
+        a.usage.later = kept;
         // (where "OK" was there is "now": a click at that moment was not meant for it)
         let r = a.notice_buttons()[2].0;
         let click = |a: &mut App| [WM_LBUTTONDOWN, WM_LBUTTONUP].iter().for_each(|m| a.notice_mouse(*m, r.x + 5.0, r.y + 5.0));

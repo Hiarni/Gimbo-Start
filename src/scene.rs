@@ -946,6 +946,8 @@ mod tests {
         assert!(enter(&mut h, &[(b, false)], &first).is_empty());
         set(&mut h, ago(5), ago(10));
         assert_eq!(enter(&mut h, &[(b, false)], &first), [b]);
+        // (started again: what was closed before that counts no more)
+        assert!(enter(&mut h, &[(b, false)], &first).is_empty());
         // a window that is really there, one of this test: it is not started again after the one to
         // sign in was closed, and a film in it stays as it is
         unsafe {
