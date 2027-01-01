@@ -298,6 +298,10 @@ pub struct Can {
     pub updates: bool,
 }
 pub fn can() -> Can {
+    // (a virtual machine that runs the tests cannot sleep)
+    if cfg!(test) {
+        return Can { sleep: true, hibernate: true, updates: false };
+    }
     let mut c = SYSTEM_POWER_CAPABILITIES::default();
     let ok = unsafe { GetPwrCapabilities(&mut c) };
     let u = r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired";

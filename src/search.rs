@@ -509,10 +509,24 @@ pub fn minute_of_day() -> u32 {
 pub fn minute_of(t: u64) -> u32 {
     (0..1440).rev().find(|m| day_at(t, m / 60, m % 60).unwrap() <= t).unwrap()
 }
-type Zone = Option<*const windows::Win32::System::Time::TIME_ZONE_INFORMATION>;
+pub type Zone = Option<*const windows::Win32::System::Time::TIME_ZONE_INFORMATION>;
 #[cfg(test)]
 fn midnight_in(zone: Zone, t: u64) -> Option<u64> {
     at_in(zone, t, 0, 0)
+}
+/// How many seconds the clock on the wall is ahead at that time.
+pub fn ahead(zone: Zone, t: u64) -> Option<i64> {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::*;
+    let v = t.checked_add(11_644_473_600)?.checked_mul(10_000_000)?;
+    let f = FILETIME { dwLowDateTime: v as u32, dwHighDateTime: (v >> 32) as u32 };
+    let (mut utc, mut here, mut g) = (SYSTEMTIME::default(), SYSTEMTIME::default(), FILETIME::default());
+    unsafe {
+        FileTimeToSystemTime(&f, &mut utc).ok()?;
+        SystemTimeToTzSpecificLocalTime(zone, &utc, &mut here).ok()?;
+        SystemTimeToFileTime(&here, &mut g).ok()?;
+    }
+    Some((((g.dwHighDateTime as u64) << 32 | g.dwLowDateTime as u64) / 10_000_000) as i64 - (v / 10_000_000) as i64)
 }
 fn at_in(zone: Zone, t: u64, h: u32, m: u32) -> Option<u64> {
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};

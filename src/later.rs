@@ -33,6 +33,9 @@ pub struct Later {
     /// when it was set, and when Windows had started: after the next start it counts no more
     set: u64,
     boot: u64,
+    /// how far the clock on the wall was ahead for that time of day, in the time zone it was set in
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ahead: Option<i64>,
 }
 
 /// Both clocks: that on the wall, and the seconds since Windows started (those asleep count).
@@ -67,7 +70,17 @@ impl Later {
             When::In(m) => (c.up + m.clamp(1, MOST) as u64 * 60, true),
             When::At(m) => (next(c.unix, m), false),
         };
-        Later { what, due, span, set: c.up, boot: c.unix.saturating_sub(c.up) }
+        Later { what, due, span, set: c.up, boot: c.unix.saturating_sub(c.up), ahead: if span { None } else { crate::search::ahead(None, due) } }
+    }
+    /// In another time zone "at 23:00" is another moment. True: it was moved.
+    fn travel(&mut self, zone: crate::search::Zone) -> bool {
+        let (Some(was), Some(now)) = (self.ahead, crate::search::ahead(zone, self.due)) else { return false };
+        if was == now {
+            return false;
+        }
+        self.due = self.due.saturating_add_signed(was - now);
+        self.ahead = Some(now);
+        true
     }
     pub fn left(&self, c: Clock) -> i64 {
         self.due as i64 - if self.span { c.up } else { c.unix } as i64
@@ -309,6 +322,7 @@ impl App {
             // (from the window it may be over already)
             let over = (-l.left(clock())).max(0) as u64;
             l.due += over + 1800;
+            l.ahead = l.ahead.and(crate::search::ahead(None, l.due));
             self.later_set(Some(l));
         }
     }
@@ -431,6 +445,11 @@ impl App {
 
 /// The time goes on: called by the timer, after waking up, and when something was changed.
 pub fn tick() {
+    app::with(|a| {
+        if a.usage.later.as_mut().is_some_and(|l| l.travel(None)) {
+            a.fx.push(Fx::SaveUsage);
+        }
+    });
     // (somebody else has the state just now: the timer comes again)
     let Some((main, step)) = app::peek(|a| (a.main, a.later_step(clock()))) else { return };
     unsafe {
@@ -630,6 +649,21 @@ mod tests {
         assert_eq!(l.left(back), l.left(C) + 1800);
         // the window goes away again
         assert!(matches!(l.step(Some(C.up + 1795), back), Step::Wait(_)));
+    }
+    #[test]
+    fn a_time_of_day_travels_along() {
+        use windows::Win32::System::Time::TIME_ZONE_INFORMATION;
+        let zone = |m: i32| TIME_ZONE_INFORMATION { Bias: -m, ..Default::default() };
+        let (berlin, london) = (zone(60), zone(0));
+        // at 23:00 in Berlin
+        let mut l = Later { due: 1_800_050_400, ahead: Some(3600), ..Later::new(PowerDo::Shutdown, When::At(0), C) };
+        assert!(!l.travel(Some(&berlin)) && l.due == 1_800_050_400);
+        // an hour later in London, and back again
+        assert!(l.travel(Some(&london)) && l.due == 1_800_054_000 && !l.travel(Some(&london)));
+        assert!(l.travel(Some(&berlin)) && l.due == 1_800_050_400);
+        // a span stays one, and one kept by an older version as well
+        let mut s = Later::new(PowerDo::Shutdown, When::In(30), C);
+        assert!(s.ahead.is_none() && !s.travel(Some(&london)));
     }
     #[test]
     fn the_next_time_that_hour_comes() {
