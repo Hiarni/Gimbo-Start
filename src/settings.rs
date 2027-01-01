@@ -74,7 +74,7 @@ pub enum Do {
     /// opens or closes what can be changed about an entry
     SideOpen(String),
     /// the page with this entry open
-    SideEdit(Option<usize>),
+    SideEdit(u32, Option<usize>),
     /// waits for the keys that shall start this
     Grab(String),
     Export,
@@ -162,6 +162,8 @@ pub struct Set {
     measured: (bool, bool),
     /// what is playing was asked for the preview
     pub asked_song: bool,
+    /// the page whose side bar is shown; 0: the one they share
+    pub bar: u32,
     /// the entry of the side bar being changed, by its target
     pub open: String,
     opened: Option<std::time::Instant>,
@@ -599,7 +601,8 @@ impl App {
                 vec![(tr("Symbol auf der Taskleiste", "Symbol on the taskbar").into(), v)]
             }
             3 => {
-                let n = c.side.len();
+                let (of, bar) = (self.set.bar, c.bar(self.set.bar));
+                let n = bar.len();
                 let across = matches!(c.layout, Layout::Grid | Layout::Hub | Layout::Compact);
                 let forms = |all: bool| {
                     let mut v = vec![(Some(Form::Plain), tr("Ohne", "None")), (Some(Form::Tint), tr("Hauch", "Tinted")), (Some(Form::Tile), tr("Kachel", "Tile")), (Some(Form::Circle), tr("Kreis", "Circle"))];
@@ -628,7 +631,7 @@ impl App {
                 look.push(names);
 
                 let mut v = Vec::new();
-                for (i, s) in c.side.iter().enumerate() {
+                for (i, s) in bar.iter().enumerate() {
                     let line = s.is_line();
                     let own = if line { String::new() } else { self.app_name(&s.target) };
                     let label = if line { tr("Trennlinie", "Line").to_string() } else if s.name.is_empty() { own.clone() } else { s.name.clone() };
@@ -667,23 +670,43 @@ impl App {
                     v.push(row(' ', tr("Sammlung", "Collection"), "", Ctl::Texts(vec![(Txt::Sign, self.set.sign.clone(), tr("Symbol suchen", "Find an icon"), 220.0)], vec![])).of(true));
                     v.push(row(' ', "", "", Ctl::Signs(i, t.clone(), s.sign(), crate::signs::find(&self.set.sign))).of(true));
                     let u = t.clone();
-                    v.push(row(' ', tr("Farbe", "Colour"), tr("Nur für Symbole aus der Sammlung und schlichte", "Only for icons from the collection and plain ones"), Ctl::Colours(s.color, true, Rc::new(move |c, v| if let Some(s) = c.side.get_mut(i).filter(|s| s.target == u) { s.color = v }), Paint::Side(i))).of(true));
+                    v.push(row(' ', tr("Farbe", "Colour"), tr("Nur für Symbole aus der Sammlung und schlichte", "Only for icons from the collection and plain ones"), Ctl::Colours(s.color, true, Rc::new(move |c, v| if let Some(s) = c.bar_mut(of).get_mut(i).filter(|s| s.target == u) { s.color = v }), Paint::Side(i))).of(true));
                     let form = forms(true).into_iter().map(|(f, n)| (n.to_string(), s.form == f, Act::side(i, s, move |s| s.form = f))).collect();
                     v.push(row(' ', tr("Form", "Shape"), "", Ctl::Seg(form)).of(true));
                 }
                 if v.is_empty() {
                     v.push(row('\u{E946}', tr("Noch nichts in der Leiste", "Nothing in the bar yet"), "", Ctl::None));
                 }
-                let full = c.side.len() >= crate::cfg::MAX_SIDE;
-                let free: Vec<Item> = known::ALL.iter().filter(|k| !c.side.iter().any(|s| s.target.strip_prefix("known:") == Some(k.key))).map(|k| Item::new(k.glyph, k.name(), Act::SideAdd(format!("known:{}", k.key)))).collect();
-                vec![
+                let full = n >= crate::cfg::MAX_SIDE;
+                let free: Vec<Item> = known::ALL.iter().filter(|k| !bar.iter().any(|s| s.target.strip_prefix("known:") == Some(k.key))).map(|k| Item::new(k.glyph, k.name(), Act::SideAdd(format!("known:{}", k.key)))).collect();
+                // which page's: only where there are pages, and of their own only where they have one
+                let page = c.pages.iter().find(|p| p.id == of);
+                let mut whose = Vec::new();
+                if !c.pages.is_empty() {
+                    let all = tr("Alle Seiten", "All pages");
+                    let mut v = vec![Item::new('\u{E8A9}', all, Act::SideBar(0)).check(page.is_none())];
+                    v.extend(c.pages.iter().map(|p| Item::new('\u{E7C3}', &p.name, Act::SideBar(p.id)).check(p.id == of)));
+                    v[1].sep = true;
+                    whose.push(row('\u{E7C3}', tr("Leiste von", "Bar of"), tr("Jede Seite kann eine eigene haben, etwa andere Einträge bei „Arbeit“ als bei „Spiele“", "Every page can have its own, such as other entries for “Work” than for “Games”"), Ctl::Choice(page.map_or(all.into(), |p| p.name.clone()), v)));
+                    if let Some(p) = page {
+                        let own = p.side.is_some();
+                        whose.push(row(' ', tr("Eigene Leiste für diese Seite", "A bar of its own for this page"), if own { tr("Aus: Sie zeigt wieder die gemeinsame, ihre Einträge gehen verloren", "Off: it shows the shared one again, its own entries are lost") } else { tr("Sie zeigt die gemeinsame. Die eigene beginnt mit deren Einträgen.", "It shows the shared one. Its own begins with the same entries.") }, Ctl::Toggle(own, Act::SideOwn(p.id, !own))).of(true));
+                    }
+                }
+                let shared = page.is_some_and(|p| p.side.is_none());
+                let mut all = if whose.is_empty() { Vec::new() } else { vec![(tr("Seite", "Page").into(), whose)] };
+                all.extend([
                     (tr("Aussehen der Leiste", "Look of the bar").into(), look),
                     (
                         tr("Hinzufügen", "Add").into(),
                         if full { vec![row('\u{E710}', tr("Die Symbolleiste ist voll", "The side bar is full"), tr("Erst einen Eintrag entfernen", "Remove an entry first"), Ctl::None)] } else { vec![row('\u{E710}', tr("Neuer Eintrag", "New entry"), tr("Programme gehen auch per Rechtsklick im Menü", "Programs also by right-clicking them in the menu"), Ctl::Buttons(vec![button(tr("Programm …", "Program …"), Do::AddFile), button(tr("Ordner …", "Folder …"), Do::AddFolder), (tr("Trennlinie", "Line").into(), Act::SideAdd("-".into()), false)])), row(' ', tr("Ort oder Werkzeug von Windows", "Place or tool of Windows"), "", Ctl::Choice(tr("Auswählen", "Choose").into(), free)).of(true), row('\u{E774}', tr("Webseite", "Web site"), "", Ctl::Texts(vec![(Txt::Site, self.set.site.clone(), "https://example.org", 240.0)], vec![('\u{E710}', Act::Do(Do::AddSite), site(&self.set.site).is_some())]))] },
                     ),
                     (tr("Einträge · zum Ordnen ziehen, zum Anpassen anklicken", "Entries · drag to sort, click to change").into(), v),
-                ]
+                ]);
+                if shared {
+                    all.truncate(2);
+                }
+                all
             }
             4 => {
                 let mut fl = vec![row('\u{E8A5}', tr("Dateien finden", "Find files"), tr("Liest die Ordner beim Suchen selbst und vergisst sie danach. Kein Index, kein Dienst.", "Reads the folders itself while searching and forgets them afterwards. No index, no service."), toggle(c.find_files, |c, v| c.find_files = v))];
@@ -1181,6 +1204,8 @@ impl App {
             self.menu.wide = (work.right - work.left) as f32 / (k * self.cfg.scale as f32 / 100.0);
         }
         self.menu.view = Default::default();
+        // the page whose side bar is being changed
+        self.menu.page = if self.set.page == 3 { self.set.bar } else { 0 };
         self.menu.q.clear();
         self.menu.active = None;
         (self.menu.stack, self.menu.month) = (None, 0);
@@ -1388,7 +1413,7 @@ impl App {
         let y = if below { b.y + 10.0 } else { b.y + (b.h - all) / 2.0 };
         if has {
             let ir = rc(b.x + 14.0, if below { y - 6.0 } else { b.y }, 26.0, if below { 32.0 } else { b.h });
-            match r.side.and_then(|i| self.cfg.side.get(i)).filter(|s| !s.is_line()).cloned() {
+            match r.side.and_then(|i| self.cfg.bar(self.set.bar).get(i)).filter(|s| !s.is_line()).cloned() {
                 Some(s) => self.draw_side(&s, rc(b.x + 9.0, b.y + (b.h - 32.0) / 2.0, 36.0, 32.0), 20.0, 1.0, t),
                 None if r.icon.is_empty() => self.gfx.glyph(r.glyph, ir, 16.0, ink2),
                 None => self.draw_icon(&r.icon, ir, 18.0, t),
@@ -1648,7 +1673,7 @@ impl App {
         if let Some((r, y)) = gap {
             self.gfx.round(rc(r.x + 6.0, y - 1.5, r.w - 12.0, 3.0), 1.5, t.link);
         }
-        let Some(s) = self.cfg.side.get(c.from).cloned() else { return };
+        let Some(s) = self.cfg.bar(self.set.bar).get(c.from).cloned() else { return };
         let label = if s.is_line() { tr("Trennlinie", "Line").to_string() } else if s.name.is_empty() { self.app_name(&s.target) } else { s.name.clone() };
         let w = (self.gfx.width(&label, f(12.5)) + 62.0).min(260.0);
         let b = rc((c.x + 12.0).min(self.set.w - w - 8.0), (c.y + 8.0).min(self.set.hgt - 44.0), w, 38.0);
@@ -1684,7 +1709,7 @@ impl App {
     }
     fn carry_end(&mut self) -> bool {
         let Some(c) = self.set.carry.take() else { return false };
-        if let Some(t) = self.cfg.side.get(c.from).map(|s| s.target.clone()) {
+        if let Some(t) = self.cfg.bar(self.set.bar).get(c.from).map(|s| s.target.clone()) {
             if !c.moved && t != "-" {
                 self.fx.push(Fx::Do(Do::SideOpen(t)));
             } else if let Some(to) = c.to.filter(|_| c.moved) {
@@ -2028,7 +2053,7 @@ impl App {
                 return;
             }
             Txt::Side(i) => {
-                if let Some(e) = self.cfg.side.get_mut(i).filter(|e| !e.is_line()) {
+                if let Some(e) = self.cfg.bar_mut(self.set.bar).get_mut(i).filter(|e| !e.is_line()) {
                     e.name = s.trim().into();
                 }
                 self.keep_quiet();
@@ -2278,7 +2303,7 @@ impl App {
         // among the hits of the search there is no room for it: on its own page
         self.set.find.clear();
         self.set.page = 3;
-        self.set.open = self.cfg.side.get(i).map(|s| s.target.clone()).unwrap_or_default();
+        self.set.open = self.cfg.bar(self.set.bar).get(i).map(|s| s.target.clone()).unwrap_or_default();
         self.set.seek = Some(i as i32);
         self.set.sign.clear();
         self.set.opened = Some(std::time::Instant::now());
@@ -2656,7 +2681,7 @@ fn note(s: String) {
 
 
 pub fn perform(d: Do) {
-    let Some((h, c)) = app::with(|a| (a.set.h, a.cfg.clone())) else { return };
+    let Some((h, c, bar)) = app::with(|a| (a.set.h, a.cfg.clone(), a.set.bar)) else { return };
     let set = |f: &dyn Fn(&mut Config)| {
         app::with(|a| {
             f(&mut a.cfg);
@@ -2716,9 +2741,9 @@ pub fn perform(d: Do) {
                 Paint::Second => c.color2.unwrap_or(0x141217),
                 Paint::Ink => c.ink.unwrap_or(0xF3CD86),
                 Paint::Bar => c.side_color,
-                Paint::Side(n) => c.side.get(n).and_then(|s| s.color).unwrap_or(c.side_color),
+                Paint::Side(n) => c.bar(bar).get(n).and_then(|s| s.color).unwrap_or(c.side_color),
             };
-            let whose = if let Paint::Side(n) = w { c.side.get(n).map(|s| s.target.clone()) } else { None };
+            let whose = if let Paint::Side(n) = w { c.bar(bar).get(n).map(|s| s.target.clone()) } else { None };
             if let Some(n) = colour(h, now) {
                 set(&|c| match w {
                     Paint::Menu => c.color = Some(n),
@@ -2728,7 +2753,7 @@ pub fn perform(d: Do) {
                     Paint::Ink => c.ink = Some(n),
                     Paint::Bar => c.side_color = n,
                     // the bar may have been put in another order meanwhile
-                    Paint::Side(i) => if let Some(s) = c.side.get_mut(i).filter(|s| Some(&s.target) == whose.as_ref()) { s.color = Some(n) },
+                    Paint::Side(i) => if let Some(s) = c.bar_mut(bar).get_mut(i).filter(|s| Some(&s.target) == whose.as_ref()) { s.color = Some(n) },
                 });
             }
         }
@@ -2744,7 +2769,7 @@ pub fn perform(d: Do) {
                     a.set.site.clear();
                     a.set.edit = None;
                     // there already: that one is shown
-                    match a.cfg.side.iter().position(|s| s.target.eq_ignore_ascii_case(&u)) {
+                    match a.cfg.bar(a.set.bar).iter().position(|s| s.target.eq_ignore_ascii_case(&u)) {
                         Some(i) => a.open_entry(i),
                         None => {
                             a.do_act(Act::SideAdd(u));
@@ -2779,7 +2804,7 @@ pub fn perform(d: Do) {
         Do::SideOpen(t) => {
             app::with(|a| {
                 if !a.set.find.is_empty() {
-                    if let Some(i) = a.cfg.side.iter().position(|s| s.target == t) {
+                    if let Some(i) = a.cfg.bar(a.set.bar).iter().position(|s| s.target == t) {
                         a.open_entry(i);
                     }
                 } else if a.set.open != t {
@@ -2793,11 +2818,12 @@ pub fn perform(d: Do) {
                 a.repaint_set();
             });
         }
-        Do::SideEdit(n) => {
+        Do::SideEdit(b, n) => {
             open(3);
             app::with(|a| {
-                let i = n.filter(|n| *n < a.cfg.side.len());
-                a.set.open = i.map(|i| a.cfg.side[i].target.clone()).unwrap_or_default();
+                a.set.bar = b;
+                let i = n.filter(|n| *n < a.cfg.bar(b).len());
+                a.set.open = i.map(|i| a.cfg.bar(b)[i].target.clone()).unwrap_or_default();
                 a.set.sign.clear();
                 a.set.seek = i.map(|i| i as i32).or(Some(-1));
                 a.repaint_set();

@@ -335,6 +335,8 @@ mod tests {
             (a.set.mine, a.set.drop) = (crate::designs::OWN, Some((crate::designs::OWN, std::time::Instant::now())));
             a.old_look = Some((Default::default(), true));
             let last = a.cfg.side.len() - 1;
+            let own = a.cfg.pages[0].id;
+            a.cfg.pages[0].side = Some(a.cfg.side[..2].to_vec());
             for page in 0..12 {
                 // the last ones are what the search finds
                 a.set.find = if page > 8 { ["a", "menü menu", "symbol icon"][page - 9] } else { "" }.into();
@@ -344,6 +346,7 @@ mod tests {
                     }
                     a.set.page = page.min(8);
                     a.set.open.clear();
+                    a.set.bar = if open.is_none() { own } else { 0 };
                     if let Some(i) = open {
                         a.open_entry(i);
                     }

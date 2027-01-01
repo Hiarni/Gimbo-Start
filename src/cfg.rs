@@ -96,6 +96,9 @@ pub struct Page {
     pub name: String,
     /// when the menu opens on this page by itself
     pub when: When,
+    /// a side bar of its own; None: the one all pages share
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side: Option<Vec<Side>>,
 }
 pub const MAX_PAGES: usize = 8;
 pub const MAX_SIDE: usize = 40;
@@ -435,14 +438,23 @@ impl Config {
             b.key = b.key.trim().trim_start_matches('!').split_whitespace().next().unwrap_or("").to_lowercase();
         }
         self.bangs.truncate(50);
-        let mut seen: Vec<String> = Vec::new();
-        self.side.retain(|p| p.is_line() || !p.target.is_empty() && { let t = p.target.to_lowercase(); !seen.contains(&t) && { seen.push(t); true } });
-        self.side.truncate(MAX_SIDE);
-        for s in &mut self.side {
-            // one sign of the font, nothing else
-            s.glyph = s.glyph.chars().next().filter(|c| is_sign(*c)).map(String::from).unwrap_or_default();
-            s.color = s.color.map(|c| c & 0xFF_FFFF);
-        }
+        tidy_bar(&mut self.side);
+        self.pages.iter_mut().filter_map(|p| p.side.as_mut()).for_each(tidy_bar);
+    }
+    /// Has this page a side bar of its own?
+    pub fn own_bar(&self, page: u32) -> bool {
+        self.pages.iter().any(|p| p.id == page && p.side.is_some())
+    }
+    /// The side bar of a page: its own, or the one they share (0 and pages that are gone).
+    pub fn bar(&self, page: u32) -> &[Side] {
+        self.pages.iter().find(|p| p.id == page).and_then(|p| p.side.as_ref()).unwrap_or(&self.side)
+    }
+    pub fn bar_mut(&mut self, page: u32) -> &mut Vec<Side> {
+        bar_in(&mut self.side, &mut self.pages, page)
+    }
+    /// Every entry of every side bar.
+    pub fn all_sides(&self) -> impl Iterator<Item = &Side> {
+        self.side.iter().chain(self.pages.iter().filter_map(|p| p.side.as_ref()).flatten())
     }
 
     pub fn is_hidden(&self, target: &str) -> bool {
@@ -454,14 +466,15 @@ impl Config {
             self.hidden.push(target.into());
         }
     }
-    /// Puts an entry of the side bar before place `to` of the list as it was.
-    pub fn move_side(&mut self, from: usize, to: usize) -> bool {
-        if from >= self.side.len() || to == from || to == from + 1 {
+    /// Puts an entry of a side bar before place `to` of the list as it was.
+    pub fn move_side(&mut self, page: u32, from: usize, to: usize) -> bool {
+        let v = self.bar_mut(page);
+        if from >= v.len() || to == from || to == from + 1 {
             return false;
         }
-        let s = self.side.remove(from);
+        let s = v.remove(from);
         let to = if to > from { to - 1 } else { to };
-        self.side.insert(to.min(self.side.len()), s);
+        v.insert(to.min(v.len()), s);
         true
     }
     pub fn is_pinned(&self, target: &str) -> bool {
@@ -607,7 +620,7 @@ impl Config {
         let id = (1..).find(|i| !self.pages.iter().any(|p| p.id == *i))?;
         // an id used before must not bring old groups with it
         self.pins.iter_mut().for_each(|g| g.pages.retain(|p| *p != id));
-        self.pages.push(Page { id, name: name.into(), when: When::Never });
+        self.pages.push(Page { id, name: name.into(), ..Default::default() });
         Some(id)
     }
     /// Moves a pin to a page: into its first group, or a new one.
@@ -728,6 +741,20 @@ fn mend(v: Value, ok: &dyn Fn(&Value) -> bool) -> Option<Value> {
     ok(&v).then_some(v)
 }
 
+/// The side bar of a page out of settings or of an earlier state of them.
+pub fn bar_in<'a>(side: &'a mut Vec<Side>, pages: &'a mut [Page], page: u32) -> &'a mut Vec<Side> {
+    pages.iter_mut().find(|p| p.id == page).and_then(|p| p.side.as_mut()).unwrap_or(side)
+}
+fn tidy_bar(v: &mut Vec<Side>) {
+    let mut seen: Vec<String> = Vec::new();
+    v.retain(|p| p.is_line() || !p.target.is_empty() && { let t = p.target.to_lowercase(); !seen.contains(&t) && { seen.push(t); true } });
+    v.truncate(MAX_SIDE);
+    for s in v {
+        // one sign of the font, nothing else
+        s.glyph = s.glyph.chars().next().filter(|c| is_sign(*c)).map(String::from).unwrap_or_default();
+        s.color = s.color.map(|c| c & 0xFF_FFFF);
+    }
+}
 fn drop_empty(pins: &mut Vec<Group>) {
     for g in pins.iter_mut() {
         g.items.retain(|p| !p.is_folder() || !p.items.is_empty());
@@ -735,11 +762,10 @@ fn drop_empty(pins: &mut Vec<Group>) {
     pins.retain(|g| !g.items.is_empty());
 }
 /// A shortcut is gone: what leads there goes too, or leads to the one that is left.
-pub fn follow(pins: &mut Vec<Group>, side: &mut Vec<Side>, hidden: &mut Vec<String>, t: &str, to: Option<&str>) {
+pub fn follow(pins: &mut Vec<Group>, side: &mut Vec<Side>, pages: &mut [Page], hidden: &mut Vec<String>, t: &str, to: Option<&str>) {
     let same = |a: &str, b: Option<&str>| b.is_some_and(|b| a.eq_ignore_ascii_case(b));
     // one that is there already is not wanted twice
     let pin = to.filter(|_| !pins.iter().flat_map(|g| &g.items).any(|p| same(&p.target, to) || p.items.iter().any(|q| same(&q.target, to))));
-    let bar = to.filter(|_| !side.iter().any(|s| same(&s.target, to)));
     let out = to.filter(|_| !hidden.iter().any(|h| same(h, to)));
     let keep = |x: &mut String, to: Option<&str>| {
         let is = x.eq_ignore_ascii_case(t);
@@ -753,7 +779,10 @@ pub fn follow(pins: &mut Vec<Group>, side: &mut Vec<Side>, hidden: &mut Vec<Stri
         g.items.retain_mut(|p| p.is_folder() || keep(&mut p.target, pin));
     }
     drop_empty(pins);
-    side.retain_mut(|s| keep(&mut s.target, bar));
+    for v in std::iter::once(side).chain(pages.iter_mut().filter_map(|p| p.side.as_mut())) {
+        let bar = to.filter(|_| !v.iter().any(|s| same(&s.target, to)));
+        v.retain_mut(|s| keep(&mut s.target, bar));
+    }
     hidden.retain_mut(|h| keep(h, out));
 }
 
@@ -1043,7 +1072,7 @@ mod tests {
         let all = |v: &str| Config { side: v.chars().map(|c| Side { target: c.into(), ..Default::default() }).collect(), ..Default::default() };
         for (from, to, want) in [(0, 2, "bacd"), (0, 4, "bcda"), (3, 0, "dabc"), (1, 1, "abcd"), (1, 2, "abcd"), (9, 0, "abcd"), (0, 99, "bcda")] {
             let mut c = all("abcd");
-            let moved = c.move_side(from, to);
+            let moved = c.move_side(0, from, to);
             let now: String = c.side.iter().map(|s| s.target.as_str()).collect();
             assert!(now == want && moved == (want != "abcd"), "{from} {to}: {now}");
         }

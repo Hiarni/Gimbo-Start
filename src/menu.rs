@@ -227,7 +227,20 @@ impl App {
     }
     /// The side bar as shown: nothing while it is switched off.
     pub fn side_shown(&self) -> &[Side] {
-        if self.cfg.side_bar { &self.cfg.side } else { &[] }
+        if self.cfg.side_bar { self.bar() } else { &[] }
+    }
+    /// The side bar of the page in use.
+    pub fn bar(&self) -> &[Side] {
+        self.cfg.bar(self.page())
+    }
+    /// The room the longest side bar of all pages takes, None when there is none at all: the menu
+    /// keeps its size whatever page is chosen.
+    fn side_room(&self) -> Option<f32> {
+        if !self.cfg.side_bar {
+            return None;
+        }
+        let pages = self.cfg.pages.iter().filter(|_| self.cfg.layout != Layout::Compact).map(|p| p.id);
+        std::iter::once(0).chain(pages).map(|p| self.cfg.bar(p)).filter(|v| !v.is_empty()).map(|v| v.iter().map(|s| self.side_len(s)).sum()).max_by(f32::total_cmp)
     }
     /// The bar stands upright and shows names beside its icons.
     fn side_named(&self) -> bool {
@@ -363,8 +376,7 @@ impl App {
         let find = self.searching();
         let home = !find && self.menu.view == View::Home;
         let row = self.row_h();
-        let side: f32 = self.side_shown().iter().map(|s| self.side_len(s)).sum();
-        let has_side = !self.side_shown().is_empty();
+        let (side, has_side) = (self.side_room().unwrap_or(0.0), self.side_room().is_some());
         let (named, away) = (self.side_named(), self.search_away());
         let wider = self.cfg.width as f32 / 100.0;
         let limit = if self.menu.limit > 0.0 { self.menu.limit } else { 1400.0 };
@@ -1348,7 +1360,7 @@ impl App {
                 self.open_popup(v, r, "");
             }
             What::Side(n) => {
-                let Some(s) = self.cfg.side.get(n).cloned() else { return };
+                let Some(s) = self.bar().get(n).cloned() else { return };
                 match known::folder_of(&s.target).filter(|_| s.menu) {
                     Some(d) => self.folder_popup(d, r),
                     None => self.launch(&s.target, admin || as_admin(&s)),
@@ -1507,7 +1519,7 @@ impl App {
             What::Place(d) => (format!("{} {}", tr("Laufwerk", "Drive"), d.trim_end_matches('\\')), self.drive_text(d)),
             What::Widget(w) => self.widget_text(*w),
             What::App(..) if c.new => (c.label.clone(), format!("{} {}", tr("neu", "new"), c.sub).trim().into()),
-            What::Side(i) if self.cfg.side.get(*i).is_some_and(as_admin) => (c.label.clone(), format!("{} {}", tr("Administrator", "administrator"), c.sub).trim().into()),
+            What::Side(i) if self.bar().get(*i).is_some_and(as_admin) => (c.label.clone(), format!("{} {}", tr("Administrator", "administrator"), c.sub).trim().into()),
             _ => (c.label.clone(), c.sub.clone()),
         }
     }
@@ -1593,7 +1605,7 @@ impl App {
         self.next_choice(v, title);
     }
     pub fn delete_choice(&self, v: Vec<String>, no_bin: bool) -> (&'static str, Vec<Item>) {
-        let kept = v.iter().any(|t| self.cfg.is_pinned(t) || self.cfg.side.iter().any(|s| s.target.eq_ignore_ascii_case(t)));
+        let kept = v.iter().any(|t| self.cfg.is_pinned(t) || self.cfg.all_sides().any(|s| s.target.eq_ignore_ascii_case(t)));
         let title = match (kept, v.len() > 1) {
             (false, false) => tr("Verknüpfung löschen? Das Programm bleibt.", "Delete the shortcut? The program stays."),
             (true, false) => tr("Samt Anheftung löschen? Das Programm bleibt.", "Delete it and its pin? The program stays."),
@@ -1684,6 +1696,10 @@ impl App {
                             let mut it = Item::new(' ', n, Act::set(move |c| if let Some(p) = c.pages.iter_mut().find(|p| p.id == id) { p.when = w })).check(self.cfg.pages[i].when == w);
                             it.sep = k == 0;
                             v.push(it);
+                        }
+                        if self.cfg.side_bar {
+                            let own = self.cfg.own_bar(id);
+                            v.push(Item::new('\u{E8A9}', tr("Eigene Symbolleiste", "Side bar of its own"), Act::SideOwn(id, !own)).check(own).line());
                         }
                         v.push(Item::new('\u{E74D}', tr("Seite entfernen", "Remove page"), Act::PageRemove(id)).line());
                     }
@@ -1791,7 +1807,7 @@ impl App {
         if let Some(p) = pin {
             self.arrange_items(v, p, t);
         }
-        if self.cfg.side.iter().any(|s| s.target.eq_ignore_ascii_case(t)) {
+        if self.bar().iter().any(|s| s.target.eq_ignore_ascii_case(t)) {
             v.push(Item::new('\u{E738}', tr("Aus der Symbolleiste", "Remove from side bar"), Act::SideRemove(t.into())));
         } else if self.cfg.side_bar {
             v.push(Item::new('\u{E8A9}', tr("In die Symbolleiste", "Add to side bar"), Act::SideAdd(t.into())));
@@ -1823,7 +1839,7 @@ impl App {
     fn rest_items(&self, from: usize) -> Vec<Item> {
         let mut v = Vec::new();
         let mut line = false;
-        for s in self.cfg.side.iter().skip(from) {
+        for s in self.bar().iter().skip(from) {
             if s.is_line() {
                 line = true;
                 continue;
@@ -1835,7 +1851,7 @@ impl App {
         v
     }
     fn side_items(&mut self, v: &mut Vec<Item>, n: usize) {
-        let Some(s) = self.cfg.side.get(n).cloned() else { return };
+        let Some(s) = self.bar().get(n).cloned() else { return };
         let always = as_admin(&s);
         v.push(Item::new('\u{E8E5}', if always { tr("Normal öffnen", "Open normally") } else { tr("Öffnen", "Open") }, Act::Launch(s.target.clone(), false)));
         let runs = known::find(&s.target).is_some() && can_admin(&s.target);
@@ -1858,7 +1874,7 @@ impl App {
         if n > 0 {
             v.push(Item::new(if self.side_across() { '\u{E76B}' } else { '\u{E70E}' }, up, Act::SideMove(n, s.target.clone(), n - 1)));
         }
-        if n + 1 < self.cfg.side.len() {
+        if n + 1 < self.bar().len() {
             v.push(Item::new(if self.side_across() { '\u{E76C}' } else { '\u{E70D}' }, down, Act::SideMove(n, s.target.clone(), n + 2)));
         }
         v.push(Item::new('\u{E738}', tr("Entfernen", "Remove"), Act::SideDrop(n, s.target)));
@@ -2136,7 +2152,7 @@ impl App {
                     self.menu.down = None;
                     match (d.side, d.to) {
                         (Some(n), Some(Drop::Side(to))) => {
-                            if self.cfg.move_side(n, to) {
+                            if self.cfg.move_side(self.page(), n, to) {
                                 self.changed();
                             }
                         }
@@ -2673,7 +2689,7 @@ impl App {
                     self.gfx.glyph('\u{E712}', b, 16.0, t.text);
                 }
                 if let What::Side(n) = c.what {
-                    if let Some(s) = self.cfg.side.get(n).cloned() {
+                    if let Some(s) = self.bar().get(n).cloned() {
                         self.draw_side(&s, b, self.cfg.side_size as f32, if gone { 0.35 } else { 1.0 }, t);
                     }
                 }
@@ -2715,7 +2731,7 @@ impl App {
                     What::App(..) | What::Stack(_) => self.draw_pin(&c, ir, icon, t),
                     What::Hit(Hit::App(a) | Hit::Window(_, _, a)) => self.draw_icon(a, ir, icon, t),
                     What::Side(n) => {
-                        if let Some(s) = self.cfg.side.get(*n).cloned() {
+                        if let Some(s) = self.bar().get(*n).cloned() {
                             self.draw_side(&s, ir, icon, if gone { 0.35 } else { 1.0 }, t);
                         }
                     }
@@ -2742,7 +2758,7 @@ impl App {
                 }
                 let arrow = on && self.cfg.row_arrow && has_arrow(&c);
                 let folder = matches!(c.what, What::Folder(_) | What::Stack(_));
-                let menu = matches!(c.what, What::Side(n) if self.cfg.side.get(n).is_some_and(|s| s.menu));
+                let menu = matches!(c.what, What::Side(n) if self.bar().get(n).is_some_and(|s| s.menu));
                 let tx = x + icon + 12.0;
                 let tw = b.right() - tx - if arrow || folder || menu || matches!(c.what, What::Hit(Hit::Window(..))) { 34.0 } else if c.new { 24.0 } else { 10.0 };
                 if renaming {
@@ -2975,7 +2991,7 @@ impl App {
         }
         let Some(c) = self.menu.cells.get(cell).cloned() else { return };
         if let What::Side(n) = c.what {
-            if let Some(s) = self.cfg.side.get(n).cloned() {
+            if let Some(s) = self.bar().get(n).cloned() {
                 let b = rc((x + 8.0).min(self.menu.w - 44.0).max(4.0), (y + 6.0).min(self.menu.hgt - 44.0).max(4.0), 40.0, 40.0);
                 self.gfx.round(b, 7.0, t.card.a(0.96));
                 self.gfx.frame(b, 7.0, t.link.a(0.7), 1.0);
@@ -3002,7 +3018,7 @@ impl App {
         let label = match s {
             Spot::Cell(i) => match self.menu.cells.get(i) {
                 Some(c) if c.kind == Kind::Icon => match c.what {
-                    What::Side(n) if self.cfg.side.get(n).is_some_and(as_admin) => format!("{} · {}", c.label, tr("Administrator", "administrator")),
+                    What::Side(n) if self.bar().get(n).is_some_and(as_admin) => format!("{} · {}", c.label, tr("Administrator", "administrator")),
                     _ => c.label.clone(),
                 },
                 _ => return,

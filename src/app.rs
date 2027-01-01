@@ -134,6 +134,9 @@ pub enum Act {
     SideSet(usize, String, SideChange),
     /// before that place
     SideMove(usize, String, usize),
+    /// a side bar of its own for a page, or none; and the one the settings show
+    SideOwn(u32, bool),
+    SideBar(u32),
     /// the page of the settings for it, with this entry open
     SideEdit(Option<usize>),
     Settings(usize),
@@ -399,7 +402,7 @@ impl App {
     }
     /// Remembers what pinned packaged apps are called: known at the next start before the list is.
     fn note_names(&mut self) {
-        let wanted: Vec<String> = self.cfg.all_pins().map(|p| &p.target).chain(self.cfg.side.iter().map(|s| &s.target)).filter(|t| apps::is_packaged(t)).cloned().collect();
+        let wanted: Vec<String> = self.cfg.all_pins().map(|p| &p.target).chain(self.cfg.all_sides().map(|s| &s.target)).filter(|t| apps::is_packaged(t)).cloned().collect();
         let mut new = false;
         for t in wanted {
             if let Some(n) = self.find_app(&t).map(|a| a.name.clone()).filter(|n| self.usage.names.get(&t) != Some(n)) {
@@ -476,12 +479,22 @@ impl App {
     pub fn keep_quiet(&mut self) {
         let (_, side, was, _) = std::mem::replace(&mut self.kept, keep_of(&self.cfg));
         // the same for the name of an entry of the side bar
-        for n in self.cfg.side.iter().filter(|n| !n.is_line()) {
-            let Some(old) = side.iter().find(|s| s.target == n.target).map(|s| &s.name).filter(|o| **o != n.name) else { continue };
-            for (_, side, _, _) in self.undo.iter_mut().rev() {
-                match side.iter_mut().find(|s| s.target == n.target && s.name == *old) {
-                    Some(s) => s.name = n.name.clone(),
-                    None => break,
+        let (mut side, mut was) = (side, was);
+        for page in std::iter::once(0).chain(self.cfg.pages.iter().filter(|p| p.side.is_some()).map(|p| p.id)) {
+            // (a page that had none of its own until now has nothing to follow)
+            if page != 0 && !was.iter().any(|p| p.id == page && p.side.is_some()) {
+                continue;
+            }
+            for n in self.cfg.bar(page).iter().filter(|n| !n.is_line()) {
+                let Some(old) = crate::cfg::bar_in(&mut side, &mut was, page).iter().find(|s| s.target == n.target).map(|s| s.name.clone()).filter(|o| *o != n.name) else { continue };
+                for (_, side, pages, _) in self.undo.iter_mut().rev() {
+                    if page != 0 && !pages.iter().any(|p| p.id == page && p.side.is_some()) {
+                        break;
+                    }
+                    match crate::cfg::bar_in(side, pages, page).iter_mut().find(|s| s.target == n.target && s.name == old) {
+                        Some(s) => s.name = n.name.clone(),
+                        None => break,
+                    }
                 }
             }
         }
@@ -703,37 +716,58 @@ impl App {
             }
             Act::SideAdd(t) => {
                 // known places sort in at the end; twice makes no sense, lines do
-                if self.cfg.side.len() < crate::cfg::MAX_SIDE && (t == "-" || !self.cfg.side.iter().any(|s| s.target.eq_ignore_ascii_case(&t))) {
-                    self.cfg.side.push(side(&t));
+                let v = self.cfg.bar_mut(self.bar_id());
+                if v.len() < crate::cfg::MAX_SIDE && (t == "-" || !v.iter().any(|s| s.target.eq_ignore_ascii_case(&t))) {
+                    v.push(side(&t));
                     self.cfg.tidy();
                     self.changed();
                 }
             }
             Act::SideRemove(t) => {
-                self.cfg.side.retain(|s| !s.target.eq_ignore_ascii_case(&t));
+                self.cfg.bar_mut(self.bar_id()).retain(|s| !s.target.eq_ignore_ascii_case(&t));
                 self.changed();
             }
             Act::SideDrop(n, t) => {
-                if self.cfg.side.get(n).is_some_and(|s| s.target == t) {
-                    self.cfg.side.remove(n);
+                let v = self.cfg.bar_mut(self.bar_id());
+                if v.get(n).is_some_and(|s| s.target == t) {
+                    v.remove(n);
                     self.changed();
                 }
             }
             Act::SideSet(n, t, f) => {
-                if let Some(s) = self.cfg.side.get_mut(n).filter(|s| s.target == t) {
+                if let Some(s) = self.cfg.bar_mut(self.bar_id()).get_mut(n).filter(|s| s.target == t) {
                     f(s);
                     self.cfg.tidy();
                     self.changed();
                 }
             }
             Act::SideMove(n, t, to) => {
-                if self.cfg.side.get(n).is_some_and(|s| s.target == t) && self.cfg.move_side(n, to) {
+                let b = self.bar_id();
+                if self.cfg.bar(b).get(n).is_some_and(|s| s.target == t) && self.cfg.move_side(b, n, to) {
                     self.changed();
                 }
             }
+            // it begins with what the page showed until now
+            Act::SideOwn(id, on) => {
+                let now = self.cfg.side.clone();
+                if let Some(p) = self.cfg.pages.iter_mut().find(|p| p.id == id && p.side.is_some() != on) {
+                    p.side = on.then_some(now);
+                    self.end_side_name();
+                    self.changed();
+                }
+            }
+            Act::SideBar(id) => {
+                self.set.bar = id;
+                self.end_side_name();
+                self.set.open.clear();
+                self.set.stale = true;
+                self.repaint_set();
+            }
             Act::SideEdit(n) => {
                 self.fx.push(Fx::Hide);
-                self.fx.push(Fx::Do(crate::settings::Do::SideEdit(n)));
+                let b = self.bar_id();
+                let b = if self.cfg.own_bar(b) { b } else { 0 };
+                self.fx.push(Fx::Do(crate::settings::Do::SideEdit(b, n)));
             }
             Act::Settings(p) => {
                 self.fx.push(Fx::Hide);
@@ -749,6 +783,10 @@ impl App {
         self.repaint_menu();
     }
 
+    /// Whose side bar is meant: that of the page in the open menu, or the one in the settings.
+    pub fn bar_id(&self) -> u32 {
+        if self.menu.shown { self.page() } else { self.set.bar }
+    }
     /// Anything that closes the programs waits for a second word, if wanted.
     pub fn asks_first(&self, p: PowerDo) -> bool {
         self.cfg.power_ask && matches!(p, PowerDo::Shutdown | PowerDo::Restart | PowerDo::SignOut)
@@ -774,9 +812,9 @@ impl App {
         let moved = apps::without(&mut self.apps, &gone.iter().map(|g| g.0.clone()).collect::<Vec<_>>());
         for (t, left) in gone {
             let to = left.as_deref().or_else(|| moved.iter().find(|m| m.0.eq_ignore_ascii_case(t)).map(|m| m.1.as_str()));
-            crate::cfg::follow(&mut self.cfg.pins, &mut self.cfg.side, &mut self.cfg.hidden, t, to);
-            for (pins, side, _, hidden) in &mut self.undo {
-                crate::cfg::follow(pins, side, hidden, t, to);
+            crate::cfg::follow(&mut self.cfg.pins, &mut self.cfg.side, &mut self.cfg.pages, &mut self.cfg.hidden, t, to);
+            for (pins, side, pages, hidden) in &mut self.undo {
+                crate::cfg::follow(pins, side, pages, hidden, t, to);
             }
             match to {
                 Some(to) => {
@@ -1537,7 +1575,7 @@ pub fn hide() {
             a.gfx.trim();
             if a.set.h.is_invalid() {
                 let keep: std::collections::HashSet<String> =
-                    a.cfg.all_pins().flat_map(|p| [p.target.clone(), crate::icons::own(&p.icon)]).chain(a.cfg.side.iter().flat_map(|s| [s.target.clone(), crate::icons::own(&s.icon)])).chain(a.cfg.side.iter().filter_map(|s| crate::known::find(&s.target)).map(crate::menu::known_icon)).chain(a.apps.iter().map(|x| x.target.clone())).collect();
+                    a.cfg.all_pins().flat_map(|p| [p.target.clone(), crate::icons::own(&p.icon)]).chain(a.cfg.all_sides().flat_map(|s| [s.target.clone(), crate::icons::own(&s.icon)])).chain(a.cfg.all_sides().filter_map(|s| crate::known::find(&s.target)).map(crate::menu::known_icon)).chain(a.apps.iter().map(|x| x.target.clone())).collect();
                 a.icons.trim(|t| keep.contains(t));
                 a.icons.drop_sizes();
             }
@@ -3607,6 +3645,85 @@ mod tests {
         let _held = u.lock().unwrap();
         a.build();
         assert_eq!(a.menu.update.w, 0.0);
+    }
+    #[test]
+    fn a_page_with_a_side_bar_of_its_own() {
+        use crate::cfg::side;
+        for l in Layout::ALL.iter().copied() {
+            let mut a = demo(6);
+            (a.cfg.layout, a.menu.shown) = (l, true);
+            let (work, play) = (a.cfg.add_page("Arbeit").unwrap(), a.cfg.add_page("Spiele").unwrap());
+            a.kept = keep_of(&a.cfg);
+            let all: Vec<String> = a.cfg.side.iter().map(|s| s.target.clone()).collect();
+            let shown = |a: &App| a.menu.cells.iter().filter(|c| c.pane == 2).filter_map(|c| if let What::Side(i) = c.what { Some(a.bar()[i].target.clone()) } else { None }).collect::<Vec<_>>();
+            a.do_act(Act::Page(work));
+            let size = (a.menu.w, a.menu.hgt);
+            // it begins with what was there; from then on each has its own
+            a.do_act(Act::SideOwn(work, true));
+            assert!(a.cfg.own_bar(work) && a.cfg.bar(work) == &a.cfg.side[..] && !a.cfg.own_bar(play));
+            if l == Layout::Compact {
+                // no tabs, so no pages: the shared one
+                assert_eq!(a.bar().len(), all.len());
+                continue;
+            }
+            a.do_act(Act::SideRemove("known:downloads".into()));
+            a.do_act(Act::SideAdd("C:\\werkzeug.exe".into()));
+            a.do_act(Act::SideMove(a.bar().len() - 1, "C:\\werkzeug.exe".into(), 0));
+            a.do_act(Act::side(0, &a.bar()[0].clone(), |s| s.admin = true));
+            a.build();
+            assert!(shown(&a)[0] == "C:\\werkzeug.exe" && a.bar()[0].admin && !shown(&a).contains(&"known:downloads".to_string()), "{l:?}");
+            assert_eq!(a.cfg.side.iter().map(|s| s.target.clone()).collect::<Vec<_>>(), all, "{l:?}: the shared one is as it was");
+            for p in [play, 0] {
+                a.do_act(Act::Page(p));
+                assert!(shown(&a) == all.iter().filter(|t| *t != "-").cloned().collect::<Vec<_>>() && (l == Layout::Hub || (a.menu.w, a.menu.hgt) == size), "{l:?}");
+            }
+            // empty, and longer than the shared one: the menu keeps one size (the hub follows its pins)
+            a.do_act(Act::SideOwn(play, true));
+            a.cfg.bar_mut(play).clear();
+            a.cfg.bar_mut(work).extend((0..6).map(|i| side(&format!("C:\\{i}.exe"))));
+            a.do_act(Act::Page(play));
+            let long = (a.menu.w, a.menu.hgt);
+            assert!(shown(&a).is_empty());
+            a.do_act(Act::Page(work));
+            assert!(l == Layout::Hub || (a.menu.w, a.menu.hgt) == long, "{l:?}");
+            // one that leads to a deleted program goes from all of them, even out of what can be undone
+            a.link_gone(&[("C:\\werkzeug.exe".into(), None)]);
+            assert!(a.cfg.all_sides().all(|s| s.target != "C:\\werkzeug.exe"));
+            a.do_act(Act::SideOwn(work, false));
+            assert_eq!(a.bar().len(), all.len());
+            a.do_act(Act::Undo);
+            assert!(a.cfg.own_bar(work) && a.bar().iter().all(|s| s.target != "C:\\werkzeug.exe"));
+        }
+    }
+    #[test]
+    fn the_settings_change_the_side_bar_they_show() {
+        let mut a = demo(3);
+        let id = a.cfg.add_page("Arbeit").unwrap();
+        a.kept = keep_of(&a.cfg);
+        a.do_act(Act::SideBar(id));
+        a.do_act(Act::SideOwn(id, true));
+        a.do_act(Act::SideAdd("C:\\a.exe".into()));
+        let n = a.cfg.side.len();
+        assert!(a.cfg.bar(id).len() == n + 1 && a.cfg.bar(0).len() == n);
+        a.do_act(Act::SideBar(0));
+        a.do_act(Act::SideAdd("C:\\b.exe".into()));
+        assert!(a.cfg.bar(id).len() == n + 1 && a.cfg.bar(0).len() == n + 1);
+        // a name typed for an entry of the page is not taken back by an earlier undo
+        a.cfg.bar_mut(id)[0].name = "Meins".into();
+        a.keep_quiet();
+        a.do_act(Act::Undo);
+        assert!(a.cfg.bar(id)[0].name == "Meins" && a.cfg.bar(0).len() == n && a.cfg.bar(0)[0].name.is_empty());
+        // the page goes: its bar goes with it, and the settings show the shared one
+        a.do_act(Act::SideBar(id));
+        a.do_act(Act::PageRemove(id));
+        a.do_act(Act::SideDrop(0, a.cfg.side[0].target.clone()));
+        assert_eq!(a.cfg.side.len(), n - 1);
+        // written and read again
+        a.do_act(Act::Undo);
+        a.do_act(Act::Undo);
+        let t = serde_json::to_string(&a.cfg).unwrap();
+        let c: Config = serde_json::from_str(&t).unwrap();
+        assert!(c == a.cfg && c.own_bar(id));
     }
     #[test]
     fn pages_folders_and_groups_by_hand() {

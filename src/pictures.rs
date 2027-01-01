@@ -490,6 +490,37 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
             s.save(&name("seiten"))?;
         }
 
+        // two pages, each with a side bar of its own
+        if want("seitenleiste") {
+            let (w, h) = (960.0, 600.0);
+            let mut a = fresh()?;
+            let mut s = wall(&mut a, w, h, 0)?;
+            s.bar(&mut a, Style::Arrows, 2.0, w, h);
+            a.cfg.look_like(&crate::looks::design(7).unwrap());
+            (a.cfg.side_form, a.cfg.side_tone, a.cfg.rows) = (Form::Tint, SideTone::Colourful, 11);
+            let work = a.cfg.add_page(tr("Arbeit", "Work")).unwrap();
+            let play = a.cfg.add_page(tr("Spiele", "Games")).unwrap();
+            let g = &mut a.cfg.pins[0];
+            let rest = g.items.split_off(9);
+            g.pages = vec![work];
+            a.cfg.pins.push(Group { items: rest.into_iter().take(9).collect(), pages: vec![play], ..Default::default() });
+            let own = |v: &[&str]| Some(v.iter().map(|t| side(t)).collect::<Vec<_>>());
+            a.cfg.pages[0].side = own(&["known:documents", "known:downloads", "known:network", "-", "known:explorer", "known:terminal", "known:settings"]);
+            let mut v = own(&["known:videos", "known:music", "known:pictures", "-"]).unwrap();
+            for (glyph, name) in [("\u{E7FC}", "Controller"), ("\u{E95F}", "Headset"), ("\u{E93E}", "Stream")] {
+                v.push(Side { target: format!("demo!{name}"), name: name.into(), glyph: glyph.into(), ..Default::default() });
+            }
+            a.cfg.pages[1].side = Some(v);
+            let mut x = 60.0;
+            for p in [work, play] {
+                a.menu.page = p;
+                let mut m = a.demo_menu(700.0)?;
+                s.put(&mut m, x, h - 54.0 - a.menu.hgt, 8.0, a.border(), a.cfg.glass);
+                x = w - 60.0 - a.menu.w;
+            }
+            s.save(&name("seitenleiste"))?;
+        }
+
         // ready designs side by side
         if want("designs") {
             let (w, h, z) = (1240.0, 380.0, 0.56);
