@@ -429,7 +429,10 @@ impl Config {
                     p.items.clear();
                 }
                 p.items.retain(|q| !q.is_folder());
-                p.items.iter_mut().for_each(|q| q.items.clear());
+                for q in &mut p.items {
+                    q.items.clear();
+                    q.room = q.room.take().and_then(|r| r.tidy());
+                }
             }
             g.items.retain(|p| !p.is_folder() || !p.items.is_empty());
             g.pages.retain(|p| ids.contains(p));

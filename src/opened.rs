@@ -3,6 +3,7 @@
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -64,9 +65,9 @@ unsafe fn look(h: HWND) -> Option<Window> {
         if title.is_empty() || pid == GetCurrentProcessId() || matches!(String::from_utf16_lossy(&b[..n]).as_str(), "Progman" | "WorkerW") {
             return None;
         }
-        let exe = exe_of(pid).unwrap_or_default();
+        let (exe, app) = exe_of(pid).unwrap_or_default();
         // packaged apps share one program that draws their frame; their id says who they are
-        let icon = if exe.to_lowercase().ends_with(r"\applicationframehost.exe") || exe.to_lowercase().contains(r"\windowsapps\") { app_id(h).filter(|i| crate::apps::is_packaged(i)).unwrap_or(exe.clone()) } else { exe.clone() };
+        let icon = if exe.to_lowercase().ends_with(r"\applicationframehost.exe") || exe.to_lowercase().contains(r"\windowsapps\") { app_id(h).or(app).filter(|i| crate::apps::is_packaged(i)).unwrap_or(exe.clone()) } else { exe.clone() };
         Some(window(h.0 as isize, pid, title, icon, &exe))
     }
 }
@@ -80,14 +81,19 @@ pub fn window(h: isize, pid: u32, title: String, icon: String, exe: &str) -> Win
     Window { key: util::fold(&title), name, tail, h, pid, title, icon }
 }
 
-unsafe fn exe_of(pid: u32) -> Option<String> {
+/// The program file of a process, and the id of the app it belongs to.
+unsafe fn exe_of(pid: u32) -> Option<(String, Option<String>)> {
     unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut b = vec![0u16; 1024];
         let mut n = b.len() as u32;
         let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).is_ok();
+        let exe = String::from_utf16_lossy(&b[..n as usize]);
+        // a program of the Store that draws its window itself says it only here
+        let mut n = b.len() as u32;
+        let app = (ok && GetApplicationUserModelId(p, &mut n, Some(PWSTR(b.as_mut_ptr()))).is_ok()).then(|| util::from_wide(&b[..n as usize]));
         let _ = CloseHandle(p);
-        ok.then(|| String::from_utf16_lossy(&b[..n as usize]))
+        ok.then_some((exe, app))
     }
 }
 /// What a window calls itself: a web page as an app, or another profile of a browser.

@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc as Shared, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -229,13 +229,31 @@ const BESIDE: u8 = 1;
 const NEW: u8 = 2;
 /// From here on it also counts as open already.
 const SURE: u8 = 3;
+/// A folder or a file by the title of a window: its name comes first there, and then only what the
+/// program adds. Somewhere within the title it may mean anything.
+fn titled(key: &str, name: &str, folder: bool) -> u8 {
+    if name.is_empty() {
+        return 0;
+    }
+    let key = key.trim_start_matches(['*', '•', '●', ' ']);
+    if let Some(r) = key.strip_prefix(name) {
+        let word = r.strip_prefix(' ').and_then(|r| r.split_once(' '));
+        // "Bilder und 2 weitere Registerkarten"
+        let tabs = word.is_some_and(|(a, b)| matches!(a, "und" | "and") && b.starts_with(|c: char| c.is_ascii_digit()));
+        if r.is_empty() || [" - ", " – ", " — "].iter().any(|d| r.starts_with(d)) || folder && tabs || !folder && (r.starts_with('.') || [" [", " (", "*", " *"].iter().any(|d| r.starts_with(d))) {
+            return 6;
+        }
+    }
+    let free = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    let within = !folder && name.chars().count() > 3 && key.match_indices(name).any(|(i, _)| free(key[..i].chars().next_back()) && free(key[i + name.len()..].chars().next()));
+    if within { NEW } else { 0 }
+}
 /// How surely the window belongs to it; 0: not at all.
 fn fits(k: &Who, w: &Window) -> u8 {
     let prog = w.icon.to_lowercase();
     let explorer = prog.ends_with(r"\explorer.exe");
     if !k.title.is_empty() {
-        let same = |t: &str| !t.is_empty() && (w.key == t || w.key.strip_prefix(t).is_some_and(|r| r.starts_with([' ', '.', '\\'])) || t.chars().count() > 3 && !k.folder && w.key.contains(t));
-        return if (same(&k.title) || same(&k.shown)) && explorer == k.folder { 5 } else { 0 };
+        return if explorer != k.folder { 0 } else { titled(&w.key, &k.title, k.folder).max(titled(&w.key, &k.shown, k.folder)) };
     }
     // the Explorer itself: any window of it, after those that are meant to show a folder
     if k.exe.ends_with(r"\explorer.exe") {
@@ -271,8 +289,8 @@ fn fits(k: &Who, w: &Window) -> u8 {
     if !explorer && (is(&k.name) || is(&stem)) { SURE } else if beside { BESIDE } else { 0 }
 }
 /// The best window for each, none given twice. `free`: which may be taken, and how sure it is.
-fn deal(who: &[(usize, &Who)], v: &[Window], free: impl Fn(&Window, u8) -> bool) -> Vec<(usize, usize)> {
-    let mut all: Vec<(u8, usize, usize)> = who.iter().flat_map(|(j, k)| v.iter().enumerate().map(|(i, w)| (fits(k, w), *j, i))).filter(|x| x.0 > 0 && free(&v[x.2], x.0)).collect();
+fn deal(who: &[(usize, &Who)], v: &[Window], free: impl Fn(usize, &Window, u8) -> bool) -> Vec<(usize, usize)> {
+    let mut all: Vec<(u8, usize, usize)> = who.iter().flat_map(|(j, k)| v.iter().enumerate().map(|(i, w)| (fits(k, w), *j, i))).filter(|x| x.0 > 0 && free(x.1, &v[x.2], x.0)).collect();
     // (of equals the program first in the group, and the window used last)
     all.sort_by_key(|x| (255 - x.0, x.1, x.2));
     let (mut jobs, mut wins, mut out) = (HashSet::new(), HashSet::new(), Vec::new());
@@ -290,9 +308,9 @@ fn deal(who: &[(usize, &Who)], v: &[Window], free: impl Fn(&Window, u8) -> bool)
 /// counts too, when there is no better window.
 fn open(all: &[Who], v: &[Window]) -> Vec<(usize, usize)> {
     let all: Vec<(usize, &Who)> = all.iter().enumerate().collect();
-    let mut out = deal(&all, v, |w, n| n >= SURE && proper(HWND(w.h as *mut _)));
+    let mut out = deal(&all, v, |_, w, n| n >= SURE && proper(HWND(w.h as *mut _)));
     let rest: Vec<(usize, &Who)> = all.into_iter().filter(|a| !out.iter().any(|o| o.0 == a.0)).collect();
-    let more = deal(&rest, v, |w, n| n >= SURE && !out.iter().any(|o| v[o.1].h == w.h));
+    let more = deal(&rest, v, |_, w, n| n >= SURE && !out.iter().any(|o| v[o.1].h == w.h));
     out.extend(more);
     out
 }
@@ -380,90 +398,164 @@ fn proper(h: HWND) -> bool {
 
 // ---------------------------------------------------------------- starting
 
-/// A later start ends the waiting of the one before.
-static TURN: AtomicU32 = AtomicU32::new(0);
+/// So long the windows of a start are waited for.
 const PATIENCE: Duration = Duration::from_secs(45);
 /// A program that puts its window where it was the last time does so within this time.
 const SETTLED: Duration = Duration::from_secs(3);
+/// A window to sign in was closed: within this time the real one comes.
+const NEXT: Duration = Duration::from_secs(4);
 
+/// A program that was started, and the place its window is to have. One without a place counts too:
+/// its window belongs to no other.
 struct Seat {
-    room: Room,
+    target: String,
+    room: Option<Room>,
     who: Who,
-    /// its window, since when, and how often it was put there
-    at: Option<(HWND, u32, Instant, u32)>,
+    begin: Instant,
+    /// windows and programs that were there before the start
+    before: Shared<(HashSet<isize>, HashSet<u32>)>,
+    at: Option<Sits>,
+    /// since when the window it had is closed
+    gone: Option<Instant>,
+}
+#[derive(Clone, Copy)]
+struct Sits {
+    h: isize,
+    pid: u32,
+    since: Instant,
+    /// how often it was put there
+    n: u32,
     /// it is there now, and is not moved any more
     stands: bool,
-    done: bool,
 }
+impl Sits {
+    fn new(w: &Window) -> Sits {
+        Sits { h: w.h, pid: w.pid, since: Instant::now(), n: 0, stands: false }
+    }
+    fn there(&self) -> bool {
+        let h = HWND(self.h as *mut _);
+        opened::owner(h) == self.pid && unsafe { IsWindowVisible(h) }.as_bool()
+    }
+}
+/// All that is waited for, of several groups maybe; one thread looks after it.
+#[derive(Default)]
+struct Hall {
+    seats: Vec<Seat>,
+    watched: bool,
+}
+static HALL: Mutex<Hall> = Mutex::new(Hall { seats: Vec::new(), watched: false });
+
 /// Does the user move this window right now?
 fn moving(h: HWND) -> bool {
     let mut g = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
     unsafe { GetGUIThreadInfo(0, &mut g) }.is_ok() && g.flags.contains(GUI_INMOVESIZE) && g.hwndMoveSize == h
 }
+/// Without a frame and over all of its screen: a film, or F11.
+fn fills(h: HWND) -> bool {
+    let (s, _) = crate::ui::monitor_info(unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) });
+    !proper(h) && seen(h).is_some_and(|(r, _)| r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom)
+}
 /// Starts what is not open yet and puts every window to its place.
 pub fn start(jobs: Vec<Job>) {
-    let turn = TURN.fetch_add(1, Relaxed) + 1;
     if util::dry() {
         return util::log(&format!("dry: scene {jobs:?}"));
     }
     util::spawn_com("scene", move || {
         let before = opened::list();
         let known = known(&jobs);
-        let open = open(&known, &before);
-        for (i, j) in jobs.iter().enumerate() {
-            if !open.iter().any(|o| o.0 == i) {
-                crate::launch::go(Go::Open(j.target.clone()));
+        let (go, watch) = {
+            let mut hall = HALL.lock().unwrap();
+            let go = hall.enter(jobs, known, &before, fills);
+            (go, !std::mem::replace(&mut hall.watched, true))
+        };
+        for t in go {
+            crate::launch::go(Go::Open(t));
+        }
+        if watch {
+            while let Some(ms) = { HALL.lock().unwrap().look() } {
+                std::thread::sleep(Duration::from_millis(ms));
             }
         }
-        let mut seats: Vec<Seat> = Vec::new();
-        for (i, (j, who)) in jobs.into_iter().zip(known).enumerate() {
-            let Some(room) = j.room else { continue };
-            let at = open.iter().find(|o| o.0 == i).map(|o| (HWND(before[o.1].h as *mut _), before[o.1].pid, Instant::now(), 0));
-            // (one that shows a film on the whole screen goes on doing so)
-            seats.push(Seat { room, who, stands: false, done: at.is_some_and(|a| !proper(a.0)), at });
-        }
-        wait(seats, &before, turn);
     });
 }
-fn wait(mut seats: Vec<Seat>, before: &[Window], turn: u32) {
-    let (old, ran): (HashSet<isize>, HashSet<u32>) = before.iter().map(|w| (w.h, w.pid)).unzip();
-    let begin = Instant::now();
-    while seats.iter().any(|s| !s.done) && begin.elapsed() < PATIENCE && TURN.load(Relaxed) == turn {
+impl Hall {
+    /// Takes in a group and tells what is to be started. A second start of the same program goes on
+    /// where the first one is.
+    fn enter(&mut self, jobs: Vec<Job>, known: Vec<Who>, before: &[Window], film: impl Fn(HWND) -> bool) -> Vec<String> {
+        let open = open(&known, before);
+        let there = Shared::new(before.iter().map(|w| (w.h, w.pid)).unzip());
+        let mut go = Vec::new();
+        for (i, (j, who)) in jobs.into_iter().zip(known).enumerate() {
+            let old = self.seats.iter().position(|s| s.target.eq_ignore_ascii_case(&j.target)).map(|n| self.seats.remove(n)).filter(|s| s.begin.elapsed() < PATIENCE);
+            let found = open.iter().find(|o| o.0 == i).map(|o| &before[o.1]);
+            let mut seat = Seat { target: j.target, room: j.room, who, begin: Instant::now(), before: there.clone(), at: None, gone: None };
+            if let Some(w) = found {
+                let h = HWND(w.h as *mut _);
+                // (one that shows a film on the whole screen goes on doing so, and the picture of a
+                // program that starts is not its window yet)
+                let film = film(h);
+                if film || proper(h) {
+                    seat.at = Some(Sits { stands: film, ..Sits::new(w) });
+                }
+            } else if old.as_ref().is_none_or(|o| o.gone.is_some_and(|t| t.elapsed() > NEXT)) {
+                go.push(seat.target.clone());
+            }
+            if let Some(o) = old {
+                // what came since the first start is not one of before
+                seat.before = o.before;
+                seat.at = o.at.filter(|a| a.there()).map(|a| Sits { since: Instant::now(), n: 0, stands: false, ..a }).or(seat.at);
+            }
+            self.seats.push(seat);
+        }
+        go
+    }
+    /// One round, and the milliseconds until the next. None: nothing is waited for any more.
+    fn look(&mut self) -> Option<u64> {
+        self.seats.retain(|s| s.begin.elapsed() < PATIENCE);
+        if !self.seats.iter().any(|s| s.room.is_some()) {
+            *self = Hall::default();
+            return None;
+        }
         // a click or a pull in a window is not to end beside it
         let busy = unsafe { if GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 { GetForegroundWindow() } else { HWND::default() } };
         let v = screens();
-        for s in seats.iter_mut().filter(|s| !s.done) {
-            let Some((h, pid, since, n)) = s.at else { continue };
-            if opened::owner(h) != pid || !unsafe { IsWindowVisible(h) }.as_bool() {
+        for s in &mut self.seats {
+            let Some(a) = &mut s.at else { continue };
+            if !a.there() {
                 // only the window to sign in, or to load: the real one is still to come
-                (s.at, s.stands) = (None, false);
+                (s.at, s.gone) = (None, Some(Instant::now()));
                 continue;
             }
-            if s.stands {
-                continue;
-            }
+            let Some(room) = s.room.as_ref().filter(|_| !a.stands) else { continue };
+            let h = HWND(a.h as *mut _);
             // whoever moves it right now knows where it belongs
             if moving(h) {
-                s.stands = true;
+                a.stands = true;
             } else if h == busy {
-                s.at = Some((h, pid, Instant::now(), n));
-            } else if n < 6 && !put(h, &s.room, &v) {
-                s.at = Some((h, pid, since, n + 1));
-            } else if since.elapsed() > SETTLED {
-                s.stands = true;
+                a.since = Instant::now();
+            } else if a.n < 6 && !put(h, room, &v) {
+                a.n += 1;
+            } else if a.since.elapsed() > SETTLED {
+                a.stands = true;
             }
         }
-        let empty: Vec<(usize, &Who)> = seats.iter().enumerate().filter(|s| !s.1.done && s.1.at.is_none()).map(|(i, s)| (i, &s.who)).collect();
-        if !empty.is_empty() {
-            let taken: HashSet<isize> = seats.iter().filter_map(|s| s.at.map(|a| a.0.0 as isize)).collect();
-            let now = opened::list();
-            let found = deal(&empty, &now, |w, n| (n > BESIDE || !ran.contains(&w.pid)) && !old.contains(&w.h) && !taken.contains(&w.h) && proper(HWND(w.h as *mut _)));
-            for (i, w) in found {
-                seats[i].at = Some((HWND(now[w].h as *mut _), now[w].pid, Instant::now(), 0));
-            }
+        if self.seats.iter().any(|s| s.at.is_none()) {
+            self.fill(&opened::list(), |w| proper(HWND(w.h as *mut _)));
         }
-        let calm = seats.iter().all(|s| s.done || s.stands);
-        std::thread::sleep(Duration::from_millis(if calm { 600 } else { 200 }));
+        let calm = self.seats.iter().all(|s| s.at.is_some_and(|a| a.stands || s.room.is_none()));
+        Some(if calm { 600 } else { 200 })
+    }
+    /// Gives the windows that are new to those who have none yet.
+    fn fill(&mut self, now: &[Window], good: impl Fn(&Window) -> bool) {
+        let taken: HashSet<isize> = self.seats.iter().filter_map(|s| s.at.map(|a| a.h)).collect();
+        let empty: Vec<(usize, &Who)> = self.seats.iter().enumerate().filter(|s| s.1.at.is_none()).map(|(i, s)| (i, &s.who)).collect();
+        let found = deal(&empty, now, |i, w, n| {
+            let (old, ran) = &*self.seats[i].before;
+            (n > BESIDE || !ran.contains(&w.pid)) && !old.contains(&w.h) && !taken.contains(&w.h) && good(w)
+        });
+        for (i, w) in found {
+            self.seats[i].at = Some(Sits::new(&now[w]));
+        }
     }
 }
 
@@ -602,7 +694,10 @@ impl App {
     }
     pub fn scene_forget(&mut self, g: usize) {
         if let Some(g) = self.cfg.pins.get_mut(g) {
-            g.items.iter_mut().for_each(|p| p.room = None);
+            for p in &mut g.items {
+                p.room = None;
+                p.items.iter_mut().for_each(|q| q.room = None);
+            }
             self.changed();
         }
     }
@@ -680,6 +775,21 @@ mod tests {
         assert_eq!(fits(&dir, &w(r"C:\b\browser.exe", "Projekte")) + fits(&dir, &w(r"C:\Windows\explorer.exe", "Projekte2")), 0);
         let doc = Who { title: "haushalt 2027".into(), ..Default::default() };
         assert!(fits(&doc, &w(r"C:\o\calc.exe", "Haushalt 2027.ods - Calc")) > 0);
+        // its name within another word, or that of a longer one, is another thing
+        for (key, name, folder, want) in [
+            ("flugplan - browser", "plan", false, 0),
+            ("neuer plan fur heute - browser", "plan", false, NEW),
+            ("*plan – editor", "plan", false, 6),
+            ("plan.xlsx - excel", "plan", false, 6),
+            ("plan b.xlsx - excel", "plan", false, NEW),
+            ("bilder 2024 – explorer", "bilder", true, 0),
+            ("bilder – explorer", "bilder", true, 6),
+            ("bilder und 2 weitere registerkarten – explorer", "bilder", true, 6),
+            ("bilder und musik", "bilder", true, 0),
+            ("abc - editor", "", false, 0),
+        ] {
+            assert_eq!(titled(key, name, folder), want, "{key}");
+        }
     }
     #[test]
     fn what_a_pinned_program_leads_to() {
@@ -734,10 +844,69 @@ mod tests {
         let (a, b) = (Who { exe: r"c:\a\e.exe".into(), ..Default::default() }, Who { exe: r"c:\a\e.exe".into(), ..Default::default() });
         let other = Who { name: "e".into(), ..Default::default() };
         let v = [window(1, 1, "eins".into(), r"C:\a\e.exe".into(), r"C:\a\e.exe"), window(2, 1, "zwei".into(), r"C:\a\e.exe".into(), r"C:\a\e.exe")];
-        assert_eq!(deal(&[(0, &a), (1, &b)], &v, |_, _| true), [(0, 0), (1, 1)]);
+        assert_eq!(deal(&[(0, &a), (1, &b)], &v, |_, _, _| true), [(0, 0), (1, 1)]);
         // the surer one first, and nothing for the third
-        assert_eq!(deal(&[(0, &other), (1, &a)], &v[..1], |_, _| true), [(1, 0)]);
-        assert!(deal(&[(0, &a)], &v, |_, _| false).is_empty());
+        assert_eq!(deal(&[(0, &other), (1, &a)], &v[..1], |_, _, _| true), [(1, 0)]);
+        assert!(deal(&[(0, &a)], &v, |_, _, _| false).is_empty());
+        // a program and a file it shows: each its own window, in whichever order
+        let doc = Who { title: "budget".into(), ..Default::default() };
+        let v = [window(1, 1, "Budget.xlsx - Excel".into(), r"C:\a\e.exe".into(), r"C:\a\e.exe"), window(2, 1, "Mappe1 - Excel".into(), r"C:\a\e.exe".into(), r"C:\a\e.exe")];
+        for (i, j) in [(0, 1), (1, 0)] {
+            let mut d = deal(&[(i, &a), (j, &doc)], &v, |_, _, _| true);
+            d.sort_by_key(|x| x.1);
+            assert_eq!(d, [(j, 0), (i, 1)]);
+        }
+    }
+    #[test]
+    fn a_second_start_goes_on_where_the_first_one_is() {
+        let job = |t: &str, room: bool| Job { target: t.into(), room: room.then(|| zones()[1].1.clone()), ..Default::default() };
+        let jobs = |v: &[(&str, bool)]| v.iter().map(|(t, r)| job(t, *r)).collect::<Vec<_>>();
+        let enter = |h: &mut Hall, v: &[(&str, bool)], w: &[Window]| {
+            let j = jobs(v);
+            let k = known(&j);
+            h.enter(j, k, w, |_| false)
+        };
+        let win = |h: isize, pid: u32, p: &str, t: &str| window(h, pid, t.into(), p.into(), p);
+        let (a, b, c) = (r"C:\P\A\a.exe", r"C:\P\B\b.exe", r"C:\P\C\c.exe");
+        let mut h = Hall::default();
+        let first = [win(-5, 1, c, "c alt")];
+        assert_eq!(enter(&mut h, &[(a, true), (b, false)], &first), [a, b]);
+        // again while nothing is there yet: not started twice; another group: waits beside it
+        assert!(enter(&mut h, &[(a, true), (b, false)], &first).is_empty() && h.seats.len() == 2);
+        assert!(enter(&mut h, &[(c, true)], &first).is_empty() && h.seats.len() == 3);
+        // the windows come; one without a place has its own all the same
+        let now = [win(-7, 3, b, "b"), win(-6, 2, a, "a"), win(-5, 1, c, "c alt")];
+        h.fill(&now, |_| true);
+        let at = |h: &Hall, t: &str| h.seats.iter().find(|s| s.target == t).and_then(|s| s.at).map(|a| a.h);
+        assert_eq!((at(&h, a), at(&h, b), at(&h, c)), (Some(-6), Some(-7), None));
+        // those windows are none of this test's making, so they are gone again: the next one counts
+        assert!(h.look().is_some() && at(&h, a).is_none());
+        assert!(enter(&mut h, &[(a, true)], &first).is_empty(), "only the window to sign in was closed");
+        h.seats.iter_mut().for_each(|s| s.gone = s.gone.map(|t| t.checked_sub(NEXT * 2).unwrap()));
+        h.seats.iter_mut().find(|s| s.target == a).unwrap().gone = Instant::now().checked_sub(NEXT * 2);
+        assert_eq!(enter(&mut h, &[(a, true)], &first), [a], "closed by the user");
+        h.fill(&[win(-8, 2, a, "a"), now[2].clone()], |_| true);
+        assert_eq!((at(&h, a), at(&h, c)), (Some(-8), None));
+        // over at last
+        h.seats.iter_mut().for_each(|s| s.begin = Instant::now().checked_sub(PATIENCE).unwrap());
+        assert!(h.look().is_none() && h.seats.is_empty());
+        // a folder without a place keeps its window from the Explorer that has one
+        let mut h = Hall::default();
+        let dir = Who { folder: true, title: "projekte".into(), ..Default::default() };
+        let ex = Who { exe: r"c:\windows\explorer.exe".into(), ..Default::default() };
+        h.enter(jobs(&[("known:explorer", true), (r"D:\Projekte", false)]), vec![ex, dir], &[], |_| false);
+        h.fill(&[win(-9, 1, r"C:\Windows\explorer.exe", "Projekte – Explorer")], |_| true);
+        assert_eq!((at(&h, "known:explorer"), at(&h, r"D:\Projekte")), (None, Some(-9)));
+    }
+    #[test]
+    fn places_forgotten_are_forgotten_in_folders_too() {
+        let mut a = App::new(HWND::default(), crate::cfg::Loaded { cfg: Default::default(), locked: true, fresh: false }).unwrap();
+        a.demo = true;
+        a.cfg.pin("C:\\a.exe");
+        a.cfg.pins[0].items[0].room = Some(zones()[1].1.clone());
+        assert!(a.cfg.wrap(crate::cfg::at(0, 0), "x") && !a.is_scene(0));
+        a.scene_forget(0);
+        assert!(a.cfg.pins[0].items[0].items[0].room.is_none());
     }
     /// Opens two small programs of Windows for real: only by hand, `-- --ignored live_scene`.
     #[test]
@@ -791,9 +960,16 @@ mod tests {
                 l.cast::<IPersistFile>().unwrap().Save(PCWSTR(util::wide(&link.to_string_lossy()).as_ptr()), true).unwrap();
             }
             let (v, z) = (screens(), zones()[6].1.clone());
-            start(vec![Job { target: link.to_string_lossy().into_owned(), room: Some(z.clone()), ..Default::default() }]);
+            let group = || vec![Job { target: link.to_string_lossy().into_owned(), room: Some(z.clone()), ..Default::default() }];
+            start(group());
             let (mut first, mut last) = (None, None);
-            for _ in 0..70 {
+            for i in 0..70 {
+                // impatient: the same group once more, and another one, while it still asks to sign in
+                if i == 15 {
+                    start(group());
+                    start(Vec::new());
+                }
+                assert!(opened::list().iter().filter(|w| w.title == "Anmelden").count() < 2, "started twice");
                 std::thread::sleep(Duration::from_millis(200));
                 for w in opened::list() {
                     let r = room_of(HWND(w.h as *mut _), &v);
@@ -807,6 +983,8 @@ mod tests {
             println!("{end}: {first:?} {last:?}");
             let near = |r: &Option<Room>| r.as_ref().is_some_and(|r| (r.x - z.x).abs() < 30 && (r.y - z.y).abs() < 30);
             assert!(near(&first) && near(&last), "{end}");
+            // (closed for good by now, so the next round starts it again)
+            std::thread::sleep(NEXT);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
