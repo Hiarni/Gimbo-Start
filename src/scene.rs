@@ -213,7 +213,11 @@ fn who(j: &Job) -> Who {
 /// The program that has the window. A website as an app is started by a little helper of the browser.
 fn shows(exe: &str, args: &str) -> String {
     let e = exe.to_lowercase();
-    e.strip_suffix("_proxy.exe").map(|b| format!("{b}.exe")).filter(|_| hosts(exe, args)).unwrap_or(e)
+    let Some(b) = e.strip_suffix("_proxy.exe").filter(|_| hosts(exe, args)) else { return e };
+    // (some browsers keep the name of the helper they come from)
+    let own = ["brave.exe", "vivaldi.exe"].iter().map(|n| Path::new(&e).with_file_name(n)).find(|p| p.exists());
+    let b = format!("{b}.exe");
+    own.filter(|_| !Path::new(&b).exists()).map_or(b, |p| p.to_string_lossy().into_owned())
 }
 /// The same for all of a group.
 fn known(jobs: &[Job]) -> Vec<Who> {
@@ -513,6 +517,9 @@ impl Hall {
             if let Some(o) = old {
                 // what came since the first start is not one of before
                 seat.before = o.before;
+                if go.last() != Some(&seat.target) {
+                    seat.gone = o.gone;
+                }
                 seat.at = o.at.filter(|a| a.there()).map(|a| Sits { since: Instant::now(), n: 0, stands: film(HWND(a.h as *mut _)), ..a }).or(seat.at);
             }
             self.seats.push(seat);
@@ -775,6 +782,29 @@ mod tests {
         assert!(hosts(r"C:\b\chrome_proxy.exe", "--profile-directory=Default --app-id=x"));
         let app = Who { exe: shows(r"C:\b\chrome_proxy.exe", "--app-id=x"), host: true, name: "karten".into(), ..Default::default() };
         assert_eq!((fits(&app, &w(r"C:\b\chrome.exe", "Wien - Ort")), fits(&app, &w(r"C:\b\chrome.exe", "Karten - Wien"))), (NEW, SURE));
+        // (a shortcut to one, read for real; the browser beside the helper may have another name)
+        std::thread::spawn(|| unsafe {
+            use windows::core::{Interface, PCWSTR};
+            use windows::Win32::System::Com::*;
+            let d = std::env::temp_dir().join(format!("gimbo-web-{}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            let (f, l) = (d.join("chrome_proxy.exe"), d.join("Karten.lnk"));
+            std::fs::write(&f, b"x").unwrap();
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap();
+            let s: windows::Win32::UI::Shell::IShellLinkW = CoCreateInstance(&windows::Win32::UI::Shell::ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            s.SetPath(PCWSTR(util::wide(&f.to_string_lossy()).as_ptr())).unwrap();
+            s.SetArguments(windows::core::w!("--profile-directory=Default --app-id=x")).unwrap();
+            s.cast::<IPersistFile>().unwrap().Save(PCWSTR(util::wide(&l.to_string_lossy()).as_ptr()), true).unwrap();
+            let name = || Path::new(&who(&Job { target: l.to_string_lossy().into(), name: "Karten".into(), ..Default::default() }).exe).file_name().unwrap().to_string_lossy().into_owned();
+            assert_eq!(name(), "chrome.exe");
+            std::fs::write(d.join("brave.exe"), b"x").unwrap();
+            assert_eq!(name(), "brave.exe");
+            std::fs::write(d.join("chrome.exe"), b"x").unwrap();
+            assert_eq!(name(), "chrome.exe");
+            let _ = std::fs::remove_dir_all(&d);
+        })
+        .join()
+        .unwrap();
         // the Explorer: any window of it, but a folder comes first
         let ex = exe(r"C:\Windows\explorer.exe");
         assert_eq!((fits(&ex, &w(r"C:\Windows\explorer.exe", "Start – Explorer")), fits(&ex, &w(r"C:\Windows\notepad.exe", "Explorer"))), (3, 0));
@@ -907,6 +937,15 @@ mod tests {
         h.seats.iter_mut().filter(|s| s.target == b).for_each(|s| (s.at, s.gone, s.ran) = (None, None, s.ran.checked_sub(SLOW * 2).unwrap()));
         assert_eq!(enter(&mut h, &[(b, false)], &first), [b]);
         assert!(enter(&mut h, &[(b, false)], &first).is_empty());
+        // closed a moment ago stays known from one start to the next, however long it has been running
+        let ago = |s: u64| Instant::now().checked_sub(Duration::from_secs(s));
+        let set = |h: &mut Hall, gone, ran: Option<Instant>| h.seats.iter_mut().filter(|s| s.target == b).for_each(|s| (s.at, s.gone, s.ran) = (None, gone, ran.unwrap()));
+        set(&mut h, ago(1), ago(20));
+        assert!(enter(&mut h, &[(b, false)], &first).is_empty() && enter(&mut h, &[(b, false)], &first).is_empty());
+        set(&mut h, ago(2), ago(10));
+        assert!(enter(&mut h, &[(b, false)], &first).is_empty());
+        set(&mut h, ago(5), ago(10));
+        assert_eq!(enter(&mut h, &[(b, false)], &first), [b]);
         // a window that is really there, one of this test: it is not started again after the one to
         // sign in was closed, and a film in it stays as it is
         unsafe {

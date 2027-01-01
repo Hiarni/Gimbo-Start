@@ -154,6 +154,9 @@ impl App {
     }
     /// The look of now can be brought back. Clicking through designs keeps the one before the first.
     pub fn keep_look(&mut self, whole: bool) {
+        if whole {
+            self.pictures_late();
+        }
         let (colours, all) = self.known_look();
         let old = self.usage.old_look.take();
         self.usage.old_look = Some(match old {

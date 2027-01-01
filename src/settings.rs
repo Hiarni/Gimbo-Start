@@ -2759,92 +2759,42 @@ fn colour(owner: HWND, now: u32) -> Option<u32> {
     }
 }
 
-/// What was done on the side and is to be taken over.
-enum Aside {
-    /// for the menu (or the button), which picture, whether it can be read, and the one before
-    Picture(bool, String, bool, String),
-    Back(Box<Back>),
-    Said(String),
+/// A picture that was chosen and looked at: for the menu (or the button), the number of the choice,
+/// which one, whether it can be read, and the one before.
+struct Seen {
+    menu: bool,
+    n: u32,
+    p: String,
+    fine: bool,
+    was: String,
 }
-/// A backup that was read: the settings, whether all of it was understood, whether a newer version
-/// wrote it, and the pictures that are not here.
-struct Back {
-    new: Config,
-    whole: bool,
-    newer: bool,
-    missing: Vec<String>,
-}
-/// With the number of the order. Of each kind only the answer to the last one counts.
-static DONE: std::sync::Mutex<Vec<(usize, u32, Aside)>> = std::sync::Mutex::new(Vec::new());
-static LAST: [std::sync::atomic::AtomicU32; 3] = [const { std::sync::atomic::AtomicU32::new(0) }; 3];
-/// `kind`: the picture of the menu, that of the button, a backup.
-fn aside(kind: usize, f: impl FnOnce() -> Aside + Send + 'static) {
-    use std::sync::atomic::Ordering::SeqCst;
-    let n = LAST[kind].fetch_add(1, SeqCst) + 1;
-    let main = app::with(|a| a.main.0 as isize).unwrap_or_default();
-    util::spawn_com("aside", move || {
-        let x = f();
-        DONE.lock().unwrap().push((kind, n, x));
-        app::post(main, app::WM_CHOSEN, 0);
-    });
-}
-pub fn side_done() {
-    let v = std::mem::take(&mut *DONE.lock().unwrap());
-    for (kind, n, x) in v {
-        if LAST[kind].load(std::sync::atomic::Ordering::SeqCst) != n {
-            continue;
-        }
-        match x {
-            Aside::Said(s) => note(s),
-            Aside::Back(b) => restored(*b),
-            Aside::Picture(_, _, false, _) => note(tr("Dieses Bild lässt sich nicht lesen", "This picture cannot be read").into()),
-            Aside::Picture(menu, p, _, was) => {
-                app::with(|a| {
-                    if a.cfg.new_picture(menu, p, &was) {
-                        a.changed();
-                        a.repaint_set();
-                    }
-                });
-            }
-        }
+static SEEN: std::sync::Mutex<Vec<Seen>> = std::sync::Mutex::new(Vec::new());
+pub fn picture_chosen() {
+    let v = std::mem::take(&mut *SEEN.lock().unwrap());
+    for s in v {
+        app::with(|a| a.picture_seen(s));
     }
 }
-impl Config {
-    /// A picture that was looked at; false when another look was taken meanwhile.
-    fn new_picture(&mut self, menu: bool, p: String, was: &str) -> bool {
-        let to = if menu { &mut self.picture } else { &mut self.button_picture };
-        let same = to == was;
-        if same {
-            *to = p;
+impl App {
+    /// Only the answer to the last choice counts, and only while the look is still the one of then.
+    fn picture_seen(&mut self, s: Seen) {
+        let to = if s.menu { &mut self.cfg.picture } else { &mut self.cfg.button_picture };
+        if self.pictures_asked[s.menu as usize] != s.n || *to != s.was {
+            return;
         }
-        same
+        if s.fine {
+            *to = s.p;
+            self.changed();
+        } else {
+            self.set.note = tr("Dieses Bild lässt sich nicht lesen", "This picture cannot be read").into();
+            self.set.at = 0.0;
+        }
+        self.repaint_set();
     }
-}
-/// Reads a backup and lays its pictures down.
-fn read_back(p: &str) -> Result<Back, String> {
-    let b = std::fs::read(p).map_err(|e| format!("{} {e}", tr("Die Datei lässt sich nicht lesen:", "The file cannot be read:")))?;
-    let (mut new, whole) = read_backup(&b).ok_or_else(|| tr("Das ist keine Sicherung von Gimbo Start", "This is not a backup of Gimbo Start").to_string())?;
-    let (pics, newer) = backup_more(&b);
-    let missing = crate::designs::unpack_all(&mut new, pics, &crate::designs::pictures());
-    Ok(Back { new, whole, newer, missing })
-}
-fn restored(b: Back) {
-    let Some(c) = app::with(|a| a.cfg.clone()) else { return };
-    if !keep_before(&c) {
-        return;
+    /// A picture still being looked at was meant for the look before this one.
+    pub fn pictures_late(&mut self) {
+        self.pictures_asked.iter_mut().for_each(|n| *n += 1);
     }
-    app::with(|a| {
-        // its look may be that of the night: day or night is looked at anew
-        a.usage.phase = "?".into();
-        a.cfg = b.new;
-        a.cfg.tidy();
-        a.changed();
-    });
-    // the page left open was one of the settings before
-    app::with(|a| a.all_new());
-    let part = if b.newer { tr(" Die Sicherung ist von einer neueren Version: Was diese hier nicht kennt, fehlt.", " The backup is from a newer version: what this one does not know is missing.") } else if b.whole { "" } else { tr(" Einzelne Werte wurden nicht verstanden und stehen auf der Vorgabe.", " Some values were not understood and are back to their defaults.") };
-    let gone = if b.missing.is_empty() { String::new() } else { format!(" {} {}.", tr("Diese Bilder gibt es hier nicht:", "These pictures are not here:"), b.missing.join(", ")) };
-    note(format!("{}{part}{gone} {}", tr("Wiederhergestellt.", "Restored."), tr(KEPT.0, KEPT.1)));
 }
 fn note(s: String) {
     app::with(|a| {
@@ -2923,10 +2873,15 @@ pub fn perform(d: Do) {
             if let Some(p) = pick(h, tr("Bild auswählen", "Choose a picture"), Pick::Picture) {
                 // looked at on the side: it may be large, or far away
                 let menu = d == Do::MenuPicture;
-                let was = app::with(|a| if menu { a.cfg.picture.clone() } else { a.cfg.button_picture.clone() }).unwrap_or_default();
-                aside(!menu as usize, move || {
+                let asked = app::with(|a| {
+                    a.pictures_asked[menu as usize] += 1;
+                    (a.main.0 as isize, a.pictures_asked[menu as usize], if menu { a.cfg.picture.clone() } else { a.cfg.button_picture.clone() })
+                });
+                let Some((main, n, was)) = asked else { return };
+                util::spawn_com("chosen", move || {
                     let fine = crate::gfx::load_picture(&p, 64).is_some();
-                    Aside::Picture(menu, p, fine, was)
+                    SEEN.lock().unwrap().push(Seen { menu, n, p, fine, was });
+                    app::post(main, app::WM_CHOSEN, 0);
                 });
             }
         }
@@ -3049,21 +3004,37 @@ pub fn perform(d: Do) {
             if let Some(p) = pick(h, tr("Einstellungen sichern", "Back up settings"), Pick::Save(n)) {
                 // as it is now: the menu could be used while the dialog was open
                 let c = app::with(|a| a.cfg.clone()).unwrap_or(c);
-                note(tr("Einen Moment …", "One moment …").into());
-                aside(2, move || {
-                    Aside::Said(match write_backup(std::path::Path::new(&p), &c, &crate::designs::pictures()) {
-                        Ok(out) if out.is_empty() => format!("{} {p}", tr("Gesichert:", "Saved:")),
-                        Ok(out) => format!("{} {p}. {} {}.", tr("Gesichert:", "Saved:"), tr("Diese Bilder gingen nicht mit:", "These pictures could not go along:"), out.join(", ")),
-                        Err(e) => format!("{} {e}", tr("Nicht gesichert:", "Not saved:")),
-                    })
+                note(match write_backup(std::path::Path::new(&p), &c, &crate::designs::pictures()) {
+                    Ok(out) if out.is_empty() => format!("{} {p}", tr("Gesichert:", "Saved:")),
+                    Ok(out) => format!("{} {p}. {} {}.", tr("Gesichert:", "Saved:"), tr("Diese Bilder gingen nicht mit:", "These pictures could not go along:"), out.join(", ")),
+                    Err(e) => format!("{} {e}", tr("Nicht gesichert:", "Not saved:")),
                 });
             }
         }
         Do::Import => {
             if let Some(p) = pick(h, tr("Einstellungen wiederherstellen", "Restore settings"), Pick::Json) {
-                // on the side: the pictures in it may be large
-                note(tr("Einen Moment …", "One moment …").into());
-                aside(2, move || read_back(&p).map_or_else(Aside::Said, |b| Aside::Back(Box::new(b))));
+                let b = match std::fs::read(&p) {
+                    Ok(b) => b,
+                    Err(e) => return note(format!("{} {e}", tr("Die Datei lässt sich nicht lesen:", "The file cannot be read:"))),
+                };
+                match read_backup(&b) {
+                    Some((mut new, whole)) => {
+                        let (pics, newer) = backup_more(&b);
+                        let missing = crate::designs::unpack_all(&mut new, pics, &crate::designs::pictures());
+                        if !keep_before(&app::with(|a| a.cfg.clone()).unwrap_or(c)) {
+                            return;
+                        }
+                        // its look may be that of the night: day or night is looked at anew
+                        app::with(|a| a.usage.phase = "?".into());
+                        set(&|c| *c = new.clone());
+                        // the page left open was one of the settings before
+                        app::with(|a| a.all_new());
+                        let part = if newer { tr(" Die Sicherung ist von einer neueren Version: Was diese hier nicht kennt, fehlt.", " The backup is from a newer version: what this one does not know is missing.") } else if whole { "" } else { tr(" Einzelne Werte wurden nicht verstanden und stehen auf der Vorgabe.", " Some values were not understood and are back to their defaults.") };
+                        let gone = if missing.is_empty() { String::new() } else { format!(" {} {}.", tr("Diese Bilder gibt es hier nicht:", "These pictures are not here:"), missing.join(", ")) };
+                        note(format!("{}{part}{gone} {}", tr("Wiederhergestellt.", "Restored."), tr(KEPT.0, KEPT.1)));
+                    }
+                    None => note(tr("Das ist keine Sicherung von Gimbo Start", "This is not a backup of Gimbo Start").into()),
+                }
             }
         }
         Do::Reset => {
@@ -3268,6 +3239,7 @@ impl App {
     fn all_new(&mut self) {
         (self.usage.page, self.usage.old_look, self.set.bar) = (0, None, 0);
         self.undo.clear();
+        self.pictures_late();
         self.fx.push(Fx::SaveUsage);
     }
     /// Nobody would notice if the program started anew now, and nothing would be lost.
@@ -3412,9 +3384,25 @@ mod tests {
         }
         assert!(backup_more(b"kein json").0.is_empty());
         // a picture looked at late: only where the one from before still is
-        let mut c = Config { picture: "a".into(), ..Default::default() };
-        assert!(c.new_picture(true, "b".into(), "a") && !c.new_picture(true, "c".into(), "a") && c.picture == "b");
-        assert!(c.new_picture(false, "k".into(), "") && c.button_picture == "k");
+        let mut a = App::new(HWND::default(), crate::cfg::Loaded { cfg: Default::default(), locked: true, fresh: false }).unwrap();
+        a.demo = true;
+        let seen = |menu, n, p: &str, was: &str| Seen { menu, n, p: p.into(), fine: p != "kaputt", was: was.into() };
+        a.pictures_asked = [1, 2];
+        a.picture_seen(seen(true, 1, "a", ""));
+        assert!(a.cfg.picture.is_empty(), "another one was chosen after it");
+        a.picture_seen(seen(true, 2, "b", ""));
+        a.picture_seen(seen(false, 1, "k", ""));
+        assert!(a.cfg.picture == "b" && a.cfg.button_picture == "k");
+        a.picture_seen(seen(true, 2, "c", ""));
+        assert_eq!(a.cfg.picture, "b");
+        a.picture_seen(seen(true, 2, "kaputt", "b"));
+        assert!(a.cfg.picture == "b" && !a.set.note.is_empty());
+        // another design meanwhile, without a picture as before
+        (a.cfg.picture, a.cfg.button_picture) = Default::default();
+        a.keep_look(true);
+        a.picture_seen(seen(true, 2, "d", ""));
+        a.picture_seen(seen(false, 1, "d", ""));
+        assert!(a.cfg.picture.is_empty() && a.cfg.button_picture.is_empty());
     }
     #[test]
     fn the_state_before_can_be_restored() {

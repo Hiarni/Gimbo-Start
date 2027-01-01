@@ -389,6 +389,8 @@ pub struct Notice {
     pub h: HWND,
     shown: bool,
     scale: f32,
+    /// when the question took the place of a message: a click just then was meant for that
+    turned: Option<std::time::Instant>,
     /// since when it asks, in seconds since Windows started
     since: Option<u64>,
     /// when it was looked at last
@@ -462,8 +464,9 @@ impl App {
     }
     fn notice_mouse(&mut self, m: u32, x: f32, y: f32) {
         let hit = self.notice_buttons().iter().position(|b| b.0.has(x, y));
+        let soon = self.notice.turned.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(1000));
         match m {
-            WM_LBUTTONDOWN => self.notice.down = hit,
+            WM_LBUTTONDOWN => self.notice.down = hit.filter(|_| !soon),
             WM_LBUTTONUP => {
                 let was = self.notice.down.take();
                 match hit.filter(|h| Some(*h) == was) {
@@ -496,12 +499,15 @@ impl App {
                 // nothing may stand before the question
                 if self.notice.failed.take().is_some() {
                     self.notice.shown = false;
+                    self.notice.turned = Some(std::time::Instant::now());
                 }
                 self.notice.since.get_or_insert(c.up);
                 self.notice.rest = n;
             }
             Step::Go(_) | Step::Missed => {
-                if s == Step::Missed {
+                if s != Step::Missed {
+                    self.notice.failed = None;
+                } else {
                     util::log("the time to shut down passed while the PC slept: left alone");
                 }
                 self.later_set(None);
@@ -730,6 +736,15 @@ mod tests {
         (a.notice.failed, a.notice.shown) = (Some((PowerDo::Sleep, "x".into())), true);
         assert!(matches!(a.later_step(on(1700)), Some(Step::Wait(_))) && a.notice.failed.is_some() && a.notice_buttons().len() == 1);
         assert!(a.later_step(on(1741)) == Some(Step::Warn(60)) && a.notice.failed.is_none() && !a.notice.shown && a.notice_buttons().len() == 3);
+        // (where "OK" was there is "now": a click at that moment was not meant for it)
+        let r = a.notice_buttons()[2].0;
+        let click = |a: &mut App| [WM_LBUTTONDOWN, WM_LBUTTONUP].iter().for_each(|m| a.notice_mouse(*m, r.x + 5.0, r.y + 5.0));
+        a.fx.clear();
+        click(&mut a);
+        assert!(a.usage.later.is_some() && a.fx.is_empty());
+        a.notice.turned = a.notice.turned.and_then(|t| t.checked_sub(std::time::Duration::from_secs(2)));
+        click(&mut a);
+        assert!(a.usage.later.is_none() && !a.fx.is_empty());
         a.usage.later = None;
         // put off again and again it stays within reach of the next start
         a.usage.later = Some(Later::new(PowerDo::Shutdown, When::In(MOST), clock()));

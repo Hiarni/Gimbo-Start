@@ -263,6 +263,8 @@ pub struct App {
     pub got_rooms: Arc<Mutex<Option<crate::scene::Kept>>>,
     /// how many checks were asked for, and when the last one is to look
     pub asked_check: Arc<AtomicU32>,
+    /// the last picture chosen for the button and for the menu
+    pub pictures_asked: [u32; 2],
     pub check_at: Option<Instant>,
     pub got_checks: Arc<Mutex<Option<(u32, Vec<crate::health::Check>)>>>,
     pub got_thumbs: Arc<Mutex<Vec<(String, Option<Img>)>>>,
@@ -375,6 +377,7 @@ impl App {
             watched: Vec::new(),
             got_rooms: Default::default(),
             asked_check: Default::default(),
+            pictures_asked: [0; 2],
             check_at: None,
             got_checks: Default::default(),
             got_thumbs: Default::default(),
@@ -2132,7 +2135,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                     }
                 });
             }
-            WM_CHOSEN => crate::settings::side_done(),
+            WM_CHOSEN => crate::settings::picture_chosen(),
             WM_REFUSED => crate::later::refused(),
             WM_TASKS => {
                 with(|a| {
