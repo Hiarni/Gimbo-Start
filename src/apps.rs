@@ -301,8 +301,12 @@ pub fn windows_pins() -> Vec<String> {
 
 /// Where a shortcut leads; the path itself for anything else.
 pub fn resolve(path: &str) -> Option<String> {
+    leads(path).map(|l| l.0)
+}
+/// The same with what the shortcut tells the program.
+pub fn leads(path: &str) -> Option<(String, String)> {
     if !path.to_ascii_lowercase().ends_with(".lnk") {
-        return Some(path.to_string());
+        return Some((path.to_string(), String::new()));
     }
     unsafe {
         let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -312,7 +316,9 @@ pub fn resolve(path: &str) -> Option<String> {
         let mut b = [0u16; 1024];
         l.GetPath(&mut b, std::ptr::null_mut(), 0).ok()?;
         let s = util::from_wide(&b);
-        (!s.is_empty()).then_some(s)
+        let mut b = [0u16; 2048];
+        let _ = l.GetArguments(&mut b);
+        (!s.is_empty()).then(|| (s, util::from_wide(&b).trim().to_string()))
     }
 }
 

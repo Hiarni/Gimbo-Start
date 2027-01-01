@@ -90,6 +90,10 @@ unsafe fn exe_of(pid: u32) -> Option<String> {
         ok.then(|| String::from_utf16_lossy(&b[..n as usize]))
     }
 }
+/// What a window calls itself: a web page as an app, or another profile of a browser.
+pub fn says(h: isize) -> Option<String> {
+    unsafe { app_id(HWND(h as *mut _)) }
+}
 unsafe fn app_id(h: HWND) -> Option<String> {
     unsafe {
         let s: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;

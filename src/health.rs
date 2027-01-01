@@ -296,8 +296,11 @@ mod tests {
             assert!(!gone(&t), "{t}");
         }
         assert!(gone("Gibt.Es.Nicht_123!App"));
-        // a real one is there
+        // a real one is there: the settings of Windows, and what else is installed
+        unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED).unwrap() };
+        assert!(!gone("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"));
         let real = apps::scan();
+        assert!(!real.0.is_empty());
         for a in real.0.iter().filter(|a| apps::is_packaged(&a.target)).take(3) {
             assert!(!gone(&a.target), "{}", a.target);
         }

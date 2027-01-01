@@ -145,6 +145,16 @@ struct Who {
     folder: bool,
     /// nothing else of the group lies in the folder of this program
     alone: bool,
+    /// the program runs all kinds of things (a script, a web page): its window alone tells nothing
+    host: bool,
+}
+/// Is it only what it is told that makes this program what was pinned?
+fn hosts(exe: &str, args: &str) -> bool {
+    const ALL: [&str; 18] = ["powershell", "pwsh", "cmd", "conhost", "wt", "windowsterminal", "python", "pythonw", "py", "pyw", "java", "javaw", "node", "wscript", "cscript", "mshta", "rundll32", "mmc"];
+    let stem = Path::new(exe).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    let args = format!(" {}", args.to_lowercase());
+    let own: &[&str] = if matches!(stem.as_str(), "firefox" | "thunderbird" | "librewolf" | "waterfox") { &[" -p ", " -profile ", " --profile "] } else { &[" --app=", " --app-id=", " --profile-directory="] };
+    args != " " && (ALL.contains(&stem.as_str()) || own.iter().any(|a| args.contains(a)))
 }
 fn who(j: &Job) -> Who {
     let mut w = Who { aumid: if crate::apps::is_packaged(&j.target) { j.target.clone() } else { j.aumid.clone() }, name: util::fold(&j.name), ..Default::default() };
@@ -171,11 +181,25 @@ fn who(j: &Job) -> Who {
         _ => {}
     }
     // what a shortcut leads to; where that does not tell, its name has to do
-    let Some(t) = crate::known::folder_of(&j.target).and_then(|d| crate::apps::resolve(&d.to_string_lossy())) else { return w };
+    let Some(t) = crate::known::folder_of(&j.target).and_then(|d| crate::apps::leads(&d.to_string_lossy())) else { return w };
+    let (mut t, args) = t;
+    if t.to_lowercase().ends_with(r"\explorer.exe") && !args.is_empty() {
+        // "explorer.exe D:\Photos", "explorer.exe shell:AppsFolder\…"
+        let to = args.trim_matches('"');
+        if let Some(a) = to.to_lowercase().strip_prefix(r"shell:appsfolder\").and_then(|a| to.get(to.len() - a.len()..)) {
+            w.aumid = a.to_string();
+            return w;
+        }
+        if !util::is_dir(Path::new(to)) {
+            (w.folder, w.title) = (true, w.name.clone());
+            return w;
+        }
+        t = to.to_string();
+    }
     let p = Path::new(&t);
     let end = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if end == "exe" {
-        w.exe = t.to_lowercase();
+        (w.exe, w.host) = (t.to_lowercase(), hosts(&t, &args));
     } else if util::is_dir(p) {
         if !util::is_remote(&t) {
             w.shown = crate::apps::item(&t).map(|i| util::fold(&crate::apps::display_name(&i))).unwrap_or_default();
@@ -199,25 +223,36 @@ fn known(jobs: &[Job]) -> Vec<Who> {
 fn home(exe: &str) -> String {
     Path::new(exe).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()
 }
-/// How surely the window belongs to it; 0: not at all, 1: only when it came after the start.
+/// Another program from the same folder: only when window and program came after the start.
+const BESIDE: u8 = 1;
+/// What runs all kinds of things: only when the window came after the start.
+const NEW: u8 = 2;
+/// From here on it also counts as open already.
+const SURE: u8 = 3;
+/// How surely the window belongs to it; 0: not at all.
 fn fits(k: &Who, w: &Window) -> u8 {
     let prog = w.icon.to_lowercase();
     let explorer = prog.ends_with(r"\explorer.exe");
     if !k.title.is_empty() {
         let same = |t: &str| !t.is_empty() && (w.key == t || w.key.strip_prefix(t).is_some_and(|r| r.starts_with([' ', '.', '\\'])) || t.chars().count() > 3 && !k.folder && w.key.contains(t));
-        return if (same(&k.title) || same(&k.shown)) && explorer == k.folder { 4 } else { 0 };
+        return if (same(&k.title) || same(&k.shown)) && explorer == k.folder { 5 } else { 0 };
     }
     // the Explorer itself: any window of it, after those that are meant to show a folder
     if k.exe.ends_with(r"\explorer.exe") {
-        return if explorer { 2 } else { 0 };
+        return if explorer { 3 } else { 0 };
     }
     if !k.aumid.is_empty() && w.icon.eq_ignore_ascii_case(&k.aumid) {
-        return 4;
+        return 5;
     }
     let mut beside = false;
     if !k.exe.is_empty() {
+        if prog == k.exe && k.host {
+            let named = k.name.chars().count() > 3 && w.key.contains(&k.name);
+            let says = !k.aumid.is_empty() && opened::says(w.h).is_some_and(|i| i.eq_ignore_ascii_case(&k.aumid));
+            return if says { 5 } else if named { SURE } else { NEW };
+        }
         if prog == k.exe {
-            return 4;
+            return 5;
         }
         // one that only starts the real one, which lies below it. One beside it may as well be another
         // program of the same maker
@@ -225,7 +260,7 @@ fn fits(k: &Who, w: &Window) -> u8 {
         let shared = [r"\windows", r"\system32", r"\syswow64", r"\program files", r"\program files (x86)", r"\programs", r"\bin"].iter().any(|s| home.ends_with(s));
         if let Some(r) = prog.strip_prefix(&home).and_then(|r| r.strip_prefix('\\')).filter(|_| !shared && home.matches('\\').count() > 1) {
             if r.contains('\\') {
-                return 3;
+                return 4;
             }
             beside = k.alone;
         }
@@ -233,11 +268,11 @@ fn fits(k: &Who, w: &Window) -> u8 {
     // what Windows hands on to an app of the same name, as with its editor
     let stem = util::fold(&Path::new(&k.exe).file_stem().unwrap_or_default().to_string_lossy());
     let is = |n: &str| !n.is_empty() && (w.name == n || w.tail == n);
-    if !explorer && (is(&k.name) || is(&stem)) { 2 } else { beside as u8 }
+    if !explorer && (is(&k.name) || is(&stem)) { SURE } else if beside { BESIDE } else { 0 }
 }
-/// The best window for each, none given twice. `least`: how sure it has to be; `free`: which may be taken.
-fn deal(who: &[(usize, &Who)], v: &[Window], least: u8, free: impl Fn(&Window) -> bool) -> Vec<(usize, usize)> {
-    let mut all: Vec<(u8, usize, usize)> = who.iter().flat_map(|(j, k)| v.iter().enumerate().map(|(i, w)| (fits(k, w), *j, i))).filter(|x| x.0 >= least && free(&v[x.2])).collect();
+/// The best window for each, none given twice. `free`: which may be taken, and how sure it is.
+fn deal(who: &[(usize, &Who)], v: &[Window], free: impl Fn(&Window, u8) -> bool) -> Vec<(usize, usize)> {
+    let mut all: Vec<(u8, usize, usize)> = who.iter().flat_map(|(j, k)| v.iter().enumerate().map(|(i, w)| (fits(k, w), *j, i))).filter(|x| x.0 > 0 && free(&v[x.2], x.0)).collect();
     // (of equals the program first in the group, and the window used last)
     all.sort_by_key(|x| (255 - x.0, x.1, x.2));
     let (mut jobs, mut wins, mut out) = (HashSet::new(), HashSet::new(), Vec::new());
@@ -255,9 +290,9 @@ fn deal(who: &[(usize, &Who)], v: &[Window], least: u8, free: impl Fn(&Window) -
 /// counts too, when there is no better window.
 fn open(all: &[Who], v: &[Window]) -> Vec<(usize, usize)> {
     let all: Vec<(usize, &Who)> = all.iter().enumerate().collect();
-    let mut out = deal(&all, v, 2, |w| proper(HWND(w.h as *mut _)));
+    let mut out = deal(&all, v, |w, n| n >= SURE && proper(HWND(w.h as *mut _)));
     let rest: Vec<(usize, &Who)> = all.into_iter().filter(|a| !out.iter().any(|o| o.0 == a.0)).collect();
-    let more = deal(&rest, v, 2, |w| !out.iter().any(|o| v[o.1].h == w.h));
+    let more = deal(&rest, v, |w, n| n >= SURE && !out.iter().any(|o| v[o.1].h == w.h));
     out.extend(more);
     out
 }
@@ -358,8 +393,6 @@ struct Seat {
     at: Option<(HWND, u32, Instant, u32)>,
     /// it is there now, and is not moved any more
     stands: bool,
-    /// it was open before: nothing else is to come
-    was: bool,
     done: bool,
 }
 /// Does the user move this window right now?
@@ -387,13 +420,13 @@ pub fn start(jobs: Vec<Job>) {
             let Some(room) = j.room else { continue };
             let at = open.iter().find(|o| o.0 == i).map(|o| (HWND(before[o.1].h as *mut _), before[o.1].pid, Instant::now(), 0));
             // (one that shows a film on the whole screen goes on doing so)
-            seats.push(Seat { room, who, stands: false, was: at.is_some(), done: at.is_some_and(|a| !proper(a.0)), at });
+            seats.push(Seat { room, who, stands: false, done: at.is_some_and(|a| !proper(a.0)), at });
         }
-        let old: HashSet<isize> = before.iter().map(|w| w.h).collect();
-        wait(seats, old, turn);
+        wait(seats, &before, turn);
     });
 }
-fn wait(mut seats: Vec<Seat>, old: HashSet<isize>, turn: u32) {
+fn wait(mut seats: Vec<Seat>, before: &[Window], turn: u32) {
+    let (old, ran): (HashSet<isize>, HashSet<u32>) = before.iter().map(|w| (w.h, w.pid)).unzip();
     let begin = Instant::now();
     while seats.iter().any(|s| !s.done) && begin.elapsed() < PATIENCE && TURN.load(Relaxed) == turn {
         // a click or a pull in a window is not to end beside it
@@ -403,7 +436,7 @@ fn wait(mut seats: Vec<Seat>, old: HashSet<isize>, turn: u32) {
             let Some((h, pid, since, n)) = s.at else { continue };
             if opened::owner(h) != pid || !unsafe { IsWindowVisible(h) }.as_bool() {
                 // only the window to sign in, or to load: the real one is still to come
-                (s.at, s.stands, s.was) = (None, false, false);
+                (s.at, s.stands) = (None, false);
                 continue;
             }
             if s.stands {
@@ -419,13 +452,12 @@ fn wait(mut seats: Vec<Seat>, old: HashSet<isize>, turn: u32) {
             } else if since.elapsed() > SETTLED {
                 s.stands = true;
             }
-            s.done = s.stands && s.was;
         }
         let empty: Vec<(usize, &Who)> = seats.iter().enumerate().filter(|s| !s.1.done && s.1.at.is_none()).map(|(i, s)| (i, &s.who)).collect();
         if !empty.is_empty() {
             let taken: HashSet<isize> = seats.iter().filter_map(|s| s.at.map(|a| a.0.0 as isize)).collect();
             let now = opened::list();
-            let found = deal(&empty, &now, 1, |w| !old.contains(&w.h) && !taken.contains(&w.h) && proper(HWND(w.h as *mut _)));
+            let found = deal(&empty, &now, |w, n| (n > BESIDE || !ran.contains(&w.pid)) && !old.contains(&w.h) && !taken.contains(&w.h) && proper(HWND(w.h as *mut _)));
             for (i, w) in found {
                 seats[i].at = Some((HWND(now[w].h as *mut _), now[w].pid, Instant::now(), 0));
             }
@@ -615,22 +647,33 @@ mod tests {
         let exe = |p: &str| Who { exe: p.to_lowercase(), alone: true, ..Default::default() };
         let w = |p: &str, t: &str| window(1, 2, t.into(), p.into(), p);
         // itself; the one it starts, which lies below it; not any other in a folder for all
-        assert_eq!(fits(&exe(r"C:\A\Editor.exe"), &w(r"c:\a\editor.EXE", "x")), 4);
-        assert_eq!(fits(&exe(r"C:\Users\x\AppData\Local\Discord\Update.exe"), &w(r"C:\Users\x\AppData\Local\Discord\app-1.0\Discord.exe", "Discord")), 3);
+        assert_eq!(fits(&exe(r"C:\A\Editor.exe"), &w(r"c:\a\editor.EXE", "x")), 5);
+        assert_eq!(fits(&exe(r"C:\Users\x\AppData\Local\Discord\Update.exe"), &w(r"C:\Users\x\AppData\Local\Discord\app-1.0\Discord.exe", "Discord")), 4);
         assert_eq!(fits(&exe(r"C:\Windows\System32\cmd.exe"), &w(r"C:\Windows\System32\notepad.exe", "x")), 0);
         assert_eq!(fits(&exe(r"C:\Windows\notepad.exe"), &w(r"C:\Windows\System32\mspaint.exe", "x")), 0);
         // one beside it only after the start, and not when that is another one of the group
         assert_eq!(fits(&exe(r"C:\P\Office\winword.exe"), &w(r"C:\P\Office\EXCEL.EXE", "Mappe1 - Excel")), 1);
         assert_eq!(fits(&Who { alone: false, ..exe(r"C:\P\Office\winword.exe") }, &w(r"C:\P\Office\EXCEL.EXE", "Mappe1 - Excel")), 0);
+        // so the other one being open does not count as this one being open
+        let office = |p: &str| [exe(&format!(r"C:\P\Office\{p}"))];
+        let v = [w(r"C:\P\Office\EXCEL.EXE", "Mappe1 - Excel")];
+        assert!(open(&office("winword.exe"), &v).is_empty() && open(&office("excel.exe"), &v) == [(0, 0)]);
+        // a script: any window of what runs it only after the start, unless the title names it
+        let ps = [Who { host: true, name: "backup".into(), ..exe(r"C:\W\powershell.exe") }];
+        let v = [w(r"C:\W\powershell.exe", "Windows PowerShell")];
+        assert!(fits(&ps[0], &v[0]) == NEW && open(&ps, &v).is_empty());
+        assert_eq!(fits(&ps[0], &w(r"C:\W\powershell.exe", "Backup läuft")), SURE);
+        assert!(hosts(r"C:\b\chrome.exe", "--profile-directory=\"Profile 1\" --app-id=x") && hosts(r"C:\b\firefox.exe", "-P Arbeit") && hosts("cmd.exe", "/k x"));
+        assert!(!hosts(r"C:\b\chrome.exe", "") && !hosts("cmd.exe", "") && !hosts(r"C:\S\steam.exe", "-silent") && !hosts(r"C:\D\Update.exe", "--processStart Discord.exe"));
         // the Explorer: any window of it, but a folder comes first
         let ex = exe(r"C:\Windows\explorer.exe");
-        assert_eq!((fits(&ex, &w(r"C:\Windows\explorer.exe", "Start – Explorer")), fits(&ex, &w(r"C:\Windows\notepad.exe", "Explorer"))), (2, 0));
+        assert_eq!((fits(&ex, &w(r"C:\Windows\explorer.exe", "Start – Explorer")), fits(&ex, &w(r"C:\Windows\notepad.exe", "Explorer"))), (3, 0));
         assert_eq!(fits(&exe(r"D:\tool.exe"), &w(r"D:\andere\b.exe", "x")), 0);
-        assert_eq!(fits(&exe(r"C:\Windows\System32\notepad.exe"), &window(1, 2, "x".into(), "Fam!App".into(), r"C:\Program Files\WindowsApps\Fam\Notepad.exe")), 2);
+        assert_eq!(fits(&exe(r"C:\Windows\System32\notepad.exe"), &window(1, 2, "x".into(), "Fam!App".into(), r"C:\Program Files\WindowsApps\Fam\Notepad.exe")), 3);
         // an app of the Store by its id, and by name where nothing else is known
         let app = Who { aumid: "Fam!App".into(), name: "rechner".into(), ..Default::default() };
-        assert_eq!(fits(&app, &window(1, 2, "Rechner".into(), "fam!app".into(), "")), 4);
-        assert_eq!(fits(&app, &window(1, 2, "Rechner".into(), r"C:\x\calc.exe".into(), r"C:\x\calc.exe")), 2);
+        assert_eq!(fits(&app, &window(1, 2, "Rechner".into(), "fam!app".into(), "")), 5);
+        assert_eq!(fits(&app, &window(1, 2, "Rechner".into(), r"C:\x\calc.exe".into(), r"C:\x\calc.exe")), 3);
         // a folder is a window of the Explorer with its name; a file is part of some title
         let dir = Who { title: "projekte".into(), folder: true, ..Default::default() };
         assert!(fits(&dir, &w(r"C:\Windows\explorer.exe", "Projekte – Explorer")) > 0 && fits(&dir, &w(r"C:\Windows\explorer.exe", "Projekte")) > 0);
@@ -646,20 +689,29 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("gimbo-start-wer-{}", std::process::id()));
             std::fs::create_dir_all(dir.join("Projekte")).unwrap();
             let job = |t: &str, n: &str| who(&Job { target: t.into(), name: n.into(), ..Default::default() });
-            let link = |to: &str| unsafe {
+            let link = |to: &str, args: &str| unsafe {
                 use windows::core::Interface;
                 let l: windows::Win32::UI::Shell::IShellLinkW = CoCreateInstance(&windows::Win32::UI::Shell::ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
                 l.SetPath(PCWSTR(util::wide(to).as_ptr())).unwrap();
+                l.SetArguments(PCWSTR(util::wide(args).as_ptr())).unwrap();
                 let p = dir.join("Steam.lnk");
                 l.cast::<IPersistFile>().unwrap().Save(PCWSTR(util::wide(&p.to_string_lossy()).as_ptr()), true).unwrap();
                 p.to_string_lossy().into_owned()
             };
-            let w = job(&link(&util::expand(r"%windir%\System32\charmap.exe")), "Zeichentabelle");
+            let w = job(&link(&util::expand(r"%windir%\System32\charmap.exe"), ""), "Zeichentabelle");
             assert!(w.exe.ends_with(r"\charmap.exe") && w.title.is_empty() && w.name == "zeichentabelle", "{w:?}");
             let tab = window(1, 2, "Steam :: Angebote - Browser".into(), r"C:\b\browser.exe".into(), r"C:\b\browser.exe");
             assert_eq!(fits(&w, &tab), 0);
-            let w = job(&link(&dir.join("Projekte").to_string_lossy()), "x");
+            let w = job(&link(&dir.join("Projekte").to_string_lossy(), ""), "x");
             assert!(w.folder && w.title == "projekte");
+            // what the Explorer or a browser is told to show
+            let ex = util::expand(r"%windir%\explorer.exe");
+            let w = job(&link(&ex, &format!("\"{}\"", dir.join("Projekte").display())), "x");
+            assert!(w.folder && w.title == "projekte" && w.exe.is_empty(), "{w:?}");
+            let w = job(&link(&ex, r"shell:AppsFolder\Fam_1!App"), "Mein Spiel");
+            assert!(w.aumid == "Fam_1!App" && w.exe.is_empty() && !w.folder, "{w:?}");
+            let w = job(&link(&util::expand(r"%windir%\System32\cmd.exe"), "/k backup"), "Backup");
+            assert!(w.host && w.exe.ends_with("cmd.exe"), "{w:?}");
             // a shortcut that leads nowhere goes by its name, not by that of its file
             let w = job(&dir.join("weg.lnk").to_string_lossy(), "Spiel");
             assert!(w.title.is_empty() && w.exe.is_empty() && w.name == "spiel", "{w:?}");
@@ -682,10 +734,10 @@ mod tests {
         let (a, b) = (Who { exe: r"c:\a\e.exe".into(), ..Default::default() }, Who { exe: r"c:\a\e.exe".into(), ..Default::default() });
         let other = Who { name: "e".into(), ..Default::default() };
         let v = [window(1, 1, "eins".into(), r"C:\a\e.exe".into(), r"C:\a\e.exe"), window(2, 1, "zwei".into(), r"C:\a\e.exe".into(), r"C:\a\e.exe")];
-        assert_eq!(deal(&[(0, &a), (1, &b)], &v, 1, |_| true), [(0, 0), (1, 1)]);
+        assert_eq!(deal(&[(0, &a), (1, &b)], &v, |_, _| true), [(0, 0), (1, 1)]);
         // the surer one first, and nothing for the third
-        assert_eq!(deal(&[(0, &other), (1, &a)], &v[..1], 1, |_| true), [(1, 0)]);
-        assert!(deal(&[(0, &a)], &v, 1, |_| false).is_empty());
+        assert_eq!(deal(&[(0, &other), (1, &a)], &v[..1], |_, _| true), [(1, 0)]);
+        assert!(deal(&[(0, &a)], &v, |_, _| false).is_empty());
     }
     /// Opens two small programs of Windows for real: only by hand, `-- --ignored live_scene`.
     #[test]
