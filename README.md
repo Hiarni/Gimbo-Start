@@ -8,7 +8,7 @@
 
 **Ein eigenes Startmenü für Windows, mit eigenem Symbol auf der Taskleiste.**
 
-Sechs Layouts · eigener Startknopf · schnelle Suche · Anheften und Gruppen · rund 1,8 MB groß · greift nicht in Windows ein
+Sechs Layouts · eigener Startknopf · schnelle Suche · Anheften und Gruppen · rund 2 MB groß · greift nicht in Windows ein
 
 ![Version](https://img.shields.io/github/v/release/Hiarni/Gimbo-Start?label=Version&color=c8963c)
 ![Windows](https://img.shields.io/badge/Windows-11-0078d4?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCcgZmlsbD0nd2hpdGUnPjxwYXRoIGQ9J00zIDNoMThhMSAxIDAgMCAxIDEgMXYxMmExIDEgMCAwIDEtMSAxaC03djJoM3YySDd2LTJoM3YtMkgzYTEgMSAwIDAgMS0xLTFWNGExIDEgMCAwIDEgMS0xem0xIDJ2MTBoMTZWNXonLz48L3N2Zz4%3D&logoColor=white)
@@ -67,6 +67,21 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 
 ![Seiten und Ordner](docs/screenshots/de/seiten.png)
 
+## Eigene Designs, am Tag und in der Nacht
+
+![Einstellungen: drei eigene Designs, darunter der Wechsel zwischen Tag und Nacht](docs/screenshots/de/eigene.png)
+
+- **Aussehen merken:** Farben, Aufbau, Symbolleiste und Startknopf unter einem Namen ablegen und mit einem Klick wieder anziehen.
+- **Weitergeben:** Jedes Design lässt sich als Datei speichern und auf einem anderen PC laden.
+- **Zwei im Wechsel:** Am Tag das eine, abends das andere, nach Uhrzeit oder zusammen mit dem hellen und dunklen Modus von Windows.
+
+## Arbeitsumgebung: alles an seinem Platz
+
+![Rechtsklick auf eine Gruppe: Arbeitsumgebung starten, daneben die Plätze für ein Fenster](docs/screenshots/de/arbeitsumgebung.png)
+
+Eine Gruppe startet auf Wunsch alle ihre Programme zusammen und stellt jedes Fenster dorthin, wo es hingehört, auch auf dem zweiten Bildschirm.
+Fenster einmal hinschieben und **Fensterplätze merken** wählen, oder jedem Programm per Rechtsklick einen festen Platz geben. Was schon offen ist, wird nur an seinen Platz gestellt. In der Suche genügt der Name der Gruppe.
+
 ## Symbolleiste ganz nach deinem Geschmack
 
 ![Fünf Symbolleisten: Akzent, Bunt, Hauch, Kacheln und eine frei zusammengestellte mit Namen](docs/screenshots/de/stile.png)
@@ -74,8 +89,11 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 - **Sechs fertige Stile** mit einem Klick: Fein, Akzent, Bunt, Hauch, Kacheln, Kreise. Farbe, Größe, Abstand und Platz der Symbole stellst du selbst ein, auf Wunsch stehen die Namen daneben.
 - **Jeder Eintrag für sich:** eigener Name, eigene Farbe und Form, dazu ein Symbol aus der Sammlung mit Suche, aus einem Bild oder von einem Programm.
 - **Reihenfolge durch Ziehen**, im Menü oder in den Einstellungen. Programme, Ordner, Webseiten, Orte von Windows und Trennlinien kommen mit einem Klick dazu.
+- **Je Seite eine eigene:** Rechtsklick auf einen Reiter, und diese Seite bekommt ihre eigene Symbolleiste. Alle anderen behalten die gemeinsame.
 
 ![Einen Eintrag der Symbolleiste gestalten: Name, Symbol aus der Sammlung, Farbe und Form](docs/screenshots/de/sammlung.png)
+
+![Dasselbe Menü mit zwei Seiten, jede mit ihrer eigenen Symbolleiste](docs/screenshots/de/seitenleiste.png)
 
 **Normal oder als Administrator:** Für jedes Programm in der Leiste legst du fest, ob es immer mit Administratorrechten startet, in den Einstellungen oder per Rechtsklick. Windows fragt dabei wie gewohnt nach. Apps, die das nicht können, starten normal.
 
@@ -104,6 +122,14 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 - **Installieren** über winget, wenn eingeschaltet.
 - **Reihenfolge der Treffer:** Programme, Einstellungen, Dateien und Websuche ordnest du selbst, auch die Zahl der Programme ist wählbar.
 
+## Später herunterfahren
+
+![Zeit wählen im Ein/Aus-Menü, der laufende Countdown und das Fenster kurz vorher](docs/screenshots/de/spaeter.png)
+
+- **In 30 Minuten oder um 23 Uhr:** Herunterfahren, Neustart, Energie sparen und Ruhezustand gehen auch später. Im Ein/Aus-Menü wählen oder in die Suche tippen: `herunterfahren in 45`, `ruhezustand um 23`.
+- **Immer zu sehen:** Die Restzeit steht im Menü. Dort lässt es sich verschieben oder abbrechen.
+- **Keine Überraschung:** Eine Minute vorher erscheint ein kleines Fenster mit Abbrechen, 30 Minuten mehr und Jetzt. Hat der PC zur gewählten Zeit geschlafen, wird nichts nachgeholt.
+
 ## Für alle bedienbar
 
 ![Menü und Einstellungen mit einem Kontrastdesign](docs/screenshots/de/kontrast.png)
@@ -119,7 +145,7 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 | **Layouts** | Schlank, Zwei Spalten, Raster, Liste und Kacheln, Suchleiste, Zentrale; alle nutzen dieselben Anheftungen |
 | **Anheften** | Per Rechtsklick oder Ziehen, auch Dateien, Ordner und Webseiten; eigenes Symbol je Anheftung, auch aus einem PNG oder JPG; Strg+Z nimmt Änderungen zurück |
 | **Im Explorer** | Rechtsklick → „An Gimbo Start anheften“ für Programme, Dateien, Ordner und Laufwerke; in den Einstellungen einzuschalten, in Windows 11 unter „Weitere Optionen anzeigen“ |
-| **Gruppen und Ordner** | Mit eigenem Namen, zuklappbar, auf Wunsch alles darin auf einmal starten |
+| **Gruppen und Ordner** | Mit eigenem Namen, zuklappbar, auf Wunsch alles darin auf einmal starten, jedes Fenster an seinem Platz |
 | **Alle Programme** | Von A bis Z mit ihren Ordnern; auf Wunsch die häufig verwendeten zuerst, neue tragen drei Tage lang einen Punkt; einzelne lassen sich ausblenden |
 | **Rechtsklick** | Einmal oder immer als Administrator starten, im Ordner zeigen, zuletzt verwendete Dateien des Programms, Eigenschaften, aus dem Startmenü löschen, deinstallieren |
 | **Suche** | Programme, Dateien, Windows-Einstellungen, Systemsteuerung und offene Fenster, verzeiht Tippfehler; rechnet, wandelt Einheiten um und startet Befehle; Dateivorschau daneben, wenn eingeschaltet |
@@ -131,9 +157,10 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 | **Beim Öffnen** | Beginnt mit der zuletzt gewählten Seite und auf Wunsch mit „Alle Programme“, wenn es zuletzt offen war |
 | **Maus** | Mittlere Taste auf dem Startknopf frei belegbar; auf Wunsch regelt das Mausrad dort die Lautstärke, und das Menü öffnet schon beim Zeigen; rechte Taste zeigt das Schnellmenü von Windows (Win+X); in Vollbildspielen bleibt das Menü auf Wunsch zu |
 | **Windows-Taskleiste** | Ausrichtung, Suche, Gruppieren, Sekunden in der Uhr und mehr an einem Ort |
-| **Ein/Aus** | Herunterfahren, neu starten, Energie sparen, Ruhezustand, sperren, abmelden; du wählst, was davon erscheint und ob vorher nachgefragt wird |
+| **Ein/Aus** | Herunterfahren, neu starten, Energie sparen, Ruhezustand, auch erst später; sperren, abmelden; du wählst, was davon erscheint und ob vorher nachgefragt wird |
 | **Einstellungen** | Mit Suchfeld und Vorschau, die jede Änderung sofort zeigt |
-| **Sicherung** | Alle Einstellungen in einer Datei sichern und zurückholen; vor jedem Zurücksetzen und Wiederherstellen hebt Gimbo Start den Stand davor auf |
+| **Sicherung** | Alle Einstellungen samt den Bildern geladener Designs in einer Datei sichern und zurückholen; vor jedem Zurücksetzen und Wiederherstellen hebt Gimbo Start den Stand davor auf |
+| **Selbsttest** | Prüft Windows-Taste, Startknopf, Start mit Windows, Anheftungen und mehr und behebt vieles mit einem Klick |
 | **Updates** | Automatisch, nur Hinweis oder aus; nur signierte Pakete |
 | **Hinweis im Menü** | Wartet eine neue Version, erscheint im Menü ein eigenes Symbol, und ein Klick darauf führt zum Update; abschaltbar |
 
@@ -143,7 +170,7 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 <td><img src="docs/screenshots/de/einstellungen.png" alt="Einstellungen mit Vorschau"></td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/de/allgemein.png" alt="Einstellungen: Autostart, Anheften im Explorer, Sicherung"></td>
+<td><img src="docs/screenshots/de/allgemein.png" alt="Einstellungen: Autostart, Anheften im Explorer, Sicherung, Selbsttest"></td>
 <td><img src="docs/screenshots/de/updates.png" alt="Einstellungen: Updates und Info"></td>
 </tr>
 <tr>
@@ -161,6 +188,12 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 </table>
 
 ![Hinweis auf eine neue Version im Menü und im Rechtsklick-Menü](docs/screenshots/de/hinweis.png)
+
+## Selbsttest
+
+![Ergebnis des Selbsttests: alles in Ordnung bis auf eine Anheftung](docs/screenshots/de/selbsttest.png)
+
+Reagiert etwas nicht wie erwartet, prüft **Allgemein → Selbsttest** in einem Zug Windows-Taste, Startknopf, Autostart, Einstellungen, Programme und Anheftungen. Was nicht stimmt, steht mit Grund da, und oft genügt ein Klick zum Beheben.
 
 ## Darauf ist Verlass
 
