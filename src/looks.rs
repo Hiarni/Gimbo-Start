@@ -137,14 +137,23 @@ pub fn most(t: &Theme, (low, high): (u8, u8)) -> f32 {
 
 /// A design in small, for choosing it.
 pub fn sample(n: usize, w: u32, h: u32) -> Option<Img> {
-    let c = design(n)?;
-    let t = Theme::menu(&c);
+    design(n).map(|c| sample_of(&c, None, w, h))
+}
+/// `pic`: the design's own picture, if it has been read.
+pub fn sample_of(c: &Config, pic: Option<&Img>, w: u32, h: u32) -> Img {
+    let t = Theme::menu(c);
     let mix = |a: u32, b: u32, k: f32| crate::gfx::hex(a).mix(crate::gfx::hex(b), k).0 & 0xFF_FFFF | 0xFF00_0000;
-    if !c.wallpaper {
+    let pic = pic.filter(|p| !c.wallpaper && p.w > 0 && p.h > 0);
+    if !c.wallpaper && pic.is_none() {
         let b = c.color2.unwrap_or(t.base.0);
-        return Some(Img::new(w, h, (0..w * h).map(|i| mix(t.base.0, b, (i / w) as f32 / h as f32)).collect()));
+        return Img::new(w, h, (0..w * h).map(|i| mix(t.base.0, b, (i / w) as f32 / h as f32)).collect());
     }
-    let v = crate::symbol::glow(w, h, 0x27507A, &[(0.15, 0.95, 0.8, 0xE8834A), (0.9, 0.15, 0.8, 0x35B3A2), (0.75, 1.0, 0.6, 0xF2C04E), (0.35, 0.1, 0.5, 0x5B7BD0)]);
+    let v = if let Some(p) = pic {
+        // filling it, as behind the menu
+        let k = (p.w as f32 / w as f32).min(p.h as f32 / h as f32);
+        let (x0, y0) = ((p.w as f32 - w as f32 * k) / 2.0, (p.h as f32 - h as f32 * k) / 2.0);
+        (0..w * h).map(|i| p.px[((y0 + ((i / w) as f32 + 0.5) * k) as u32).min(p.h - 1) as usize * p.w as usize + ((x0 + ((i % w) as f32 + 0.5) * k) as u32).min(p.w - 1) as usize] | 0xFF00_0000).collect()
+    } else { crate::symbol::glow(w, h, 0x27507A, &[(0.15, 0.95, 0.8, 0xE8834A), (0.9, 0.15, 0.8, 0x35B3A2), (0.75, 1.0, 0.6, 0xF2C04E), (0.35, 0.1, 0.5, 0x5B7BD0)]) };
     let mut i = apply(Img::new(w, h, v), c.effect);
     let k = (c.picture_strength as f32 / 100.0).min(most(&t, range(&i)));
     i.px.iter_mut().for_each(|p| *p = mix(t.base.0, *p, k));
@@ -157,7 +166,7 @@ pub fn sample(n: usize, w: u32, h: u32) -> Option<Img> {
             }
         }
     }
-    Some(Img::new(w, h, i.px))
+    Img::new(w, h, i.px)
 }
 
 /// Clear in the middle, `rgb` towards the edges; stretched over the menu.

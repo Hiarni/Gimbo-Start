@@ -87,6 +87,12 @@ pub enum Act {
     LaterMore,
     LaterOff,
     LaterNow,
+    /// an own design: put on, kept, renewed, removed
+    Wear(u32),
+    DesignMenu,
+    DesignKeep,
+    DesignOver(u32),
+    DesignDrop(u32),
     AllApps,
     /// out of the list of all programs, or back into it
     HideApp(String, bool),
@@ -217,7 +223,8 @@ pub struct App {
     pub texture_range: (u8, u8),
     pub vignette: Option<(u32, Arc<Img>)>,
     /// the look before the last design
-    pub old_look: Option<Box<Config>>,
+    /// with more than colours to bring back?
+    pub old_look: Option<(crate::designs::Look, bool)>,
     pub meter: crate::widgets::Meter,
     pub player: crate::player::Player,
     pub store: crate::winget::Store,
@@ -230,6 +237,7 @@ pub struct App {
     button: Option<Arc<Img>>,
     button_of: String,
     got_button: Coming,
+    pub got_thumbs: Arc<Mutex<Vec<(String, Option<Img>)>>>,
     asked_button: bool,
     got_user: Arc<Mutex<Option<User>>>,
     /// how often opening the menu asked for the full name, and when it was asked for last
@@ -334,6 +342,7 @@ impl App {
             button: None,
             button_of: String::new(),
             got_button: Default::default(),
+            got_thumbs: Default::default(),
             asked_button: false,
             got_user: Default::default(),
             user_tries: (0, None),
@@ -633,20 +642,28 @@ impl App {
                 }
             }
             Act::Design(n) => {
-                let new = match n {
-                    Some(n) => crate::looks::design(n).map(Box::new),
-                    None => self.old_look.take(),
-                };
-                if let Some(new) = new {
-                    // clicking through the designs keeps the look before the first; own changes count anew
-                    let ready = (0..crate::looks::designs().len()).filter_map(crate::looks::design).any(|d| { let mut x = self.cfg.clone(); x.look_like(&d); x == self.cfg });
-                    if n.is_some() && (self.old_look.is_none() || !ready) {
-                        self.old_look = Some(Box::new(self.cfg.clone()));
+                match n {
+                    Some(n) => {
+                        let Some(new) = crate::looks::design(n) else { return };
+                        self.keep_look(false);
+                        self.cfg.look_like(&new);
                     }
-                    self.cfg.look_like(&new);
-                    self.changed();
+                    None => match self.old_look.take() {
+                        Some((l, true)) => l.put(&mut self.cfg),
+                        Some((l, false)) => self.cfg.look_like(&l.config()),
+                        None => return,
+                    },
                 }
+                self.changed();
             }
+            Act::Wear(id) => self.wear(id),
+            Act::DesignMenu => {
+                let v = self.design_items();
+                self.next_choice(v, tr("Eigene Designs", "Own designs"));
+            }
+            Act::DesignKeep => self.design_keep(),
+            Act::DesignOver(id) => self.design_over(id),
+            Act::DesignDrop(id) => self.design_drop(id),
             Act::RenameGroup(g) => {
                 if let Some(p) = self.cfg.pins.get(g) {
                     self.menu.rename = Some((What::Group(g), Field::with(&p.name)));
@@ -1140,6 +1157,7 @@ fn exec(x: Fx) {
         Fx::Apply => {
             let new = with(|a| {
                 let was = a.theme;
+                a.day_now();
                 a.apply();
                 a.repaint_set();
                 was != a.theme
@@ -1924,6 +1942,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             WM_ICONS => {
                 with(|a| {
                     a.texture_came();
+                    a.thumbs_came();
                     a.button_came();
                     if let Some(u) = a.got_user.lock().unwrap().take() {
                         a.asked_user = false;
@@ -2006,12 +2025,16 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 T_THEME => {
                     let _ = KillTimer(Some(h), T_THEME);
                     with(|a| {
+                        a.day_now();
                         a.apply();
                         a.repaint_set();
                     });
                     crate::settings::redress();
                 }
-                T_UPDATE => crate::settings::update_tick(),
+                T_UPDATE => {
+                    with(|a| a.day_now());
+                    crate::settings::update_tick();
+                }
                 T_LATER => crate::later::tick(),
                 T_NATIVE => {
                     let _ = KillTimer(Some(h), T_NATIVE);
@@ -2048,10 +2071,14 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                     hook::renew();
                     peek(|a| a.bar.as_ref().map(|b| b.refresh()));
                     crate::later::tick();
+                    with(|a| a.day_now());
                 }
                 return LRESULT(1);
             }
-            WM_TIMECHANGE => crate::later::tick(),
+            WM_TIMECHANGE => {
+                crate::later::tick();
+                with(|a| a.day_now());
+            }
             WM_ENDSESSION => {
                 if w.0 != 0 {
                     // a name being typed is kept
@@ -2259,6 +2286,7 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
         a.peek.h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GimboStartPeek"), w!(""), WS_POPUP, 0, 0, 10, 10, Some(a.menu.h), None, None, None)?;
         a.notice.h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GimboStartNotice"), w!("Gimbo Start"), WS_POPUP, 0, 0, 10, 10, None, None, None, None)?;
         a.later_kept();
+        a.day_now();
         hook::OWN.store(a.menu.h.0 as isize, Relaxed);
         a.apply();
         a.bar = Some(Taskbar::start(a.look(), h, WM_CLICK));

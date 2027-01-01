@@ -1713,6 +1713,9 @@ impl App {
         if !self.cfg.power_button {
             v.push(Item::new('\u{E7E8}', tr("Ein/Aus …", "Power …"), Act::PowerMenu).line());
         }
+        if !self.cfg.designs.is_empty() {
+            v.push(Item::new('\u{E790}', tr("Eigene Designs …", "Own designs …"), Act::DesignMenu).line());
+        }
         let mut set = Item::new('\u{E713}', tr("Gimbo Start einstellen", "Gimbo Start settings"), Act::Settings(0)).line();
         set.dot = self.new_version().is_some();
         v.push(set);

@@ -1,7 +1,7 @@
 //! The settings window. Each page is a list of groups with rows; drawing them also notes what
 //! can be clicked. Every change counts at once.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -44,6 +44,8 @@ enum Txt {
     Note,
     Countdown,
     Page(u32),
+    /// the name of an own design
+    Design(u32),
     Key(usize),
     Url(usize),
     /// the name of an entry of the side bar, and the words for a sign
@@ -78,6 +80,9 @@ pub enum Do {
     Export,
     Import,
     Reset,
+    /// an own design into a file, and one out of a file
+    DesignSave(u32),
+    DesignOpen,
     OpenHome,
     Taskbar(&'static str, u32),
     AutoHide(bool),
@@ -134,6 +139,12 @@ pub struct Set {
     folds: HashSet<String>,
     /// asked to reset, waiting for a yes since then
     sure: Option<std::time::Instant>,
+    /// the own design last chosen, and the one asked about before it goes
+    pub mine: u32,
+    pub drop: Option<(u32, std::time::Instant)>,
+    /// pictures of own designs by their file, and how the designs look in small
+    pub thumbs: HashMap<String, Option<Arc<Img>>>,
+    cards: HashMap<u32, (crate::designs::Look, bool, u32, Arc<Img>)>,
     /// how many things could be clicked when the focus was set, and where it was
     ring: (usize, Rect),
     note: String,
@@ -189,6 +200,8 @@ enum Ctl {
     Texts(Vec<(Txt, String, &'static str, f32)>, Vec<(char, Act, bool)>),
     Layouts,
     Designs,
+    /// the own designs
+    Mine,
     Styles,
     Bar,
     /// ready looks of the side bar
@@ -215,7 +228,7 @@ fn row(glyph: char, label: &str, sub: &str, ctl: Ctl) -> Row {
 impl Row {
     /// Cannot be used now. (These three always can.)
     fn off(&self) -> bool {
-        self.dim && !matches!(self.ctl, Ctl::Fold(..) | Ctl::Layouts | Ctl::Designs)
+        self.dim && !matches!(self.ctl, Ctl::Fold(..) | Ctl::Layouts | Ctl::Designs | Ctl::Mine)
     }
     /// Counts only then.
     fn when(mut self, on: bool) -> Row {
@@ -507,8 +520,53 @@ impl App {
                 if self.old_look.is_some() {
                     ready.push(row('\u{E7A7}', tr("Voriges Aussehen", "Previous look"), "", Ctl::Buttons(vec![(tr("Zurückholen", "Bring back").into(), Act::Design(None), false)])));
                 }
+                let room = c.designs.len() < crate::designs::MAX;
+                let mut keep = Vec::new();
+                if room {
+                    keep.push((tr("Merken", "Keep").into(), Act::DesignKeep, false));
+                    keep.push(button(tr("Aus Datei …", "From a file …"), Do::DesignOpen));
+                }
+                let mut mine = vec![row('\u{E74E}', tr("Jetziges Aussehen merken", "Keep the present look"), if room { tr("Farben, Aufbau, Symbolleiste und Startknopf unter einem Namen", "Colours, layout, side bar and start button under a name") } else { tr("Mehr Designs gehen nicht, erst eines entfernen", "No more designs are possible, remove one first") }, Ctl::Buttons(keep))];
+                if !c.designs.is_empty() {
+                    mine.push(row(' ', "", "", Ctl::Mine).of(true));
+                }
+                if let Some(d) = self.design_open() {
+                    let sure = self.set.drop.is_some_and(|x| x.0 == d.id);
+                    mine.push(row(' ', tr("Name", "Name"), "", Ctl::Texts(vec![(Txt::Design(d.id), d.name.clone(), tr("Name des Designs", "Name of the design"), 310.0)], Vec::new())).of(true));
+                    let mut b = Vec::new();
+                    if !c.wears(&d.look) {
+                        b.push((tr("Jetziges Aussehen übernehmen", "Take over the present look").into(), Act::DesignOver(d.id), false));
+                    }
+                    b.push(button(tr("Als Datei weitergeben …", "Pass on as a file …"), Do::DesignSave(d.id)));
+                    b.push((if sure { tr("Wirklich entfernen", "Really remove") } else { tr("Entfernen", "Remove") }.into(), Act::DesignDrop(d.id), sure));
+                    mine.push(row(' ', "", "", Ctl::Buttons(b)).of(true));
+                }
+                let turns = c.day_night != DayNight::Off;
+                let any = |now: u32, set: fn(&mut Config, u32)| {
+                    let mut v: Vec<Item> = (0..crate::looks::designs().len() as u32).chain(c.designs.iter().map(|d| d.id)).map(|n| Item::new('\u{E790}', &crate::designs::design_name(c, n), Act::set(move |c| set(c, n))).check(n == now)).collect();
+                    if let Some(i) = v.get_mut(crate::looks::designs().len()) {
+                        i.sep = true;
+                    }
+                    Ctl::Choice(crate::designs::design_name(c, now), v)
+                };
+                let hours = |now: u32, (a, b): (u32, u32), set: fn(&mut Config, u32)| {
+                    let n = |m: u32| crate::widgets::time_text(m / 60, m % 60);
+                    Ctl::Choice(n(now), (a..=b).step_by(30).map(|m| Item::new('\u{E823}', &n(m), Act::set(move |c| set(c, m))).check(m == now)).collect())
+                };
+                let mut day = vec![row('\u{E706}', tr("Zwei Designs im Wechsel", "Two designs taking turns"), if c.day_night == DayNight::Windows { tr("Ist Windows hell, gilt es als Tag", "While Windows is light, it counts as day") } else { tr("Am Tag das eine, abends das andere", "One by day, the other in the evening") }, seg(c.day_night, &[(DayNight::Off, tr("Aus", "Off")), (DayNight::Hours, tr("Nach Uhrzeit", "By the hour")), (DayNight::Windows, tr("Mit Windows", "With Windows"))], |c, v| c.day_night = v))];
+                if turns {
+                    let (own, both) = (c.day.max(c.night) >= crate::designs::OWN, c.day.min(c.night) >= crate::designs::OWN);
+                    day.push(row(' ', tr("Am Tag", "By day"), tr("Von Hand Geändertes bleibt bis zum nächsten Wechsel", "What you change by hand stays until the next change"), any(c.day, |c, v| c.day = v)).of(true));
+                    day.push(row(' ', tr("In der Nacht", "At night"), if own && !both { tr("Nur die Farben wechseln. Aufbau und Startknopf wechseln mit, wenn beide eigene Designs sind.", "Only the colours change. Layout and start button change too if both are own designs.") } else { "" }, any(c.night, |c, v| c.night = v)).of(true));
+                }
+                if c.day_night == DayNight::Hours {
+                    day.push(row(' ', tr("Tag ab", "Day from"), "", hours(c.day_from, crate::designs::DAY, |c, v| c.day_from = v)).of(true));
+                    day.push(row(' ', tr("Nacht ab", "Night from"), "", hours(c.night_from, crate::designs::NIGHT, |c, v| c.night_from = v)).of(true));
+                }
                 vec![
                     (tr("Fertige Designs", "Ready designs").into(), ready),
+                    (tr("Eigene Designs", "Own designs").into(), mine),
+                    (tr("Tag und Nacht", "Day and night").into(), day),
                     (tr("Farben", "Colours").into(), look),
                     (
                         tr("Form", "Shape").into(),
@@ -751,7 +809,7 @@ impl App {
                         tr("Daten", "Data").into(),
                         vec![
                             row('\u{E74E}', tr("Einstellungen sichern", "Back up settings"), tr("Eine Datei mit allen Einstellungen und Anheftungen", "One file with all settings and pins"), Ctl::Buttons(vec![button(tr("Sichern …", "Back up …"), Do::Export), button(tr("Wiederherstellen …", "Restore …"), Do::Import)])),
-                            row('\u{E72C}', tr("Auf Anfang", "Start over"), tr("Alle Einstellungen zurücksetzen. Anheftungen, Seiten, Einträge der Symbolleiste, Ausgeblendetes und eigene Texte bleiben.", "Resets all settings. Pins, pages, entries of the side bar, hidden programs and your own texts stay."), Ctl::Buttons(vec![(if self.set.sure.is_some() { tr("Wirklich zurücksetzen", "Really reset") } else { tr("Zurücksetzen", "Reset") }.into(), act(Do::Reset), self.set.sure.is_some())])),
+                            row('\u{E72C}', tr("Auf Anfang", "Start over"), tr("Alle Einstellungen zurücksetzen. Anheftungen, Seiten, Einträge der Symbolleiste, Ausgeblendetes, eigene Designs und eigene Texte bleiben.", "Resets all settings. Pins, pages, entries of the side bar, hidden programs, own designs and your own texts stay."), Ctl::Buttons(vec![(if self.set.sure.is_some() { tr("Wirklich zurücksetzen", "Really reset") } else { tr("Zurücksetzen", "Reset") }.into(), act(Do::Reset), self.set.sure.is_some())])),
                             row('\u{E838}', tr("Ordner mit den Einstellungen", "Folder with the settings"), &home, Ctl::Buttons(vec![button(tr("Öffnen", "Open"), Do::OpenHome)])),
                         ],
                     ),
@@ -913,6 +971,7 @@ impl App {
             }
             Ctl::Layouts => layouts().into_iter().map(|(l, _, n)| one(n, self.cfg.layout == l)).collect(),
             Ctl::Designs => crate::looks::designs().into_iter().enumerate().filter_map(|(i, (n, _))| crate::looks::design(i).map(|d| one(n, self.looks_like(&d)))).collect(),
+            Ctl::Mine => self.cfg.designs.iter().map(|d| one(&d.name, self.cfg.wears(&d.look))).collect(),
             Ctl::Styles => STYLES.into_iter().map(|s| one(style_name(s), self.cfg.button_style == s)).collect(),
             Ctl::Slide(v, min, max, step, unit, _) => vec![Word { more: format!("{v}{unit}"), range: Some([*v, *min, *max, *step]), ..w("", Role::Slider, None) }],
             Ctl::Fold(n, ..) => vec![one(n, self.set.folds.contains(n))],
@@ -1171,7 +1230,7 @@ impl App {
 
     fn below(&mut self, r: &Row, w: f32) -> bool {
         let c = self.ctl_w(&r.ctl);
-        c > 0.0 && (c > (w - 70.0) * 0.66 || matches!(r.ctl, Ctl::Layouts | Ctl::Designs | Ctl::Styles | Ctl::Bar | Ctl::Rails | Ctl::Signs(..)))
+        c > 0.0 && (c > (w - 70.0) * 0.66 || matches!(r.ctl, Ctl::Layouts | Ctl::Designs | Ctl::Mine | Ctl::Styles | Ctl::Bar | Ctl::Rails | Ctl::Signs(..)))
     }
     /// How many buttons go into each line.
     fn lines(&mut self, v: &[(String, Act, bool)], w: f32) -> Vec<usize> {
@@ -1223,6 +1282,7 @@ impl App {
                 Ctl::Signs(_, _, _, v) => signs_h(v, w - 68.0),
                 Ctl::Layouts => (((w - 68.0) / 124.0).floor().max(1.0), layouts().len()).rows() * 104.0,
                 Ctl::Designs => (((w - 68.0) / 124.0).floor().max(1.0), crate::looks::designs().len()).rows() * 96.0,
+                Ctl::Mine => (((w - 68.0) / 124.0).floor().max(1.0), self.cfg.designs.len()).rows() * 96.0,
                 Ctl::Styles => (((w - 68.0) / 84.0).floor().max(1.0), STYLES.len()).rows() * 78.0,
                 Ctl::Bar => 58.0,
                 _ => 36.0,
@@ -1250,6 +1310,7 @@ impl App {
             }
             Ctl::Layouts => layouts().into_iter().for_each(|(l, ..)| add(Hot::Act(Act::set(move |c| c.layout = l)))),
             Ctl::Designs => (0..crate::looks::designs().len()).for_each(|i| add(Hot::Act(Act::Design(Some(i))))),
+            Ctl::Mine => self.cfg.designs.iter().map(|d| d.id).collect::<Vec<_>>().into_iter().for_each(|i| add(Hot::Act(Act::Wear(i)))),
             Ctl::Rails => RAILS.into_iter().for_each(|x| add(Hot::Act(rail_act(x)))),
             Ctl::Signs(i, t, _, v) => v.iter().flat_map(|g| &g.1).for_each(|c| add(Hot::Act(sign_act(*i, t, *c)))),
             Ctl::Styles => STYLES.into_iter().for_each(|s| add(Hot::Act(Act::set(move |c| c.button_style = s)))),
@@ -1468,23 +1529,25 @@ impl App {
                 for (i, (n, _)) in crate::looks::designs().into_iter().enumerate() {
                     let p = rc(at.x + (i % cols) as f32 * 124.0, at.y + (i / cols) as f32 * 96.0, 116.0, 88.0);
                     let Some(d) = crate::looks::design(i) else { continue };
-                    let on = self.looks_like(&d);
-                    let (over, _) = self.hot(p, Hot::Act(Act::Design(Some(i))), false);
-                    self.gfx.round(p, 8.0, if over || on { t.press } else { t.hover });
-                    if on {
-                        self.gfx.frame(p, 8.0, t.link, 1.8);
+                    let (on, s) = (self.looks_like(&d), self.set.samples.1.get(i).cloned());
+                    self.draw_card(p, &d, s, n, on, Act::Design(Some(i)), t);
+                }
+            }
+            Ctl::Mine => {
+                self.want_thumbs();
+                let cols = ((at.w + 8.0) / 124.0).floor().max(1.0) as usize;
+                let px = ((100.0 * self.gfx.scale) as u32, (52.0 * self.gfx.scale) as u32);
+                for (i, d) in self.cfg.designs.clone().into_iter().enumerate() {
+                    let p = rc(at.x + (i % cols) as f32 * 124.0, at.y + (i / cols) as f32 * 96.0, 116.0, 88.0);
+                    let c = d.look.config();
+                    let pic = self.set.thumbs.get(&d.look.picture).cloned().flatten();
+                    if self.set.cards.get(&d.id).is_none_or(|k| k.0 != d.look || k.1 != pic.is_some() || k.2 != px.0) {
+                        let s = Arc::new(crate::looks::sample_of(&c, pic.as_deref(), px.0, px.1));
+                        self.set.cards.insert(d.id, (d.look.clone(), pic.is_some(), px.0, s));
                     }
-                    let b = rc(p.x + 8.0, p.y + 8.0, 100.0, 52.0);
-                    let m = Theme::menu(&d);
-                    if let Some(s) = self.set.samples.1.get(i).cloned() {
-                        self.gfx.image_round(&s, b, if d.corner == Corner::Square { 0.0 } else { 5.0 }, 1.0);
-                    }
-                    self.gfx.text("Aa", rc(b.x + 10.0, b.y + 6.0, 40.0, 24.0), f(15.0).semi(), m.text, Al::L);
-                    self.gfx.round(rc(b.x + 10.0, b.y + 34.0, 44.0, 3.0), 1.5, m.text2);
-                    self.gfx.round(rc(b.x + 10.0, b.y + 41.0, 30.0, 3.0), 1.5, m.text2.a(0.7));
-                    self.gfx.dot(b.right() - 16.0, b.bottom() - 15.0, 6.0, m.accent);
-                    self.gfx.text(n, rc(p.x + 2.0, p.bottom() - 25.0, p.w - 4.0, 22.0), f(11.0), if on { t.text } else { t.text2 }, Al::C);
-                    self.focus_ring(p, 8.0, t);
+                    let s = self.set.cards.get(&d.id).map(|k| k.3.clone());
+                    let on = self.cfg.wears(&d.look);
+                    self.draw_card(p, &c, s, &d.name, on, Act::Wear(d.id), t);
                 }
             }
             Ctl::Glyphs(v) => self.draw_glyphs(v, at.x, mid, r.dim, t),
@@ -1632,6 +1695,25 @@ impl App {
         true
     }
 
+    /// A design in small: its ground, its text and its accent.
+    fn draw_card(&mut self, p: Rect, d: &Config, s: Option<Arc<Img>>, name: &str, on: bool, a: Act, t: &Theme) {
+        let (over, _) = self.hot(p, Hot::Act(a), false);
+        self.gfx.round(p, 8.0, if over || on { t.press } else { t.hover });
+        if on {
+            self.gfx.frame(p, 8.0, t.link, 1.8);
+        }
+        let b = rc(p.x + 8.0, p.y + 8.0, 100.0, 52.0);
+        let m = Theme::menu(d);
+        if let Some(s) = s {
+            self.gfx.image_round(&s, b, if d.corner == Corner::Square { 0.0 } else { 5.0 }, 1.0);
+        }
+        self.gfx.text("Aa", rc(b.x + 10.0, b.y + 6.0, 40.0, 24.0), f(15.0).semi(), m.text, Al::L);
+        self.gfx.round(rc(b.x + 10.0, b.y + 34.0, 44.0, 3.0), 1.5, m.text2);
+        self.gfx.round(rc(b.x + 10.0, b.y + 41.0, 30.0, 3.0), 1.5, m.text2.a(0.7));
+        self.gfx.dot(b.right() - 16.0, b.bottom() - 15.0, 6.0, m.accent);
+        self.gfx.text(name, rc(p.x + 2.0, p.bottom() - 25.0, p.w - 4.0, 22.0), f(11.0), if on { t.text } else { t.text2 }, Al::C);
+        self.focus_ring(p, 8.0, t);
+    }
     fn draw_glyphs(&mut self, v: Vec<(char, Act, bool)>, mut x: f32, mid: f32, dim: bool, t: &Theme) {
         for (g, a, on) in v {
             let p = rc(x + 1.0, mid - 15.0, 30.0, 30.0);
@@ -1691,6 +1773,7 @@ impl App {
                             Ctl::Choice(_, v) => v.iter().map(|x| x.label.as_str()).collect::<Vec<_>>().join(" "),
                             Ctl::Layouts => layouts().iter().map(|x| x.2).collect::<Vec<_>>().join(" "),
                             Ctl::Designs => crate::looks::designs().iter().map(|x| x.0).collect::<Vec<_>>().join(" "),
+                            Ctl::Mine => c_names(&self.cfg),
                             Ctl::Styles => STYLES.iter().map(|s| style_name(*s)).collect::<Vec<_>>().join(" "),
                             Ctl::Rails => (0..RAILS.len()).map(rail_name).collect::<Vec<_>>().join(" "),
                             _ => String::new(),
@@ -1820,6 +1903,9 @@ impl App {
         if !sure && !matches!(&h, Hot::Act(Act::Do(Do::Fold(_)))) {
             self.set.sure = None;
             self.set.note.clear();
+            if !matches!(&h, Hot::Act(Act::DesignDrop(_))) {
+                self.set.drop = None;
+            }
         }
         match h {
             Hot::Act(a) => {
@@ -1956,6 +2042,13 @@ impl App {
                     p.name = s;
                 }
                 self.keep_quiet();
+            }
+            Txt::Design(id) => {
+                let s = if s.trim().is_empty() { self.set.before.clone() } else { s };
+                if let Some(d) = self.cfg.designs.iter_mut().find(|d| d.id == id) {
+                    d.name = s;
+                }
+                self.cfg.tidy_designs();
             }
             Txt::Key(i) | Txt::Url(i) => {
                 if let Some(b) = self.cfg.bangs.get_mut(i) {
@@ -2167,6 +2260,19 @@ impl App {
     fn moved_away(&self) -> bool {
         let twice = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
         self.set.opened.is_some_and(|o| o.elapsed().as_millis() <= twice as u128)
+    }
+    /// Says something at the top of the page.
+    pub fn set_note(&mut self, s: &str) {
+        self.set.note = s.into();
+        self.set.at = 0.0;
+        self.repaint_set();
+    }
+    /// A design just kept: its name is there to be typed over.
+    pub fn name_design(&mut self, id: u32) {
+        self.set.mine = id;
+        if let Some(n) = self.cfg.design(id).map(|d| d.name.clone()) {
+            self.begin_edit(Txt::Design(id), &n);
+        }
     }
     pub fn open_entry(&mut self, i: usize) {
         // among the hits of the search there is no room for it: on its own page
@@ -2762,11 +2868,44 @@ pub fn perform(d: Do) {
                     app::with(|a| a.set.sure = None);
                     return;
                 }
-                set(&|c| *c = Config { pins: std::mem::take(&mut c.pins), side: std::mem::take(&mut c.side), pages: std::mem::take(&mut c.pages), note: std::mem::take(&mut c.note), countdown: std::mem::take(&mut c.countdown), bangs: std::mem::take(&mut c.bangs), hotkeys: std::mem::take(&mut c.hotkeys), hidden: std::mem::take(&mut c.hidden), first_done: true, ..Default::default() });
+                set(&|c| *c = Config { pins: std::mem::take(&mut c.pins), side: std::mem::take(&mut c.side), pages: std::mem::take(&mut c.pages), note: std::mem::take(&mut c.note), countdown: std::mem::take(&mut c.countdown), bangs: std::mem::take(&mut c.bangs), hotkeys: std::mem::take(&mut c.hotkeys), hidden: std::mem::take(&mut c.hidden), designs: std::mem::take(&mut c.designs), first_done: true, ..Default::default() });
                 app::with(|a| a.set.sure = None);
                 note(format!("{} {}", tr("Alle Einstellungen stehen wieder am Anfang.", "All settings are back to the start."), tr(KEPT.0, KEPT.1)));
             }
             app::with(|a| a.repaint_set());
+        }
+        Do::DesignSave(id) => {
+            let Some(name) = c.design(id).map(|d| d.name.clone()) else { return };
+            let file: String = name.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) { '-' } else { c }).collect();
+            if let Some(p) = pick(h, tr("Design weitergeben", "Pass on a design"), Pick::Save(format!("Gimbo-Start-Design {}.json", file.trim_end_matches(['.', ' '])))) {
+                // renamed or changed meanwhile: as it is now
+                let Some(d) = app::with(|a| a.cfg.design(id).cloned()).flatten() else { return };
+                note(match crate::designs::write(&d, std::path::Path::new(&p)) {
+                    Ok(()) => format!("{} {p}", tr("Gespeichert, mit allen Bildern:", "Saved, with all its pictures:")),
+                    Err(e) => format!("{} {e}", tr("Nicht gespeichert:", "Not saved:")),
+                });
+            }
+        }
+        Do::DesignOpen => {
+            if let Some(p) = pick(h, tr("Design aus einer Datei", "Design from a file"), Pick::Json) {
+                match crate::designs::read(std::path::Path::new(&p), &util::home_dir().join("Bilder")) {
+                    Ok((name, look, whole)) => {
+                        let id = app::with(|a| {
+                            let id = a.cfg.keep_design(&name, look)?;
+                            a.changed();
+                            a.wear(id);
+                            a.set.mine = id;
+                            Some(id)
+                        });
+                        note(match (id.flatten(), whole) {
+                            (None, _) => tr("Mehr Designs gehen nicht, erst eines entfernen", "No more designs are possible, remove one first").into(),
+                            (_, true) => tr("Design geladen und angezogen. „Voriges Aussehen“ holt das alte zurück.", "Design loaded and put on. “Previous look” brings back the old one.").into(),
+                            _ => tr("Design geladen. Ein Teil davon wurde nicht verstanden und steht auf der Vorgabe.", "Design loaded. A part of it was not understood and is as by default.").to_string(),
+                        });
+                    }
+                    Err(e) => note(e),
+                }
+            }
         }
         Do::OpenHome => {
             let _ = std::fs::create_dir_all(util::home_dir());
@@ -2821,6 +2960,9 @@ pub fn perform(d: Do) {
     }
 }
 
+fn c_names(c: &Config) -> String {
+    c.designs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(" ")
+}
 fn write_backup(p: &std::path::Path, c: &Config) -> Result<(), String> {
     let b = serde_json::to_vec_pretty(&serde_json::json!({ "app": crate::cfg::KEEP, "version": env!("CARGO_PKG_VERSION"), "config": c })).map_err(|e| e.to_string())?;
     util::write_safe(p, &b).map_err(|e| e.to_string())

@@ -715,6 +715,31 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
             }
         }
 
+        // own designs, and two that take turns
+        if want("eigene") {
+            use crate::designs::Look;
+            let mut a = fresh()?;
+            a.cfg.pins[0].items.truncate(12);
+            a.cfg.rows = 9;
+            let plain = a.cfg.clone();
+            for (n, ready, l, s) in [(tr("Arbeit", "Work"), 8, Layout::Columns, Style::Tiles), (tr("Abend", "Evening"), 5, Layout::Slim, Style::Spark), (tr("Spielen", "Gaming"), 7, Layout::Grid, Style::Hex)] {
+                let mut c = plain.clone();
+                c.look_like(&crate::looks::design(ready).ok_or("design")?);
+                (c.layout, c.button_style, c.mode) = (l, s, if ready == 8 { Mode::Light } else { Mode::Dark });
+                a.cfg.keep_design(n, Look::of(&c));
+            }
+            let ids: Vec<u32> = a.cfg.designs.iter().map(|d| d.id).collect();
+            (a.cfg.day_night, a.cfg.day, a.cfg.night) = (DayNight::Hours, ids[0], ids[1]);
+            a.cfg.designs[0].look.clone().put(&mut a.cfg);
+            a.mtheme = ui::Theme::menu(&a.cfg);
+            a.theme = ui::Theme::from(&a.cfg);
+            a.picture_of_page(1, 1064.0, 721.0, Z).ok_or("page")?;
+            a.scroll_to(&format!("{}: {}", tr("Jetziges Aussehen merken", "Keep the present look"), tr("Merken", "Keep"))).ok_or("row")?;
+            let mut s = a.picture_again().ok_or("page")?;
+            let (w, h) = (s.w as u32, s.h as u32);
+            save_png(&name("eigene"), w, h, s.px()).map_err(|e| e.to_string())?;
+        }
+
         // with one of the contrast themes of Windows
         if want("kontrast") {
             ui::CONTRAST.store(2, std::sync::atomic::Ordering::Relaxed);

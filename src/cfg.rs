@@ -23,6 +23,7 @@ choice!(Layout { Slim, Columns, Grid, Tiles, Compact, Hub } Slim);
 choice!(Effect { Plain, Blur, Vignette, Gray, Dim } Plain);
 choice!(Widget { Clock, System, Battery, Music, Drives, Calendar, Countdown, Note } Clock);
 choice!(When { Never, Morning, Work, Evening, Night, Weekend } Never);
+choice!(DayNight { Off, Hours, Windows } Off);
 choice!(Mode { Auto, Light, Warm, Dark } Auto);
 choice!(Glass { Acrylic, Clear, Solid } Acrylic);
 choice!(Place { Auto, Left, Center, Screen } Auto);
@@ -179,6 +180,13 @@ pub struct Config {
     /// own colour of the text, as far as it can be read
     pub ink: Option<u32>,
     pub corner: Corner,
+    /// own looks, and two (own or ready) that take turns; the hours in minutes of the day
+    pub designs: Vec<crate::designs::Design>,
+    pub day_night: DayNight,
+    pub day: u32,
+    pub night: u32,
+    pub day_from: u32,
+    pub night_from: u32,
     pub scale: u32,
     pub icon: u32,
     pub rows: u32,
@@ -299,6 +307,12 @@ impl Default for Config {
             color2: None,
             ink: None,
             corner: Corner::Round,
+            designs: Vec::new(),
+            day_night: DayNight::Off,
+            day: 8,
+            night: 9,
+            day_from: 7 * 60,
+            night_from: 19 * 60,
             scale: 100,
             icon: 24,
             rows: 12,
@@ -397,6 +411,7 @@ impl Config {
         self.find_order.retain(|p| !seen.contains(p) && { seen.push(*p); true });
         self.find_order.extend(Part::ALL.iter().filter(|p| !seen.contains(p)));
         self.power_hide.retain(|p| *p != PowerDo::Menu);
+        self.tidy_designs();
         self.hidden.retain(|t| !t.is_empty());
         let mut ids = Vec::new();
         self.pages.retain(|p| p.id != 0 && !ids.contains(&p.id) && ids.len() < MAX_PAGES && { ids.push(p.id); true });
@@ -849,6 +864,8 @@ pub struct Usage {
     pub all: bool,
     /// shutting down and the like at a later time
     pub later: Option<crate::later::Later>,
+    /// which of two designs was put on last, and for day or night
+    pub phase: String,
     /// could not be read: not to be overwritten
     #[serde(skip)]
     pub locked: bool,

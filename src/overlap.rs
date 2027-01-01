@@ -327,6 +327,13 @@ mod tests {
             a.cfg.add_page("Ein ziemlich langer Name");
             a.cfg.widgets = Widget::ALL.to_vec();
             a.new_version_there();
+            (a.cfg.day_night, a.cfg.day) = (DayNight::Hours, crate::designs::OWN);
+            for n in ["Ein Design mit einem langen Namen, der nicht passt", "Zwei"] {
+                a.cfg.keep_design(n, crate::designs::Look::of(&a.cfg));
+            }
+            a.cfg.row_gap = 3;
+            (a.set.mine, a.set.drop) = (crate::designs::OWN, Some((crate::designs::OWN, std::time::Instant::now())));
+            a.old_look = Some((Default::default(), true));
             let last = a.cfg.side.len() - 1;
             for page in 0..12 {
                 // the last ones are what the search finds
@@ -345,8 +352,9 @@ mod tests {
                         a.draw_set(&s);
                         let what = format!("{w} {page} {open:?} {}", a.set.at);
                         out.extend(a.gfx.marks.borrow().clashes().into_iter().map(|c| format!("{what}: {c}")));
-                        // only the headline of a version may be shortened, it opens to its full text
-                        out.extend(a.gfx.marks.borrow().cut.iter().filter(|_| page != 8).map(|c| format!("{what}: cut {c}")));
+                        // only the headline of a version may be shortened, it opens to its full text; and an
+                        // own design's name on its card, which stands whole in the field below
+                        out.extend(a.gfx.marks.borrow().cut.iter().filter(|c| page != 8 && !(page == 1 && c.contains("Ein Design mit einem") && c.contains(" in 112x"))).map(|c| format!("{what}: cut {c}")));
                         let max = (a.set.full - h).max(0.0);
                         if a.set.at >= max {
                             break;

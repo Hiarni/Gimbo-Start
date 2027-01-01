@@ -182,32 +182,8 @@ pub fn is_signed(notes: &str, name: &str, sha256: &str, key: &str) -> bool {
     let Some(sig) = notes.lines().find_map(|l| l.trim().strip_prefix(name).and_then(|r| r.strip_prefix(' ')).map(str::trim)) else {
         return false;
     };
-    let (Some(sig), Some(spki)) = (b64(sig), b64(key)) else { return false };
+    let (Some(sig), Some(spki)) = (util::from_b64(sig), util::from_b64(key)) else { return false };
     verify_p256(&spki, format!("{name}\n{}", sha256.to_ascii_lowercase()).as_bytes(), &sig)
-}
-
-fn b64(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut acc = 0u32;
-    let mut bits = 0;
-    for c in s.bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            _ => return None,
-        } as u32;
-        acc = acc << 6 | v;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
-    }
-    Some(out)
 }
 
 /// None when Windows could not do it (never a wrong one).

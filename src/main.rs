@@ -4,6 +4,7 @@
 mod app;
 mod apps;
 mod cfg;
+mod designs;
 mod early;
 mod gfx;
 mod hook;
