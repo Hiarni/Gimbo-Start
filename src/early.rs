@@ -90,6 +90,16 @@ fn sync(name: &str, on: bool, exe: &str) -> windows::core::Result<()> {
     }
     Ok(())
 }
+/// Is the task there, for this copy of the program?
+pub fn there() -> bool {
+    let task = || unsafe {
+        let s: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_ALL)?;
+        let no = VARIANT::default();
+        s.Connect(&no, &no, &no, &no)?;
+        s.GetFolder(&BSTR::from("\\"))?.GetTask(&BSTR::from(name()))?.Xml()
+    };
+    task().is_ok_and(|x| todo(true, Some(&x.to_string()), &util::exe_path().to_string_lossy(), util::unix_now()) == Todo::Nothing)
+}
 /// Makes the task fit the switch "Start with Windows". On its own thread: the service may be slow.
 pub fn fit() {
     if std::env::var_os("GIMBO_START_HOME").is_some() || cfg!(test) {

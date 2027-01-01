@@ -7,6 +7,7 @@ mod cfg;
 mod designs;
 mod early;
 mod gfx;
+mod health;
 mod hook;
 mod icons;
 mod keys;

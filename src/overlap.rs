@@ -337,6 +337,7 @@ mod tests {
             let last = a.cfg.side.len() - 1;
             let own = a.cfg.pages[0].id;
             a.cfg.pages[0].side = Some(a.cfg.side[..2].to_vec());
+            a.set.checks = Some(crate::health::every());
             for page in 0..12 {
                 // the last ones are what the search finds
                 a.set.find = if page > 8 { ["a", "menü menu", "symbol icon"][page - 9] } else { "" }.into();

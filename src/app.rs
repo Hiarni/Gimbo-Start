@@ -50,6 +50,7 @@ pub const WM_SAY: u32 = WM_APP + 14;
 /// a shortcut was deleted
 pub const WM_GONE: u32 = WM_APP + 15;
 pub const WM_SCENE: u32 = WM_APP + 16;
+pub const WM_CHECKS: u32 = WM_APP + 17;
 
 const T_SAVE: usize = 1;
 const T_SCAN: usize = 2;
@@ -216,7 +217,7 @@ pub struct App {
     pub apps: Vec<apps::App>,
     pub ready: bool,
     /// the list was read since the start (not only the one of the last time)
-    listed: bool,
+    pub listed: bool,
     pub tasks: Vec<search::Task>,
     /// open when the last letter was typed
     pub windows: Vec<crate::opened::Window>,
@@ -251,6 +252,7 @@ pub struct App {
     button_of: String,
     got_button: Coming,
     pub got_rooms: Arc<Mutex<Option<crate::scene::Kept>>>,
+    pub got_checks: Arc<Mutex<Option<Vec<crate::health::Check>>>>,
     pub got_thumbs: Arc<Mutex<Vec<(String, Option<Img>)>>>,
     asked_button: bool,
     got_user: Arc<Mutex<Option<User>>>,
@@ -357,6 +359,7 @@ impl App {
             button_of: String::new(),
             got_button: Default::default(),
             got_rooms: Default::default(),
+            got_checks: Default::default(),
             got_thumbs: Default::default(),
             asked_button: false,
             got_user: Default::default(),
@@ -2023,6 +2026,9 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 with(|a| a.more_files());
             }
             WM_PEEK => crate::peek::came(w.0 == 1),
+            WM_CHECKS => {
+                with(|a| a.checks_came());
+            }
             WM_SCENE => {
                 with(|a| a.rooms_came());
             }
@@ -3719,6 +3725,56 @@ mod tests {
             a.do_act(Act::Undo);
             assert!(a.cfg.own_bar(work) && a.bar().iter().all(|s| s.target != "C:\\werkzeug.exe"));
         }
+    }
+    #[test]
+    fn the_check_puts_things_right() {
+        use crate::health::{Check, Entry, Key, Saves, State, every};
+        let mut a = demo(3);
+        let line = |a: &App, c: Check| a.check_line(&c);
+        for de in [true, false] {
+            util::set_german(de);
+            for c in every() {
+                let l = line(&a, c.clone());
+                assert!(!l.title.is_empty() && !l.sub.is_empty(), "{c:?}");
+                // what is off by choice, or wrong and ours to change, offers the way out
+                assert!(l.state != State::Good || l.mend.is_none(), "{c:?}");
+            }
+        }
+        util::set_german(std::env::var_os("GIMBO_START_ENGLISH").is_none());
+        let mend = |a: &mut App, c: Check| {
+            let m = a.check_line(&c).mend.unwrap().1;
+            a.do_act(m);
+        };
+        (a.cfg.win_key, a.cfg.button) = (false, false);
+        mend(&mut a, Check::Key(Key::Off));
+        mend(&mut a, Check::Button(None));
+        assert!(a.cfg.win_key && a.cfg.button);
+        // pins that lead nowhere: out of the groups, their folders and every side bar, and back again
+        a.cfg.side.push(crate::cfg::Side { target: "DEMO!1".into(), ..Default::default() });
+        a.cfg.folders = vec!["C:\\weg".into(), "C:\\da".into()];
+        a.kept = keep_of(&a.cfg);
+        let (pins, side) = (a.cfg.pins.clone(), a.cfg.side.len());
+        mend(&mut a, Check::Pins(vec!["demo!1".into()]));
+        assert!(!a.cfg.is_pinned("demo!1") && a.cfg.is_pinned("demo!2") && a.cfg.side.len() == side - 1);
+        a.do_act(Act::Undo);
+        assert!(a.cfg.pins == pins && a.cfg.side.len() == side);
+        mend(&mut a, Check::Folders(Some(vec!["C:\\weg".into()])));
+        assert_eq!(a.cfg.folders, ["C:\\da"]);
+        // the sum of it
+        let sum = |a: &mut App, v: Vec<Check>| {
+            a.set.checks = Some(v);
+            a.check_sum()
+        };
+        let good = sum(&mut a, vec![Check::Saves(Saves::Good), Check::Explorer(Entry::Off), Check::Key(Key::Renewed)]);
+        let one = sum(&mut a, vec![Check::Saves(Saves::Locked), Check::Key(Key::Good)]);
+        let two = sum(&mut a, vec![Check::Saves(Saves::Locked), Check::Key(Key::Deaf)]);
+        assert!(good != one && one != two && two.starts_with('2'));
+        // while it runs nothing old is shown as the answer, and the answer ends it
+        a.examine(0);
+        assert!(a.set.checking && a.check_sum() != two);
+        *a.got_checks.lock().unwrap() = Some(Vec::new());
+        a.checks_came();
+        assert!(!a.set.checking && a.set.checks.as_ref().is_some_and(|v| v.is_empty()));
     }
     #[test]
     fn a_group_as_a_place_to_work() {

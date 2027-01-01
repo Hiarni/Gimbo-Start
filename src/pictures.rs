@@ -839,6 +839,22 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
             save_png(&name(&format!("einstellungen-{}", i + 1)), w, h, s.px()).map_err(|e| e.to_string())?;
         }
 
+        // what the check in the settings says
+        if want("selbsttest") {
+            use crate::health::{Check, Entry, Key, Saves};
+            let mut a = fresh()?;
+            a.theme = ui::Theme::from(&a.cfg);
+            let old = a.cfg.pins[0].items[6].target.clone();
+            a.set.checks = Some(vec![Check::Key(Key::Good), Check::Button(Some((2, 2))), Check::Start(crate::settings::Auto::On, true), Check::Saves(Saves::Good), Check::Programs(214, true), Check::Pins(vec![old]), Check::Folders(Some(Vec::new())), Check::Explorer(Entry::Off), Check::Glass(true, true)]);
+            let (w, h) = (1064.0, 760.0);
+            let mut s = a.picture_of_page(7, w, h, Z).ok_or("page")?;
+            // (down to the end, without the group below)
+            a.set.at = (a.set.full - h - 96.0).max(0.0);
+            a.draw_set(&s);
+            let (w, h) = (s.w as u32, s.h as u32);
+            save_png(&name("selbsttest"), w, h, s.px()).map_err(|e| e.to_string())?;
+        }
+
         // the symbols of the start button in their three states
         if want("symbole") {
         let mut a = fresh()?;

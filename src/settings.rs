@@ -84,6 +84,10 @@ pub enum Do {
     DesignSave(u32),
     DesignOpen,
     OpenHome,
+    /// the check of everything, and putting right what its nth line says
+    Examine,
+    Mend(usize),
+    FindBars,
     Taskbar(&'static str, u32),
     AutoHide(bool),
     Check,
@@ -176,6 +180,9 @@ pub struct Set {
     /// an entry to bring into view; -1: where new ones are added
     seek: Option<i32>,
     carry: Option<Carry>,
+    /// what the check found, and whether one is running
+    pub checks: Option<Vec<crate::health::Check>>,
+    pub checking: bool,
 }
 /// An entry of the side bar on its way to another place.
 #[derive(Clone, Copy)]
@@ -223,9 +230,11 @@ struct Row {
     ctl: Ctl,
     indent: bool,
     dim: bool,
+    /// the sign in the colour for: this is fine, this is not
+    tint: Option<bool>,
 }
 fn row(glyph: char, label: &str, sub: &str, ctl: Ctl) -> Row {
-    Row { glyph, icon: String::new(), side: None, label: label.into(), sub: sub.into(), ctl, indent: false, dim: false }
+    Row { glyph, icon: String::new(), side: None, label: label.into(), sub: sub.into(), ctl, indent: false, dim: false, tint: None }
 }
 impl Row {
     /// Cannot be used now. (These three always can.)
@@ -338,10 +347,25 @@ const ADV: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Auto {
+    On,
+    Off,
+    /// switched off in the Task Manager
+    Denied,
+    /// another copy of the program starts
+    Elsewhere,
+}
+pub fn autostart_how() -> Auto {
+    match util::reg_str(HKEY_CURRENT_USER, RUN, "GimboStart") {
+        None => Auto::Off,
+        Some(_) if util::reg_binary(HKEY_CURRENT_USER, APPROVED, "GimboStart").is_some_and(|b| b.first().is_some_and(|x| x & 1 == 1)) => Auto::Denied,
+        Some(s) if s.to_lowercase().contains(&util::exe_path().to_string_lossy().to_lowercase()) => Auto::On,
+        Some(_) => Auto::Elsewhere,
+    }
+}
 pub fn autostart() -> bool {
-    util::reg_str(HKEY_CURRENT_USER, RUN, "GimboStart").is_some_and(|s| s.to_lowercase().contains(&util::exe_path().to_string_lossy().to_lowercase()))
-        // switched off in the Task Manager
-        && !util::reg_binary(HKEY_CURRENT_USER, APPROVED, "GimboStart").is_some_and(|b| b.first().is_some_and(|x| x & 1 == 1))
+    autostart_how() == Auto::On
 }
 pub fn set_autostart(on: bool) -> bool {
     if on {
@@ -819,6 +843,19 @@ impl App {
             7 => {
                 let auto = autostart();
                 let sm = crate::shellmenu::on();
+                let mut test = vec![row('\u{E9D9}', tr("Funktioniert alles?", "Does everything work?"), &self.check_sum(), Ctl::Buttons(if self.set.checking { Vec::new() } else { vec![button(if self.set.checks.is_some() { tr("Noch einmal", "Once more") } else { tr("Jetzt prüfen", "Check now") }, Do::Examine)] }))];
+                for (i, k) in self.set.checks.iter().flatten().enumerate() {
+                    use crate::health::State;
+                    let l = self.check_line(k);
+                    let g = match l.state {
+                        State::Good => '\u{E73E}',
+                        State::Off => '\u{E738}',
+                        State::Bad => '\u{E7BA}',
+                    };
+                    let mut r = row(g, l.title, &l.sub, l.mend.map_or(Ctl::None, |(n, _)| Ctl::Buttons(vec![(n.into(), act(Do::Mend(i)), l.state == State::Bad)])));
+                    r.tint = (l.state != State::Off).then_some(l.state == State::Good);
+                    test.push(r);
+                }
                 vec![
                     (
                         "Start".into(),
@@ -836,6 +873,7 @@ impl App {
                             row('\u{E838}', tr("Ordner mit den Einstellungen", "Folder with the settings"), &home, Ctl::Buttons(vec![button(tr("Öffnen", "Open"), Do::OpenHome)])),
                         ],
                     ),
+                    (tr("Selbsttest", "Self-test").into(), test),
                     (tr("Beenden", "Quit").into(), vec![row('\u{F3B1}', tr("Gimbo Start beenden", "Quit Gimbo Start"), tr("Startknopf und Windows-Taste gehören danach wieder Windows", "Start button and Windows key then belong to Windows again"), Ctl::Buttons(vec![button(tr("Beenden", "Quit"), Do::Quit)]))]),
                 ]
             }
@@ -1415,7 +1453,11 @@ impl App {
             let ir = rc(b.x + 14.0, if below { y - 6.0 } else { b.y }, 26.0, if below { 32.0 } else { b.h });
             match r.side.and_then(|i| self.cfg.bar(self.set.bar).get(i)).filter(|s| !s.is_line()).cloned() {
                 Some(s) => self.draw_side(&s, rc(b.x + 9.0, b.y + (b.h - 32.0) / 2.0, 36.0, 32.0), 20.0, 1.0, t),
-                None if r.icon.is_empty() => self.gfx.glyph(r.glyph, ir, 16.0, ink2),
+                None if r.icon.is_empty() => self.gfx.glyph(r.glyph, ir, 16.0, match r.tint {
+                    Some(true) => t.link,
+                    Some(false) => t.danger,
+                    None => ink2,
+                }),
                 None => self.draw_icon(&r.icon, ir, 18.0, t),
             }
         }
@@ -2936,6 +2978,20 @@ pub fn perform(d: Do) {
         Do::OpenHome => {
             let _ = std::fs::create_dir_all(util::home_dir());
             crate::launch::go(Go::Open(util::home_dir().to_string_lossy().into_owned()));
+        }
+        Do::Examine => {
+            app::with(|a| a.examine(0));
+        }
+        Do::Mend(i) => {
+            app::with(|a| {
+                if let Some((_, x)) = a.set.checks.as_ref().and_then(|v| v.get(i)).and_then(|k| a.check_line(k).mend) {
+                    a.do_act(x);
+                }
+            });
+            app::with(|a| a.examine(900));
+        }
+        Do::FindBars => {
+            app::with(|a| if let Some(b) = &a.bar { b.refresh() });
         }
         Do::Taskbar(n, v) => {
             let (k, name, _) = tb(n);

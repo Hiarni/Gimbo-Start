@@ -20,6 +20,11 @@ use crate::util;
 
 /// Marks our own keystrokes, so the hook lets them pass.
 pub const MAGIC: usize = 0x4742_5354;
+/// Marks a keystroke that only asks whether the hook hears anything.
+const ASKED: usize = MAGIC + 1;
+static HEARS: AtomicBool = AtomicBool::new(false);
+/// our hot keys for the Windows key are on
+static HOT_ON: AtomicBool = AtomicBool::new(false);
 
 static MAIN: AtomicIsize = AtomicIsize::new(0);
 /// our menu
@@ -111,6 +116,32 @@ thread_local!(static KEYS: std::cell::RefCell<Keys> = Default::default());
 fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, time: 0, dwExtraInfo: MAGIC } } }
 }
+/// Does a key really get here? Waits for the answer a moment, so not on the thread of a window.
+pub fn hears() -> bool {
+    HEARS.store(false, Relaxed);
+    let v = [false, true].map(|up| {
+        let mut i = key(NOTHING, up);
+        i.Anonymous.ki.dwExtraInfo = ASKED;
+        i
+    });
+    unsafe { SendInput(&v, size_of::<INPUT>() as i32) };
+    (0..50).any(|_| {
+        let h = HEARS.load(Relaxed);
+        if !h {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h
+    })
+}
+/// Could the hot keys for the Windows key be had? Another program may have taken them for good.
+pub fn free() -> bool {
+    HOT_ON.load(Relaxed)
+        || unsafe {
+            let ok = RegisterHotKey(None, 99, MOD_WIN, VK_LWIN.0 as u32).is_ok();
+            let _ = UnregisterHotKey(None, 99);
+            ok
+        }
+}
 pub fn send(keys: &[(VIRTUAL_KEY, bool)]) -> bool {
     let v: Vec<INPUT> = keys.iter().map(|(k, up)| key(*k, *up)).collect();
     unsafe { SendInput(&v, size_of::<INPUT>() as i32) as usize == v.len() }
@@ -122,6 +153,10 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         if code == HC_ACTION as i32 {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
+            if k.dwExtraInfo == ASKED {
+                HEARS.store(true, Relaxed);
+                return CallNextHookEx(None, code, w, l);
+            }
             let ear = listening();
             // (the trial build hears only what it would hear over a program with more rights)
             let heard = if cfg!(feature = "deaf") { k.vkCode != NOTHING.0 as u32 && (ear || GetForegroundWindow().0 as isize == OWN.load(Relaxed)) } else { k.dwExtraInfo != MAGIC };
@@ -399,6 +434,7 @@ fn hot(front: HWND) {
         }
     }
     HOT.set((on, all));
+    HOT_ON.store(on && all, Relaxed);
 }
 #[derive(Clone, Copy)]
 enum What {
@@ -923,6 +959,20 @@ mod tests {
         assert!(!anew(26078, 25891, 26094) && !anew(25891, 25891, 26094));
         // the message of the same press comes after the hot key told of it
         assert!(!anew(24797, 24000, 24812));
+    }
+    /// Sends a key nobody uses: only by hand, `-- --ignored live_hears`.
+    #[test]
+    #[ignore]
+    fn live_hears() {
+        assert!(!hears());
+        start(HWND::default(), 0, 0);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let t = std::time::Instant::now();
+        assert!(hears());
+        println!("heard after {:?}, free {}", t.elapsed(), free());
+        stop();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!hears());
     }
     #[test]
     fn the_taskbar_keeps_the_hot_keys() {

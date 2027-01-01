@@ -31,6 +31,16 @@ fn command() -> String {
 pub fn on() -> bool {
     util::reg_str(HKEY_CURRENT_USER, &format!(r"{}\command", PLACES[0]), "").is_some_and(|s| s.eq_ignore_ascii_case(&command()))
 }
+pub fn state() -> crate::health::Entry {
+    use crate::health::Entry;
+    if on() {
+        Entry::On
+    } else if util::reg_str(HKEY_CURRENT_USER, &format!(r"{}\command", PLACES[0]), "").is_some() {
+        Entry::Elsewhere
+    } else {
+        Entry::Off
+    }
+}
 pub fn set(on: bool) -> bool {
     if !on {
         return PLACES.iter().fold(true, |ok, k| util::reg_delete_tree(HKEY_CURRENT_USER, k) && ok);

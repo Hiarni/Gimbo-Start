@@ -511,6 +511,17 @@ impl Config {
         }
         self.drop_empty();
     }
+    /// Takes them out of the pins and out of every side bar.
+    pub fn forget(&mut self, targets: &[String]) {
+        for t in targets {
+            self.unpin(t);
+        }
+        let mine = |t: &str| targets.iter().any(|x| x.eq_ignore_ascii_case(t));
+        self.side.retain(|s| !mine(&s.target));
+        for s in self.pages.iter_mut().filter_map(|p| p.side.as_mut()) {
+            s.retain(|s| !mine(&s.target));
+        }
+    }
     fn drop_empty(&mut self) {
         drop_empty(&mut self.pins);
     }
