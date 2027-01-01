@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, PWSTR};
 
 use crate::app::{self, Act, App, Fx, T_LATER};
 use crate::cfg::{Config, Corner, Glass, PowerDo};
@@ -33,6 +33,9 @@ pub struct Later {
     /// when it was set, and when Windows had started: after the next start it counts no more
     set: u64,
     boot: u64,
+    /// when the user had signed in: Windows' fast start goes on counting its seconds
+    #[serde(default)]
+    login: i64,
     /// how far the clock on the wall was ahead for that time of day, in the time zone it was set in
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ahead: Option<i64>,
@@ -43,9 +46,26 @@ pub struct Later {
 pub struct Clock {
     unix: u64,
     up: u64,
+    /// when the user signed in; 0: not known
+    login: i64,
 }
 pub fn clock() -> Clock {
-    Clock { unix: util::unix_now(), up: crate::hook::ticks() / 1000 }
+    Clock { unix: util::unix_now(), up: crate::hook::ticks() / 1000, login: login() }
+}
+
+/// Stays the same while the user is signed in, whatever is done to the clock.
+fn login() -> i64 {
+    use windows::Win32::System::RemoteDesktop::*;
+    static AT: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| unsafe {
+        let (mut p, mut n) = (PWSTR::null(), 0);
+        if WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfo, &mut p, &mut n).is_err() || p.is_null() {
+            return 0;
+        }
+        let t = if n as usize >= size_of::<WTSINFOW>() { (p.0 as *const WTSINFOW).read_unaligned().LogonTime } else { 0 };
+        WTSFreeMemory(p.0 as *mut _);
+        t
+    })
 }
 
 #[derive(PartialEq, Debug)]
@@ -63,6 +83,10 @@ const WARN: i64 = 60;
 /// Later than this it was missed: the PC slept.
 const LATE: i64 = 90;
 const MOST: u32 = 24 * 60;
+/// Put off again and again it is never further away (an hour for the change of the clocks).
+const FAR: i64 = MOST as i64 * 60 + 3600;
+/// Looked at every second while the window asks; after a longer time than this the PC slept.
+const GAP: u64 = 10;
 
 impl Later {
     pub fn new(what: PowerDo, w: When, c: Clock) -> Later {
@@ -70,15 +94,23 @@ impl Later {
             When::In(m) => (c.up + m.clamp(1, MOST) as u64 * 60, true),
             When::At(m) => (next(c.unix, m), false),
         };
-        Later { what, due, span, set: c.up, boot: c.unix.saturating_sub(c.up), ahead: if span { None } else { crate::search::ahead(None, due) } }
+        Later { what, due, span, set: c.up, boot: c.unix.saturating_sub(c.up), login: c.login, ahead: if span { None } else { crate::search::ahead(None, due) } }
     }
     /// In another time zone "at 23:00" is another moment. True: it was moved.
-    fn travel(&mut self, zone: crate::search::Zone) -> bool {
+    fn travel(&mut self, zone: crate::search::Zone, c: Clock) -> bool {
         let (Some(was), Some(now)) = (self.ahead, crate::search::ahead(zone, self.due)) else { return false };
         if was == now {
             return false;
         }
+        let to_come = self.left(c) > 0;
         self.due = self.due.saturating_add_signed(was - now);
+        // the next time the clock shows it, neither this morning nor the day after
+        while to_come && self.left(c) <= 0 {
+            self.due += 86_400;
+        }
+        while self.left(c) > FAR {
+            self.due -= 86_400;
+        }
         self.ahead = Some(now);
         true
     }
@@ -87,7 +119,8 @@ impl Later {
     }
     /// Windows has not been started anew since, and it makes sense (the file may say anything).
     fn holds(&self, c: Clock) -> bool {
-        c.up >= self.set && self.boot.abs_diff(c.unix.saturating_sub(c.up)) < 7200 && self.left(c) <= MOST as i64 * 60 + 7200 && possible(self.what)
+        let same = if self.login != 0 && c.login != 0 { self.login == c.login } else { self.boot.abs_diff(c.unix.saturating_sub(c.up)) < 7200 };
+        c.up >= self.set && same && self.left(c) <= FAR && possible(self.what)
     }
     /// `warned`: since when the window is there, in seconds since Windows started.
     fn step(&self, warned: Option<u64>, c: Clock) -> Step {
@@ -309,6 +342,9 @@ impl App {
         self.typed();
     }
     pub fn later_set(&mut self, l: Option<Later>) {
+        if l.is_some() {
+            self.notice.failed = None;
+        }
         self.usage.later = l;
         self.notice.since = None;
         self.fx.push(Fx::SaveUsage);
@@ -320,8 +356,8 @@ impl App {
     pub fn later_more(&mut self) {
         if let Some(mut l) = self.usage.later.clone() {
             // (from the window it may be over already)
-            let over = (-l.left(clock())).max(0) as u64;
-            l.due += over + 1800;
+            let (left, c) = (l.left(clock()), clock());
+            l.due = (if l.span { c.up } else { c.unix }).saturating_add_signed((left.max(0) + 1800).min(FAR));
             l.ahead = l.ahead.and(crate::search::ahead(None, l.due));
             self.later_set(Some(l));
         }
@@ -355,6 +391,10 @@ pub struct Notice {
     scale: f32,
     /// since when it asks, in seconds since Windows started
     since: Option<u64>,
+    /// when it was looked at last
+    seen: u64,
+    /// what Windows refused to do, and why: told instead of asking
+    pub failed: Option<(PowerDo, String)>,
     rest: i64,
     hot: Option<usize>,
     down: Option<usize>,
@@ -371,7 +411,8 @@ fn buttons() -> [(Rect, &'static str); 3] {
 impl App {
     pub fn draw_notice(&mut self, s: &Surface) {
         let t = self.theme;
-        let Some(p) = self.usage.later.as_ref().map(|l| l.what) else { return };
+        let failed = self.notice.failed.clone();
+        let Some(p) = failed.as_ref().map(|f| f.0).or(self.usage.later.as_ref().map(|l| l.what)) else { return };
         if !self.gfx.begin(s, self.notice.scale, true) {
             return;
         }
@@ -379,12 +420,14 @@ impl App {
         let c = rc(16.0, 16.0, 44.0, 44.0);
         self.gfx.round(c, 10.0, t.accent.a(0.2));
         self.gfx.glyph(power_glyph(p), c, 20.0, t.link);
-        let head = format!("{} in {} s", power_name(p), self.notice.rest);
+        let head = if failed.is_some() { format!("{} {}", power_name(p), tr("ging nicht", "did not work")) } else { format!("{} in {} s", power_name(p), self.notice.rest) };
         self.gfx.text(&head, rc(74.0, 16.0, W - 90.0, 24.0), f(15.0).semi(), t.text, Al::L);
-        let what = if matches!(p, PowerDo::Shutdown | PowerDo::Restart) { tr("Nicht Gespeichertes jetzt noch sichern.", "Save your work now.") } else { tr("Offene Programme bleiben offen.", "Open programs stay open.") };
+        let what = if let Some((_, why)) = &failed {
+            why.as_str()
+        } else if matches!(p, PowerDo::Shutdown | PowerDo::Restart) { tr("Nicht Gespeichertes jetzt noch sichern.", "Save your work now.") } else { tr("Offene Programme bleiben offen.", "Open programs stay open.") };
         self.gfx.text(what, rc(74.0, 40.0, W - 90.0, 20.0), f(12.5), t.text2, Al::L);
         let rad = if self.cfg.corner == Corner::Square { 0.0 } else { 6.0 };
-        for (i, (r, s)) in buttons().into_iter().enumerate() {
+        for (i, (r, s)) in self.notice_buttons().into_iter().enumerate() {
             let (on, dn) = (self.notice.hot == Some(i), self.notice.down == Some(i));
             if i == 0 {
                 self.gfx.round(r, rad, if on { t.accent.mix(t.on_accent, 0.12) } else { t.accent });
@@ -394,8 +437,14 @@ impl App {
             }
             self.gfx.text(s, r, f(13.0), if i == 0 { t.on_accent } else { t.text }, Al::C);
         }
-        self.gfx.fill(rc(0.0, H - 3.0, W * (self.notice.rest as f32 / WARN as f32).clamp(0.0, 1.0), 3.0), t.accent);
+        if failed.is_none() {
+            self.gfx.fill(rc(0.0, H - 3.0, W * (self.notice.rest as f32 / WARN as f32).clamp(0.0, 1.0), 3.0), t.accent);
+        }
         self.gfx.end();
+    }
+    fn notice_buttons(&self) -> Vec<(Rect, &'static str)> {
+        let v = buttons();
+        if self.notice.failed.is_some() { vec![(v[2].0, "OK")] } else { v.to_vec() }
     }
     /// The window as a picture, for the README and the tests.
     pub fn notice_picture(&mut self, scale: f32, rest: i64, hot: Option<usize>) -> Option<Surface> {
@@ -405,12 +454,16 @@ impl App {
         Some(s)
     }
     fn notice_mouse(&mut self, m: u32, x: f32, y: f32) {
-        let hit = buttons().iter().position(|b| b.0.has(x, y));
+        let hit = self.notice_buttons().iter().position(|b| b.0.has(x, y));
         match m {
             WM_LBUTTONDOWN => self.notice.down = hit,
             WM_LBUTTONUP => {
                 let was = self.notice.down.take();
                 match hit.filter(|h| Some(*h) == was) {
+                    Some(_) if self.notice.failed.is_some() => {
+                        self.notice.failed = None;
+                        self.fx.push(Fx::Later);
+                    }
                     Some(0) => self.later_set(None),
                     Some(1) => self.later_more(),
                     Some(_) => self.later_now(),
@@ -425,6 +478,10 @@ impl App {
         }
     }
     fn later_step(&mut self, c: Clock) -> Option<Step> {
+        // the PC slept meanwhile: whoever is back is asked anew
+        if c.up.saturating_sub(std::mem::replace(&mut self.notice.seen, c.up)) > GAP {
+            self.notice.since = None;
+        }
         let s = self.usage.later.as_ref()?.step(self.notice.since, c);
         match s {
             Step::Wait(_) => self.notice.since = None,
@@ -446,7 +503,7 @@ impl App {
 /// The time goes on: called by the timer, after waking up, and when something was changed.
 pub fn tick() {
     app::with(|a| {
-        if a.usage.later.as_mut().is_some_and(|l| l.travel(None)) {
+        if a.usage.later.as_mut().is_some_and(|l| l.travel(None, clock())) {
             a.fx.push(Fx::SaveUsage);
         }
     });
@@ -456,7 +513,9 @@ pub fn tick() {
         match step {
             None | Some(Step::Missed) => {
                 let _ = KillTimer(Some(main), T_LATER);
-                hide();
+                if app::peek(|a| a.notice.failed.is_some()) != Some(true) {
+                    hide();
+                }
             }
             Some(Step::Wait(ms)) => {
                 SetTimer(Some(main), T_LATER, ms, None);
@@ -472,7 +531,7 @@ pub fn tick() {
                 hide();
                 app::hide();
                 app::save();
-                crate::launch::power_later(p);
+                crate::launch::power_later(p, main);
             }
         }
     }
@@ -485,10 +544,21 @@ pub fn tick() {
     });
 }
 
+/// Windows did not do it: nobody was there to see, so it stays on the screen until it was read.
+pub fn refused() {
+    let Some((p, why)) = crate::launch::REFUSED.lock().unwrap().take() else { return };
+    app::peek(|a| {
+        a.notice.failed = Some((p, why));
+        a.notice.shown = false;
+    });
+    show();
+}
+
 fn show() {
     let Some((h, was, text, t, corner)) = app::peek(|a| {
         let was = std::mem::replace(&mut a.notice.shown, true);
-        let text = a.usage.later.as_ref().map(|l| format!("Gimbo Start: {} {}", power_name(l.what), tr("in einer Minute", "in one minute"))).unwrap_or_default();
+        let text = a.notice.failed.as_ref().map(|f| format!("Gimbo Start: {} {}. {}", power_name(f.0), tr("ging nicht", "did not work"), f.1));
+        let text = text.or(a.usage.later.as_ref().map(|l| format!("Gimbo Start: {} {}", power_name(l.what), tr("in einer Minute", "in one minute")))).unwrap_or_default();
         (a.notice.h, was, text, a.theme, a.cfg.corner)
     }) else {
         return;
@@ -566,9 +636,9 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
 #[cfg(test)]
 mod tests {
     use super::*;
-    const C: Clock = Clock { unix: 1_800_000_000, up: 50_000 };
+    const C: Clock = Clock { unix: 1_800_000_000, up: 50_000, login: 7 };
     fn on(s: u64) -> Clock {
-        Clock { unix: C.unix + s, up: C.up + s }
+        Clock { unix: C.unix + s, up: C.up + s, ..C }
     }
 
     #[test]
@@ -632,6 +702,29 @@ mod tests {
         assert_eq!(Later::new(PowerDo::Sleep, When::In(1), C).step(None, C), Step::Warn(60));
     }
     #[test]
+    fn after_sleeping_it_asks_anew() {
+        let mut a = App::new(HWND::default(), crate::cfg::Loaded { cfg: Config::default(), locked: true, fresh: false }).unwrap();
+        a.demo = true;
+        a.usage.later = Some(Later::new(PowerDo::Shutdown, When::In(30), C));
+        for (s, want) in [(1740, Step::Warn(60)), (1745, Step::Warn(55)), (1850, Step::Warn(60)), (1855, Step::Warn(55)), (1900, Step::Missed)] {
+            assert_eq!(a.later_step(on(s)), Some(want), "{s}");
+        }
+        assert!(a.usage.later.is_none());
+        // put off again and again it stays within reach of the next start
+        a.usage.later = Some(Later::new(PowerDo::Shutdown, When::In(MOST), clock()));
+        (0..5).for_each(|_| a.later_more());
+        assert!(a.usage.later.as_ref().unwrap().holds(clock()));
+        // what Windows refused is told, with one button only, until something new is set
+        a.usage.later = None;
+        a.notice.failed = Some((PowerDo::Shutdown, tr("Der PC war gesperrt.", "The PC was locked.").into()));
+        assert!(a.notice_buttons().len() == 1 && a.notice_picture(1.0, 0, None).is_some());
+        let r = a.notice_buttons()[0].0;
+        for m in [WM_LBUTTONDOWN, WM_LBUTTONUP] {
+            a.notice_mouse(m, r.x + 5.0, r.y + 5.0);
+        }
+        assert!(a.notice.failed.is_none() && a.notice_buttons().len() == 3);
+    }
+    #[test]
     fn what_the_pc_slept_through_does_not_happen() {
         let l = Later::new(PowerDo::Shutdown, When::In(30), C);
         assert_eq!(l.step(None, on(1800 + 91)), Step::Missed);
@@ -641,7 +734,7 @@ mod tests {
     #[test]
     fn the_clock_of_the_wall_counts_only_for_a_time_of_day() {
         // the clock is set an hour back
-        let back = Clock { unix: C.unix - 3600 + 1800, up: C.up + 1800 };
+        let back = Clock { unix: C.unix - 3600 + 1800, up: C.up + 1800, ..C };
         assert_eq!(Later::new(PowerDo::Shutdown, When::In(30), C).left(back), 0);
         let m = crate::search::minute_of(C.unix) + 30;
         let l = Later::new(PowerDo::Shutdown, When::At(m % 1440), C);
@@ -657,13 +750,17 @@ mod tests {
         let (berlin, london) = (zone(60), zone(0));
         // at 23:00 in Berlin
         let mut l = Later { due: 1_800_050_400, ahead: Some(3600), ..Later::new(PowerDo::Shutdown, When::At(0), C) };
-        assert!(!l.travel(Some(&berlin)) && l.due == 1_800_050_400);
+        assert!(!l.travel(Some(&berlin), C) && l.due == 1_800_050_400);
         // an hour later in London, and back again
-        assert!(l.travel(Some(&london)) && l.due == 1_800_054_000 && !l.travel(Some(&london)));
-        assert!(l.travel(Some(&berlin)) && l.due == 1_800_050_400);
+        assert!(l.travel(Some(&london), C) && l.due == 1_800_054_000 && !l.travel(Some(&london), C));
+        assert!(l.travel(Some(&berlin), C) && l.due == 1_800_050_400);
+        // far to the east it is long past 23:00: the next one, and back again
+        let (tokyo, now) = (zone(540), on(36_000));
+        assert!(l.travel(Some(&tokyo), now) && l.due == 1_800_050_400 - 8 * 3600 + 86_400 && l.left(now) > 0);
+        assert!(l.travel(Some(&berlin), now) && l.due == 1_800_050_400);
         // a span stays one, and one kept by an older version as well
         let mut s = Later::new(PowerDo::Shutdown, When::In(30), C);
-        assert!(s.ahead.is_none() && !s.travel(Some(&london)));
+        assert!(s.ahead.is_none() && !s.travel(Some(&london), C));
     }
     #[test]
     fn the_next_time_that_hour_comes() {
@@ -680,8 +777,12 @@ mod tests {
         let l = Later::new(PowerDo::Restart, When::In(600), C);
         let l: Later = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
         assert!(l.holds(on(60)));
-        assert!(!l.holds(Clock { unix: C.unix + 600, up: 300 }), "started anew");
-        assert!(!l.holds(Clock { unix: C.unix + 90_000, up: C.up + 100 }), "another day");
+        assert!(!l.holds(Clock { unix: C.unix + 600, up: 300, ..C }), "started anew");
+        assert!(!l.holds(Clock { login: 8, ..on(60) }), "signed in anew after a fast start");
+        // the clock was wrong by far; and where nobody knows when the user signed in
+        assert!(l.holds(Clock { unix: C.unix + 90_000, up: C.up + 100, ..C }));
+        assert!(l.holds(Clock { login: 0, ..on(60) }) && !l.holds(Clock { unix: C.unix + 90_000, up: C.up + 100, login: 0 }), "another day");
+        assert!(login() != 0 && Later::new(PowerDo::Shutdown, When::In(5), clock()).holds(clock()));
         for x in [PowerDo::Menu, PowerDo::SignOut] {
             assert!(!Later { what: x, ..l.clone() }.holds(C));
         }

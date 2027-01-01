@@ -334,15 +334,19 @@ fn shutdown_right() {
     }
 }
 
-pub fn power(what: PowerDo, with_updates: bool) {
-    power_by(what, with_updates, EXIT_WINDOWS_FLAGS(0));
+/// What Windows did not do, and why.
+pub static REFUSED: std::sync::Mutex<Option<(PowerDo, String)>> = std::sync::Mutex::new(None);
+
+pub fn power(what: PowerDo, with_updates: bool, main: HWND) {
+    power_by(what, with_updates, EXIT_WINDOWS_FLAGS(0), main);
 }
 /// At the time set before, maybe with nobody there: what does not answer any more is not waited for.
 /// Unsaved work still holds it up.
-pub fn power_later(what: PowerDo) {
-    power_by(what, false, EWX_FORCEIFHUNG);
+pub fn power_later(what: PowerDo, main: HWND) {
+    power_by(what, false, EWX_FORCEIFHUNG, main);
 }
-fn power_by(what: PowerDo, with_updates: bool, more: EXIT_WINDOWS_FLAGS) {
+fn power_by(what: PowerDo, with_updates: bool, more: EXIT_WINDOWS_FLAGS, main: HWND) {
+    let main = main.0 as isize;
     if util::dry() {
         util::log(&format!("dry: {what:?} {with_updates}"));
         return;
@@ -350,22 +354,26 @@ fn power_by(what: PowerDo, with_updates: bool, more: EXIT_WINDOWS_FLAGS) {
     util::spawn_com("power", move || unsafe {
         shutdown_right();
         let why = SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED;
-        let r: Result<(), String> = match what {
+        let r: windows::core::Result<()> = match what {
             PowerDo::Menu => Ok(()),
-            PowerDo::Lock => LockWorkStation().map_err(|e| e.to_string()),
-            PowerDo::SignOut => ExitWindowsEx(EWX_LOGOFF, why).map_err(|e| e.to_string()),
-            PowerDo::Sleep | PowerDo::Hibernate => SetSuspendState(what == PowerDo::Hibernate, false, false).then_some(()).ok_or_else(|| windows::core::Error::from_thread().to_string()),
+            PowerDo::Lock => LockWorkStation(),
+            PowerDo::SignOut => ExitWindowsEx(EWX_LOGOFF, why),
+            PowerDo::Sleep | PowerDo::Hibernate => SetSuspendState(what == PowerDo::Hibernate, false, false).then_some(()).ok_or_else(windows::core::Error::from_thread),
             PowerDo::Shutdown | PowerDo::Restart if with_updates => {
                 let f = if what == PowerDo::Restart { SHUTDOWN_RESTART } else { SHUTDOWN_POWEROFF };
                 let e = InitiateShutdownW(None, None, 0, f | SHUTDOWN_INSTALL_UPDATES, why);
-                if e == 0 { Ok(()) } else { Err(WIN32_ERROR(e).to_hresult().message()) }
+                WIN32_ERROR(e).ok()
             }
             // programs with unsaved work may still object, as in Windows' own menu
-            PowerDo::Shutdown => ExitWindowsEx(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN | more, why).map_err(|e| e.to_string()),
-            PowerDo::Restart => ExitWindowsEx(EWX_REBOOT | more, why).map_err(|e| e.to_string()),
+            PowerDo::Shutdown => ExitWindowsEx(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN | more, why),
+            PowerDo::Restart => ExitWindowsEx(EWX_REBOOT | more, why),
         };
         if let Err(e) = r {
             util::log(&format!("{what:?}: {e}"));
+            // (Windows does not do it while nobody has signed in again)
+            let why = if e.code() == ERROR_MACHINE_LOCKED.to_hresult() { util::tr("Der PC war gesperrt.", "The PC was locked.").to_string() } else { e.message() };
+            *REFUSED.lock().unwrap() = Some((what, why));
+            crate::app::post(main, crate::app::WM_REFUSED, 0);
         }
     });
 }

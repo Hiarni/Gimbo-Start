@@ -463,7 +463,8 @@ mod tests {
             }
         }
         a.usage.later = Some(crate::later::Later::new(crate::cfg::PowerDo::Hibernate, crate::later::When::In(1), crate::later::clock()));
-        for hot in [None, Some(0), Some(2)] {
+        for hot in [None, Some(0), Some(2), Some(9)] {
+            a.notice.failed = (hot == Some(9)).then(|| (crate::cfg::PowerDo::Hibernate, tr("Der PC war gesperrt.", "The PC was locked.").into()));
             let s = a.notice_picture(1.0, 60, hot).unwrap();
             a.draw_notice(&s);
             out.extend(a.gfx.marks.borrow().clashes().into_iter().map(|c| format!("notice: {c}")));

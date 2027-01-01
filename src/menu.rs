@@ -1614,13 +1614,13 @@ impl App {
         self.open_popup(v, r, "");
     }
     /// Asks once more before anything that closes the programs.
-    pub fn power_sure(&mut self, p: PowerDo, updates: bool) {
+    pub fn power_sure(&mut self, p: PowerDo, updates: bool, yes: Act) {
         let name = match (p, updates) {
             (PowerDo::Restart, true) => tr("Aktualisieren und neu starten", "Update and restart"),
             (_, true) => tr("Aktualisieren und herunterfahren", "Update and shut down"),
             _ => power_name(p),
         };
-        let v = vec![Item::new(power_glyph(p), &format!("{}: {name}", tr("Ja", "Yes")), Act::PowerNow(p, updates)), Item::new('\u{E711}', tr("Abbrechen", "Cancel"), Act::Cancel)];
+        let v = vec![Item::new(power_glyph(p), &format!("{}: {name}", tr("Ja", "Yes")), yes), Item::new('\u{E711}', tr("Abbrechen", "Cancel"), Act::Cancel)];
         let title = tr("Wirklich? Offene Programme werden beendet.", "Really? Open programs will be closed.");
         if self.popup.shown {
             self.next_choice(v, title);

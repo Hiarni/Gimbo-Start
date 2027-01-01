@@ -40,6 +40,7 @@ pub const WM_TASKS: u32 = WM_APP + 6;
 pub const WM_SHELL: u32 = WM_APP + 7;
 /// a picture chosen in the settings was looked at
 pub const WM_CHOSEN: u32 = WM_APP + 18;
+pub const WM_REFUSED: u32 = WM_APP + 19;
 pub const WM_NATIVE: u32 = WM_APP + 8;
 pub const WM_UPDATE: u32 = WM_APP + 9;
 pub const WM_FOLDER: u32 = WM_APP + 10;
@@ -91,6 +92,7 @@ pub enum Act {
     LaterMore,
     LaterOff,
     LaterNow,
+    LaterYes,
     /// an own design: put on, kept, renewed, removed
     Wear(u32),
     DesignMenu,
@@ -543,7 +545,7 @@ impl App {
                 self.fx.push(Fx::Go(g));
             }
             Act::Launch(t, admin) => self.launch(&t, admin),
-            Act::Power(p, u) if self.asks_first(p) => self.power_sure(p, u),
+            Act::Power(p, u) if self.asks_first(p) => self.power_sure(p, u, Act::PowerNow(p, u)),
             Act::PowerMenu => self.power_choices(),
             Act::LaterWhat => self.later_what(),
             Act::LaterWhen(p) => self.later_when(p),
@@ -558,10 +560,10 @@ impl App {
             // (the window a minute before asks itself)
             Act::LaterNow if self.later_asks() => {
                 if let Some(p) = self.usage.later.as_ref().map(|l| l.what) {
-                    self.power_sure(p, false);
+                    self.power_sure(p, false, Act::LaterYes);
                 }
             }
-            Act::LaterNow => self.later_now(),
+            Act::LaterNow | Act::LaterYes => self.later_now(),
             Act::AllApps => self.toggle_all(),
             Act::HideApp(t, on) => {
                 self.cfg.hide(&t, on);
@@ -1263,7 +1265,7 @@ fn exec(x: Fx) {
         Fx::Scene(v) => crate::scene::start(v),
         Fx::Power(p, u) => {
             save();
-            launch::power(p, u);
+            launch::power(p, u, peek(|a| a.main).unwrap_or_default());
         }
         Fx::PopupShow => popup_show(),
         Fx::PopupHide => popup_hide(),
@@ -2083,6 +2085,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 });
             }
             WM_CHOSEN => crate::settings::picture_chosen(),
+            WM_REFUSED => crate::later::refused(),
             WM_TASKS => {
                 with(|a| {
                     if let Some(v) = a.got_tasks.lock().unwrap().take() {
@@ -3919,7 +3922,8 @@ mod tests {
         assert!(!goes(&a) && a.popup.items.len() == 2 && a.usage.later.is_some());
         let yes = a.popup.items[0].act.clone();
         a.do_act(yes);
-        assert!(goes(&a));
+        assert!(goes(&a) && a.usage.later.is_none(), "it is done with, also when it is broken off");
+        a.do_act(Act::LaterSet(PowerDo::Shutdown, crate::later::When::In(60)));
         // without the question at once
         a.fx.clear();
         a.cfg.power_ask = false;
