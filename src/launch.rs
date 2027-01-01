@@ -331,6 +331,14 @@ fn shutdown_right() {
 }
 
 pub fn power(what: PowerDo, with_updates: bool) {
+    power_by(what, with_updates, EXIT_WINDOWS_FLAGS(0));
+}
+/// At the time set before, maybe with nobody there: what does not answer any more is not waited for.
+/// Unsaved work still holds it up.
+pub fn power_later(what: PowerDo) {
+    power_by(what, false, EWX_FORCEIFHUNG);
+}
+fn power_by(what: PowerDo, with_updates: bool, more: EXIT_WINDOWS_FLAGS) {
     if util::dry() {
         util::log(&format!("dry: {what:?} {with_updates}"));
         return;
@@ -349,8 +357,8 @@ pub fn power(what: PowerDo, with_updates: bool) {
                 if e == 0 { Ok(()) } else { Err(WIN32_ERROR(e).to_hresult().message()) }
             }
             // programs with unsaved work may still object, as in Windows' own menu
-            PowerDo::Shutdown => ExitWindowsEx(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN, why).map_err(|e| e.to_string()),
-            PowerDo::Restart => ExitWindowsEx(EWX_REBOOT, why).map_err(|e| e.to_string()),
+            PowerDo::Shutdown => ExitWindowsEx(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN | more, why).map_err(|e| e.to_string()),
+            PowerDo::Restart => ExitWindowsEx(EWX_REBOOT | more, why).map_err(|e| e.to_string()),
         };
         if let Err(e) = r {
             util::log(&format!("{what:?}: {e}"));

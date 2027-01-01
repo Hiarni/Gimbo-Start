@@ -215,6 +215,10 @@ mod tests {
                         a.usage.hit(&t, util::unix_now());
                     }
                     a.new_version_there();
+                    if on(0) {
+                        // the longest there is takes its place
+                        a.usage.later = Some(crate::later::Later::new(crate::cfg::PowerDo::Shutdown, crate::later::When::In(1439), crate::later::clock()));
+                    }
                 }
                 for scene in 0..6 {
                     a.menu.view = if scene == 1 { View::All } else { View::Home };
@@ -371,6 +375,13 @@ mod tests {
                 a.draw_popup(&s);
                 out.extend(a.gfx.marks.borrow().clashes().into_iter().map(|c| format!("{i} {low}: {c}")));
             }
+        }
+        a.usage.later = Some(crate::later::Later::new(crate::cfg::PowerDo::Hibernate, crate::later::When::In(1), crate::later::clock()));
+        for hot in [None, Some(0), Some(2)] {
+            let s = a.notice_picture(1.0, 60, hot).unwrap();
+            a.draw_notice(&s);
+            out.extend(a.gfx.marks.borrow().clashes().into_iter().map(|c| format!("notice: {c}")));
+            out.extend(a.gfx.marks.borrow().cut.iter().map(|c| format!("notice: cut {c}")));
         }
         report("popup", out);
     }

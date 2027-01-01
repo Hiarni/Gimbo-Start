@@ -308,6 +308,43 @@ fn draw(dir: &Path, icons: &Path, german: bool, only: &str) -> Result<(), String
         s.save(&name(n))?;
         }
 
+        // shutting down later: the choices, what the menu says then, and the window a minute before
+        if want("spaeter") {
+            use crate::later::{Later, When, clock};
+            let (w, h) = (1330.0, 640.0);
+            let mut a = fresh()?;
+            let mut s = wall(&mut a, w, h, 0)?;
+            s.bar(&mut a, Style::Arrows, 2.0, w, h);
+            a.cfg.pins[0].items.truncate(12);
+            let mut x = 20.0;
+            for i in 0..2 {
+                if i == 1 {
+                    a.cfg.layout = Layout::Columns;
+                    a.cfg.pins[0].items.truncate(9);
+                    (a.cfg.rows, a.cfg.width) = (9, 90);
+                    a.usage.later = Some(Later::new(PowerDo::Shutdown, When::In(24), clock()));
+                }
+                let mut m = a.demo_menu(520.0)?;
+                a.menu.active = Some(if i == 0 { Spot::Power } else { Spot::Update });
+                a.draw_menu(&m, false);
+                let y = h - 54.0 - a.menu.hgt;
+                s.put(&mut m, x, y, radius(&a), a.border(), a.cfg.glass);
+                x += a.menu.w + 12.0;
+                let r = a.spot_rect(a.menu.active.unwrap());
+                let (v, title) = if i == 0 { (a.later_times(PowerDo::Shutdown, 1250), menu::power_name(PowerDo::Shutdown).to_string()) } else { (a.later_ask(), a.later_label()) };
+                a.open_popup(v, r, &title);
+                (a.popup.scale, a.popup.hgt, a.popup.theme, a.popup.active) = (Z, a.popup.full, Some(a.mtheme), Some(if i == 0 { 1 } else { 0 }));
+                let mut p = Surface::new((a.popup.w * Z).round() as i32, (a.popup.hgt * Z).round() as i32).ok_or("surface")?;
+                a.draw_popup(&p);
+                s.put(&mut p, x, (h - 54.0 - a.popup.hgt).min(if i == 0 { h } else { y + r.y - 8.0 }), 8.0, a.border(), Glass::Solid);
+                x += if i == 0 { a.popup.w + 34.0 } else { 0.0 };
+                a.popup.shown = false;
+            }
+            let mut n = a.notice_picture(Z, 42, None).ok_or("notice")?;
+            s.put(&mut n, w - 372.0 - 12.0, 24.0, 8.0, a.border(), Glass::Solid);
+            s.save(&name("spaeter"))?;
+        }
+
         // deleting an entry of the list: the menu, and the question that follows
         if want("loeschen") {
             let mut a = fresh()?;

@@ -288,11 +288,16 @@ pub struct Now {
 pub fn now() -> Now {
     unsafe {
         let t = GetLocalTime();
-        let mut b = [0u16; 40];
-        let n = GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(&t), PCWSTR::null(), Some(&mut b));
-        let time = if n > 1 { util::from_wide(&b) } else { format!("{:02}:{:02}", t.wHour, t.wMinute) };
+        let time = time_text(t.wHour as u32, t.wMinute as u32);
         Now { date: Date { y: t.wYear as i32, m: (t.wMonth as u32).clamp(1, 12), d: t.wDay as u32 }, hour: t.wHour as u32, time }
     }
+}
+/// A time as Windows writes it.
+pub fn time_text(h: u32, m: u32) -> String {
+    let t = SYSTEMTIME { wYear: 2026, wMonth: 1, wDay: 1, wHour: h as u16, wMinute: m as u16, ..Default::default() };
+    let mut b = [0u16; 40];
+    let n = unsafe { GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(&t), PCWSTR::null(), Some(&mut b)) };
+    if n > 1 { util::from_wide(&b) } else { format!("{h:02}:{m:02}") }
 }
 /// The day the week begins with: 0 = Monday.
 fn first_day() -> u32 {

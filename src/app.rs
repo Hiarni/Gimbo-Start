@@ -61,6 +61,7 @@ const T_TICK: usize = 8;
 const T_PIN: usize = 9;
 const T_NATIVE: usize = 10;
 const T_ENLIST: usize = 11;
+pub const T_LATER: usize = 12;
 
 pub type Change = Rc<dyn Fn(&mut Config)>;
 pub type SideChange = Rc<dyn Fn(&mut crate::cfg::Side)>;
@@ -77,6 +78,15 @@ pub enum Act {
     /// asked and answered
     PowerNow(PowerDo, bool),
     PowerMenu,
+    /// at a later time: what, when, set, and what to do with it
+    LaterWhat,
+    LaterWhen(PowerDo),
+    LaterSet(PowerDo, crate::later::When),
+    LaterType(PowerDo),
+    LaterAsk,
+    LaterMore,
+    LaterOff,
+    LaterNow,
     AllApps,
     /// out of the list of all programs, or back into it
     HideApp(String, bool),
@@ -143,6 +153,8 @@ pub enum Fx {
     Power(PowerDo, bool),
     PopupShow,
     PopupHide,
+    /// a later time was set or called off
+    Later,
     /// the window of the menu takes its new size
     Fit,
     Settings(usize),
@@ -210,6 +222,7 @@ pub struct App {
     pub player: crate::player::Player,
     pub store: crate::winget::Store,
     pub peek: crate::peek::Peek,
+    pub notice: crate::later::Notice,
     texture_of: String,
     got_texture: Coming,
     asked_texture: bool,
@@ -314,6 +327,7 @@ impl App {
             player: Default::default(),
             store: Default::default(),
             peek: Default::default(),
+            notice: Default::default(),
             texture_of: String::new(),
             got_texture: Default::default(),
             asked_texture: false,
@@ -489,6 +503,17 @@ impl App {
             Act::Launch(t, admin) => self.launch(&t, admin),
             Act::Power(p, u) if self.asks_first(p) => self.power_sure(p, u),
             Act::PowerMenu => self.power_choices(),
+            Act::LaterWhat => self.later_what(),
+            Act::LaterWhen(p) => self.later_when(p),
+            Act::LaterSet(p, w) => self.later_set(Some(crate::later::Later::new(p, w, crate::later::clock()))),
+            Act::LaterType(p) => self.later_type(p),
+            Act::LaterAsk => {
+                let (v, l) = (self.later_ask(), self.later_label());
+                self.next_choice(v, &l);
+            }
+            Act::LaterMore => self.later_more(),
+            Act::LaterOff => self.later_set(None),
+            Act::LaterNow => self.later_now(),
             Act::AllApps => self.toggle_all(),
             Act::HideApp(t, on) => {
                 self.cfg.hide(&t, on);
@@ -1132,6 +1157,7 @@ fn exec(x: Fx) {
         Fx::PopupShow => popup_show(),
         Fx::PopupHide => popup_hide(),
         Fx::Fit => fit_menu(),
+        Fx::Later => crate::later::tick(),
         Fx::Settings(p) => crate::settings::open(p),
         Fx::Do(d) => crate::settings::perform(d),
         Fx::Quit => unsafe {
@@ -1367,7 +1393,7 @@ pub fn show(tray: Option<isize>, view: View) {
         let _ = RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
         front(h);
         SetTimer(Some(h), T_FRONT, 120, None);
-        if peek(|a| a.cfg.layout == Layout::Hub || !a.cfg.widgets().is_empty()) == Some(true) {
+        if peek(|a| a.cfg.layout == Layout::Hub || !a.cfg.widgets().is_empty() || a.usage.later.is_some()) == Some(true) {
             SetTimer(Some(h), T_TICK, 1000, None);
         }
         if peek(|a| a.slide.is_some()) == Some(true) {
@@ -1648,6 +1674,10 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                         let t = crate::widgets::now().time;
                         if t != a.menu.minute {
                             a.menu.minute = t;
+                            a.repaint_menu();
+                        }
+                        if a.later_label() != a.menu.later {
+                            a.build();
                             a.repaint_menu();
                         }
                     });
@@ -1982,6 +2012,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                     crate::settings::redress();
                 }
                 T_UPDATE => crate::settings::update_tick(),
+                T_LATER => crate::later::tick(),
                 T_NATIVE => {
                     let _ = KillTimer(Some(h), T_NATIVE);
                     if let Some(n) = peek(|a| a.native) {
@@ -2016,13 +2047,17 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 if w.0 as u32 == PBT_APMRESUMEAUTOMATIC {
                     hook::renew();
                     peek(|a| a.bar.as_ref().map(|b| b.refresh()));
+                    crate::later::tick();
                 }
                 return LRESULT(1);
             }
+            WM_TIMECHANGE => crate::later::tick(),
             WM_ENDSESSION => {
                 if w.0 != 0 {
                     // a name being typed is kept
                     hide();
+                    // whatever ends Windows now: the next start begins anew
+                    with(|a| a.later_set(None));
                     save();
                 }
             }
@@ -2179,6 +2214,7 @@ pub fn windows_of_app(h: HWND) -> windows::core::Result<(HWND, HWND)> {
         ui::register(w!("GimboStartMenu"), Some(menu_proc), true);
         ui::register(w!("GimboStartPopup"), Some(popup_proc), true);
         ui::register(w!("GimboStartPeek"), Some(crate::peek::proc), true);
+        ui::register(w!("GimboStartNotice"), Some(crate::later::proc), true);
         let menu = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("GimboStartMenu"), w!("Gimbo Start"), WS_POPUP, 0, 0, 10, 10, Some(h), None, None, None)?;
         let popup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GimboStartPopup"), w!(""), WS_POPUP, 0, 0, 10, 10, Some(menu), None, None, None)?;
         Ok((menu, popup))
@@ -2221,6 +2257,8 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
         let mut a = App::new(h, l)?;
         (a.menu.h, a.popup.h) = windows_of_app(h)?;
         a.peek.h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GimboStartPeek"), w!(""), WS_POPUP, 0, 0, 10, 10, Some(a.menu.h), None, None, None)?;
+        a.notice.h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GimboStartNotice"), w!("Gimbo Start"), WS_POPUP, 0, 0, 10, 10, None, None, None, None)?;
+        a.later_kept();
         hook::OWN.store(a.menu.h.0 as isize, Relaxed);
         a.apply();
         a.bar = Some(Taskbar::start(a.look(), h, WM_CLICK));
@@ -2240,6 +2278,7 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
             SetTimer(Some(h), T_SAVE, 600, None);
         }
         with(|a| update::cleanup(&a.update));
+        crate::later::tick();
         if first_settings || (fresh && open == 0) {
             crate::settings::open(0);
         } else if open == 1 {
@@ -3134,6 +3173,63 @@ mod tests {
         assert!(!has(&a, PowerDo::Shutdown) && has(&a, PowerDo::Restart));
         a.cfg.power_hide = vec![PowerDo::Lock, PowerDo::SignOut, PowerDo::Sleep, PowerDo::Hibernate, PowerDo::Restart, PowerDo::Shutdown];
         assert!(has(&a, PowerDo::Shutdown));
+    }
+    #[test]
+    fn a_later_end_is_seen_and_called_off() {
+        use crate::later::When;
+        use crate::menu::Spot;
+        for l in Layout::ALL.iter().copied() {
+            let mut a = demo(6);
+            a.cfg.layout = l;
+            a.menu.shown = true;
+            a.build();
+            assert_eq!(a.menu.update.w, 0.0);
+            let line = |a: &App| a.power_list().iter().find(|i| matches!(i.act, Act::LaterWhat | Act::LaterAsk)).map(|i| i.act.clone());
+            assert!(matches!(line(&a), Some(Act::LaterWhat)));
+            a.do_act(Act::LaterSet(PowerDo::Shutdown, When::In(95)));
+            // the button is there at once, in place of a new version
+            a.new_version_there();
+            a.build();
+            assert!(a.menu.update.w > 0.0 && a.spot_name(Spot::Update).ends_with("in 1 h 35 min"), "{l:?} {}", a.spot_name(Spot::Update));
+            assert!(matches!(line(&a), Some(Act::LaterAsk)) && a.fx.iter().any(|f| matches!(f, Fx::Later)) && a.fx.iter().any(|f| matches!(f, Fx::SaveUsage)));
+            a.choose(Spot::Update, true);
+            assert!(a.popup.items.len() == 3 && matches!(a.popup.items[0].act, Act::LaterOff));
+            a.do_act(Act::LaterMore);
+            assert!(a.later_label().ends_with("in 2 h 5 min"));
+            a.do_act(Act::LaterOff);
+            assert!(a.usage.later.is_none() && a.spot_name(Spot::Update).starts_with("Gimbo Start"));
+            assert!(!a.fx.iter().any(|f| matches!(f, Fx::Power(..))));
+        }
+    }
+    #[test]
+    fn a_later_end_by_typing() {
+        use crate::menu::Hit;
+        let mut a = demo(6);
+        a.menu.shown = true;
+        let type_in = |a: &mut App, s: &str| {
+            a.menu.q.clear();
+            a.menu.q.insert(s);
+            a.typed();
+        };
+        let first = |a: &App| a.menu.cells.iter().find(|c| crate::menu::selectable(c)).map(|c| c.what.clone());
+        type_in(&mut a, "herunterfahren in 45");
+        assert!(matches!(first(&a), Some(What::Hit(Hit::Later(PowerDo::Shutdown, crate::later::When::In(45))))));
+        a.act_cell(a.menu.cells.iter().position(crate::menu::selectable).unwrap(), false);
+        assert!(a.menu.q.is_empty() && a.later_label().ends_with("in 45 min"));
+        // begun: how it goes on, never a search on the web by mistake
+        for s in ["herunterfahren um", "herunterfahren um 2x"] {
+            type_in(&mut a, s);
+            assert!(matches!(first(&a), Some(What::Hit(Hit::Fill(_)))), "{s}");
+        }
+        a.later_type(PowerDo::Sleep);
+        assert!(matches!(first(&a), Some(What::Hit(Hit::Fill(_)))) && crate::later::parse(&a.menu.q.text()).is_some());
+        // switched off, or not among the choices
+        for off in [true, false] {
+            a.cfg.power_later = !off;
+            a.cfg.power_hide = if off { Vec::new() } else { vec![PowerDo::Shutdown] };
+            type_in(&mut a, "herunterfahren in 45");
+            assert!(!a.menu.cells.iter().any(|c| matches!(c.what, What::Hit(Hit::Later(..)))));
+        }
     }
     #[test]
     fn what_is_hidden_is_still_to_be_had() {

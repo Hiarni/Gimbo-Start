@@ -684,6 +684,7 @@ impl App {
                 let pw: Vec<_> = PowerDo::ALL.iter().map(|p| (*p, power_name(*p))).collect();
                 power.push(                    row('\u{E7E8}', tr("Ein Klick", "One click"), tr("Rechtsklick zeigt immer die Auswahl", "A right click always shows the choices"), choice(c.power, &pw, |c, v| c.power = v)));
                 power.push(row('\u{E9CE}', tr("Vorher nachfragen", "Ask first"), tr("Beim Herunterfahren, Neustarten und Abmelden", "Before shutting down, restarting and signing out"), toggle(c.power_ask, |c, v| c.power_ask = v)));
+                power.push(row('\u{E916}', tr("Mit Zeitangabe", "At a later time"), tr("„In 30 Minuten“ oder „um 23:00“ in der Auswahl, in der Suche „herunterfahren in 45“", "“In 30 minutes” or “at 23:00” among the choices, in the search “shut down in 45”"), toggle(c.power_later, |c, v| c.power_later = v)));
                 power.push(row('\u{E8FD}', tr("In der Auswahl", "Among the choices"), tr("Ist nichts davon an, erscheinen alle", "With none of them on, all appear"), Ctl::None));
                 for p in PowerDo::ALL.iter().copied().filter(|p| *p != PowerDo::Menu) {
                     let on = !c.power_hide.contains(&p);
@@ -2955,7 +2956,7 @@ pub fn update_changed() {
             a.fx.push(Fx::SaveUsage);
         }
         // the hint in the open menu comes and goes with it
-        if a.menu.shown && (a.menu.update.w > 0.0) != a.new_version().is_some() {
+        if a.menu.shown && (a.menu.update.w > 0.0) != (a.new_version().is_some() || a.usage.later.is_some()) {
             a.build();
             a.repaint_menu();
         }

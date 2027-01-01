@@ -324,7 +324,7 @@ impl App {
     pub fn popup_act(&mut self, i: usize) {
         let Some(it) = self.popup.items.get(i).cloned() else { return };
         // (these show the next choices in the same window)
-        let stays = matches!(it.act, Act::Drill(_) | Act::Back | Act::PowerMenu | Act::DeleteLink(_)) || matches!(it.act, Act::Power(p, _) if self.asks_first(p));
+        let stays = matches!(it.act, Act::Drill(_) | Act::Back | Act::PowerMenu | Act::LaterWhat | Act::LaterWhen(_) | Act::LaterAsk | Act::DeleteLink(_)) || matches!(it.act, Act::Power(p, _) if self.asks_first(p));
         if !stays {
             self.fx.push(Fx::PopupHide);
         }

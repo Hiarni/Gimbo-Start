@@ -465,9 +465,27 @@ pub fn filter(s: &str, now: u64, midnight: u64) -> Option<(String, Filter)> {
 }
 /// When the local day of `t` began.
 pub fn midnight(t: u64) -> u64 {
-    midnight_in(None, t).unwrap_or(t)
+    day_at(t, 0, 0).unwrap_or(t)
 }
-fn midnight_in(zone: Option<*const windows::Win32::System::Time::TIME_ZONE_INFORMATION>, t: u64) -> Option<u64> {
+/// This time of the local day `t` lies in.
+pub fn day_at(t: u64, h: u32, m: u32) -> Option<u64> {
+    at_in(None, t, h, m)
+}
+/// The local time as minutes of the day.
+pub fn minute_of_day() -> u32 {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    t.wHour as u32 * 60 + t.wMinute as u32
+}
+#[cfg(test)]
+pub fn minute_of(t: u64) -> u32 {
+    (0..1440).rev().find(|m| day_at(t, m / 60, m % 60).unwrap() <= t).unwrap()
+}
+type Zone = Option<*const windows::Win32::System::Time::TIME_ZONE_INFORMATION>;
+#[cfg(test)]
+fn midnight_in(zone: Zone, t: u64) -> Option<u64> {
+    at_in(zone, t, 0, 0)
+}
+fn at_in(zone: Zone, t: u64, h: u32, m: u32) -> Option<u64> {
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows::Win32::System::Time::*;
     let v = t.checked_add(11_644_473_600)?.checked_mul(10_000_000)?;
@@ -476,7 +494,7 @@ fn midnight_in(zone: Option<*const windows::Win32::System::Time::TIME_ZONE_INFOR
     unsafe {
         FileTimeToSystemTime(&f, &mut utc).ok()?;
         SystemTimeToTzSpecificLocalTime(zone, &utc, &mut here).ok()?;
-        (here.wHour, here.wMinute, here.wSecond, here.wMilliseconds) = (0, 0, 0, 0);
+        (here.wHour, here.wMinute, here.wSecond, here.wMilliseconds) = (h as u16, m as u16, 0, 0);
         TzSpecificLocalTimeToSystemTime(zone, &here, &mut utc).ok()?;
         SystemTimeToFileTime(&utc, &mut f).ok()?;
     }

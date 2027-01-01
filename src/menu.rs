@@ -8,6 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::{Act, App, Fx};
 use crate::cfg::*;
+use crate::later::Said;
 use crate::gfx::{Al, Color, Rect, Surface, f, hex, rc};
 use crate::launch::Go;
 use crate::player::Key;
@@ -30,6 +31,8 @@ pub enum Hit {
     Site(String),
     /// puts this text into the search field
     Fill(String),
+    /// shutting down and the like at a later time
+    Later(PowerDo, crate::later::When),
     /// an open window, its process and its icon
     Window(isize, u32, String),
     /// a program that could be installed: name and id
@@ -105,7 +108,7 @@ pub enum Spot {
     More,
     All,
     User,
-    /// a new version of this program
+    /// a new version of this program, or what is going to happen later
     Update,
 }
 
@@ -174,6 +177,8 @@ pub struct Menu {
     pub month: i32,
     /// the time shown last
     pub minute: String,
+    /// what its button says about shutting down later
+    pub later: String,
     /// the pane a finger pulls
     pub swipe: usize,
     /// below a taskbar at the top: it grows downwards
@@ -381,7 +386,8 @@ impl App {
         // in the grid the tabs stand in the line of the headline
         let th = if tabs && !matches!(layout, Layout::Grid | Layout::Hub) { 40.0 } else { 0.0 };
         let mut spot: Option<(f32, f32)> = None;
-        let new = self.update_label();
+        self.menu.later = self.later_label();
+        let new = self.badge_label();
         let new_w = if new.is_empty() { 0.0 } else { self.gfx.width(&new, f(12.5)) + 54.0 };
         let c = &self.cfg;
         let pins_h: f32 = shown.iter().map(|g| 32.0 + if c.pins[*g].closed { 0.0 } else { (c.pins[*g].items.len() as f32 / cols).ceil() * cell }).sum();
@@ -965,7 +971,7 @@ impl App {
         }
         // one found only by a guess at a typing mistake may well be another one
         let sure = |c: &Cell| search::score(&q, &util::fold(&c.label)).is_none_or(|s| s >= 200);
-        !self.menu.cells.iter().any(|c| matches!(c.what, What::Hit(Hit::App(_))) && sure(c) || matches!(c.what, What::Hit(Hit::Sum(_) | Hit::Command(..) | Hit::Site(_) | Hit::Fill(_))))
+        !self.menu.cells.iter().any(|c| matches!(c.what, What::Hit(Hit::App(_))) && sure(c) || matches!(c.what, What::Hit(Hit::Sum(_) | Hit::Command(..) | Hit::Site(_) | Hit::Fill(_) | Hit::Later(..))))
     }
     fn push_windows(&mut self, v: Vec<crate::opened::Window>, row: f32) {
         if !v.is_empty() {
@@ -997,6 +1003,18 @@ impl App {
                 }
                 return;
             }
+        }
+        let later = crate::later::parse(&text).filter(|(p, _)| crate::later::choices(&self.cfg).contains(p));
+        if let Some((p, Said::Time(w))) = later {
+            let more = match w {
+                crate::later::When::In(_) => tr("Eingabe stellt es ein, im Menü lässt es sich abbrechen", "Enter sets it, the menu takes it back").to_string(),
+                crate::later::When::At(_) => format!("in {}", crate::later::span(crate::later::Later::new(p, w, crate::later::clock()).left(crate::later::clock()))),
+            };
+            self.push_row(0, What::Hit(Hit::Later(p, w)), format!("{} {}", power_name(p), crate::later::when_text(w)), more, row.max(42.0));
+            return;
+        }
+        if let Some((p, Said::Part)) = later {
+            self.push_later(p, row);
         }
         if let Some((words, f)) = search::filter(&text, now, search::midnight(now)).filter(|_| self.cfg.find_files) {
             self.push_files(&util::fold(&words), Some(&f), 60);
@@ -1116,11 +1134,19 @@ impl App {
                 }
             }
         }
+        if let Some((p, Said::Word)) = later {
+            self.push_later(p, row);
+        }
         if self.menu.cells.iter().all(|c| c.pane != 0) {
             self.push_row(0, What::Nothing, tr("Nichts gefunden", "Nothing found").into(), String::new(), 60.0).kind = Kind::Hint;
         }
     }
 
+    /// How a later time is written; chosen, it begins one.
+    fn push_later(&mut self, p: PowerDo, row: f32) {
+        let (l, at) = (power_name(p).to_lowercase(), tr("um", "at"));
+        self.push_row(0, What::Hit(Hit::Fill(format!("{l} {at} "))), format!("{} {at} 23:00, in 45 min …", power_name(p)), tr("Mit Zeitangabe", "At a later time").into(), row.max(42.0));
+    }
     fn push_files(&mut self, q: &str, f: Option<&search::Filter>, max: usize) {
         let v = self.finder.best(q, f, max);
         let (complete, full) = { let g = self.finder.files.lock().unwrap(); (g.complete, g.complete && g.full) };
@@ -1350,6 +1376,11 @@ impl App {
                         self.menu.q.insert(&s);
                         return self.typed();
                     }
+                    Hit::Later(p, w) => {
+                        self.menu.q.clear();
+                        self.typed();
+                        return self.do_act(Act::LaterSet(p, w));
+                    }
                     Hit::App(_) => return,
                     Hit::Install(n, id) => {
                         let v = vec![
@@ -1460,6 +1491,7 @@ impl App {
             Spot::More => tr("Ein/Aus: weitere", "Power: more").into(),
             Spot::All => (if self.menu.view == View::All { tr("Zurück", "Back") } else { tr("Alle Programme", "All programs") }).into(),
             Spot::User => format!("{} {}", tr("Konto", "Account"), self.user.name).trim().into(),
+            Spot::Update if !self.menu.later.is_empty() => self.menu.later.clone(),
             Spot::Update => format!("Gimbo Start · {}", self.update_label()),
         }
     }
@@ -1486,6 +1518,10 @@ impl App {
             Spot::Power | Spot::More => self.power_popup(s),
             Spot::All => self.toggle_all(),
             Spot::User => self.user_popup(),
+            Spot::Update if self.usage.later.is_some() => {
+                let (v, r) = (self.later_ask(), self.spot_rect(s));
+                self.open_popup(v, r, &self.later_label());
+            }
             Spot::Update => {
                 self.fx.push(Fx::Hide);
                 self.fx.push(Fx::Settings(crate::settings::UPDATES));
@@ -1510,6 +1546,10 @@ impl App {
             Err(_) => update::hint(&Status::Idle, found, self.cfg.updates),
         }
     }
+    /// What stands on that button: a later end comes before a new version.
+    fn badge_label(&self) -> String {
+        if self.menu.later.is_empty() { self.update_label() } else { self.later_short() }
+    }
     fn update_label(&self) -> String {
         self.new_version().map(|v| format!("{} {}", tr("Update auf", "Update to"), update::ver_text(v))).unwrap_or_default()
     }
@@ -1524,7 +1564,7 @@ impl App {
 
     fn power_popup(&mut self, s: Spot) {
         let r = self.spot_rect(s);
-        let v = power_items(&self.cfg);
+        let v = self.power_list();
         self.open_popup(v, r, "");
     }
     /// Asks once more before anything that closes the programs.
@@ -1566,7 +1606,7 @@ impl App {
     }
     /// The choices of the power button, from the menu of the right mouse button.
     pub fn power_choices(&mut self) {
-        let v = power_items(&self.cfg);
+        let v = self.power_list();
         self.next_choice(v, "");
     }
     fn user_popup(&mut self) {
@@ -2684,6 +2724,8 @@ impl App {
                             Hit::Sum(_) => '\u{E8EF}',
                             Hit::Install(..) => '\u{E896}',
                             Hit::Command(..) => '\u{E756}',
+                            Hit::Later(..) => '\u{E916}',
+                            Hit::Fill(s) if !s.starts_with('!') => '\u{E916}',
                             Hit::Web | Hit::Site(_) | Hit::Fill(_) => '\u{E774}',
                             _ => ' ',
                         };
@@ -2808,11 +2850,15 @@ impl App {
             }
             self.plate(b, rad, on, dn || wide && !column, t);
             let i = rc(b.x + 9.0, b.y + (b.h - 18.0) / 2.0, 18.0, 18.0);
-            let logo = crate::symbol::logo((i.w * self.gfx.scale).round() as u32);
-            self.gfx.image(&logo, i, 1.0);
-            self.gfx.dot(i.right() + 0.5, i.y, 4.0, t.link);
+            if self.menu.later.is_empty() {
+                let logo = crate::symbol::logo((i.w * self.gfx.scale).round() as u32);
+                self.gfx.image(&logo, i, 1.0);
+                self.gfx.dot(i.right() + 0.5, i.y, 4.0, t.link);
+            } else {
+                self.gfx.glyph('\u{E916}', i, 16.0, t.link);
+            }
             if wide {
-                let s = self.update_label();
+                let s = self.badge_label();
                 self.gfx.text(&s, rc(b.x + 39.0, b.y, b.w - 42.0, b.h), f(if column { 13.0 } else { 12.5 }), t.text, Al::L);
             }
         }
@@ -2959,7 +3005,7 @@ impl App {
                 _ => return,
             },
             Spot::Power if self.menu.power.w < 60.0 => (if self.cfg.power == PowerDo::Menu { tr("Ein/Aus", "Power") } else { power_name(self.cfg.power) }).into(),
-            Spot::Update if self.menu.update.w < 60.0 => format!("Gimbo Start · {}", self.update_label()),
+            Spot::Update if self.menu.update.w < 60.0 => self.spot_name(s),
             Spot::All if self.menu.all.w < 60.0 => (if self.menu.view == View::All { tr("Zurück", "Back") } else { tr("Alle Programme", "All programs") }).into(),
             _ => return,
         };

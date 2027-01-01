@@ -261,6 +261,8 @@ pub struct Config {
     /// left out of the choices of the power button
     pub power_hide: Vec<PowerDo>,
     pub power_ask: bool,
+    /// a later time can be given
+    pub power_later: bool,
     /// the mouse wheel on the start button changes the volume
     pub wheel_volume: bool,
     /// pointing at the start button opens the menu, after so many milliseconds
@@ -360,6 +362,7 @@ impl Default for Config {
             power: PowerDo::Menu,
             power_hide: Vec::new(),
             power_ask: false,
+            power_later: true,
             wheel_volume: false,
             hover_open: false,
             hover_ms: 400,
@@ -844,6 +847,8 @@ pub struct Usage {
     /// where the menu was left
     pub page: u32,
     pub all: bool,
+    /// shutting down and the like at a later time
+    pub later: Option<crate::later::Later>,
     /// could not be read: not to be overwritten
     #[serde(skip)]
     pub locked: bool,
