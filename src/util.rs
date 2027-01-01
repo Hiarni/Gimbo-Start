@@ -256,13 +256,24 @@ pub fn fold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars().flat_map(char::to_lowercase) {
         match c {
-            'ä' | 'à' | 'á' | 'â' | 'ã' | 'å' => out.push('a'),
-            'ö' | 'ò' | 'ó' | 'ô' | 'õ' | 'ø' => out.push('o'),
-            'ü' | 'ù' | 'ú' | 'û' => out.push('u'),
-            'é' | 'è' | 'ê' | 'ë' => out.push('e'),
-            'í' | 'ì' | 'î' | 'ï' => out.push('i'),
-            'ç' => out.push('c'),
-            'ñ' => out.push('n'),
+            'ä' | 'à' | 'á' | 'â' | 'ã' | 'å' | 'ā' | 'ă' | 'ą' => out.push('a'),
+            'ö' | 'ò' | 'ó' | 'ô' | 'õ' | 'ø' | 'ō' | 'ő' => out.push('o'),
+            'ü' | 'ù' | 'ú' | 'û' | 'ū' | 'ů' | 'ű' | 'ų' => out.push('u'),
+            'é' | 'è' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' => out.push('e'),
+            'í' | 'ì' | 'î' | 'ï' | 'ī' | 'į' | 'ı' => out.push('i'),
+            'ç' | 'ć' | 'č' => out.push('c'),
+            'ñ' | 'ń' | 'ň' | 'ņ' => out.push('n'),
+            'ś' | 'š' | 'ş' | 'ș' => out.push('s'),
+            'ź' | 'ż' | 'ž' => out.push('z'),
+            'ł' | 'ľ' | 'ĺ' | 'ļ' => out.push('l'),
+            'ď' | 'đ' => out.push('d'),
+            'ť' | 'ţ' | 'ț' => out.push('t'),
+            'ř' | 'ŕ' => out.push('r'),
+            'ý' | 'ÿ' => out.push('y'),
+            'ğ' | 'ģ' => out.push('g'),
+            'ķ' => out.push('k'),
+            'œ' => out.push_str("oe"),
+            'æ' => out.push_str("ae"),
             'ß' => out.push_str("ss"),
             // signs of a letter written in two parts, as the Mac does
             '\u{300}'..='\u{36F}' => {}
@@ -387,6 +398,7 @@ mod tests {
     #[test]
     fn folding() {
         assert_eq!(fold("Größe Café"), "grosse cafe");
+        assert_eq!(fold("Škoda Łódź Dvořák Œuvre İstanbul Kőszeg Æther"), "skoda lodz dvorak oeuvre istanbul koszeg aether");
     }
     #[test]
     fn safe_write_replaces() {

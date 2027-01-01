@@ -58,7 +58,8 @@ impl Known {
     }
     pub fn folder(&self) -> Option<PathBuf> {
         match &self.open {
-            Folder(id) => util::known_folder(id),
+            // (there or not: one on a server that is off would keep the menu waiting)
+            Folder(id) => util::folder_to_be(id),
             Run(..) => None,
         }
     }

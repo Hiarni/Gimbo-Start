@@ -126,9 +126,27 @@ fn walk_all(folders: &[Option<PathBuf>], out: &mut Vec<App>) -> bool {
     }
     all
 }
+/// Out of reach for now, unlike a folder that is gone or not for us.
+pub fn passing(e: &std::io::Error, at: &Path) -> bool {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        PermissionDenied => false,
+        NotFound => crate::cfg::away(at),
+        _ => true,
+    }
+}
+/// Reads on after something that could not be read, and tells of it at the end.
 fn walk(dir: &Path, folder: &str, depth: u32, out: &mut Vec<App>) -> std::io::Result<()> {
     let rd = std::fs::read_dir(dir)?;
-    for e in rd.flatten() {
+    let mut lost = Ok(());
+    for e in rd {
+        let e = match e {
+            Ok(e) => e,
+            Err(e) => {
+                lost = if passing(&e, dir) { Err(e) } else { lost };
+                continue;
+            }
+        };
         let p = e.path();
         let s = p.to_string_lossy().into_owned();
         let Ok(t) = e.file_type() else { continue };
@@ -137,7 +155,11 @@ fn walk(dir: &Path, folder: &str, depth: u32, out: &mut Vec<App>) -> std::io::Re
                 // the name Windows shows (translated by desktop.ini)
                 let n = item(&s).map(|i| display_name(&i)).ok().filter(|n| !n.is_empty()).unwrap_or_else(|| e.file_name().to_string_lossy().into_owned());
                 // folders inside folders lie flat in the outer one
-                let _ = walk(&p, if folder.is_empty() { &n } else { folder }, depth + 1, out);
+                if let Err(e) = walk(&p, if folder.is_empty() { &n } else { folder }, depth + 1, out) {
+                    if passing(&e, &p) {
+                        lost = Err(e);
+                    }
+                }
             }
         } else if p.extension().is_some_and(|x| ["lnk", "url", "appref-ms", "exe"].iter().any(|k| x.eq_ignore_ascii_case(k))) {
             let name = item(&s).map(|i| display_name(&i)).unwrap_or_default();
@@ -148,7 +170,7 @@ fn walk(dir: &Path, folder: &str, depth: u32, out: &mut Vec<App>) -> std::io::Re
             }
         }
     }
-    Ok(())
+    lost
 }
 
 /// The programs, and whether that is all: right after signing in the shell may not be ready yet.
@@ -393,6 +415,13 @@ mod tests {
         assert!(!walk_all(&[Some(d.clone()), Some(Path::new(&free).join("Start").join("Programs"))], &mut out));
         assert!(!walk_all(&[None, Some(d.clone())], &mut out));
         let _ = std::fs::remove_dir(&d);
+    }
+    #[test]
+    fn what_cannot_be_read_for_now_makes_a_list_with_holes() {
+        use std::io::{Error, ErrorKind};
+        let here = std::env::temp_dir().join("nie");
+        let of = |k: ErrorKind| passing(&Error::from(k), &here);
+        assert_eq!((of(ErrorKind::PermissionDenied), of(ErrorKind::NotFound), of(ErrorKind::TimedOut), passing(&Error::from_raw_os_error(64), &here)), (false, false, true, true));
     }
     #[test]
     fn the_list_of_the_last_time() {

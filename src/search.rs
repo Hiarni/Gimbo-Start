@@ -75,7 +75,11 @@ fn near(w: &str, p: &str) -> bool {
     }
     let (a, b): (Vec<char>, Vec<char>) = (w.chars().collect(), p.chars().collect());
     let i = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    if i == 0 || i >= b.len() || i >= a.len() {
+    // the whole word, and one letter too many
+    if i >= b.len() {
+        return a.len() == i + 1;
+    }
+    if i == 0 || i >= a.len() {
         return false;
     }
     let rest = |a: &[char], b: &[char]| b.len() >= a.len() && a == &b[..a.len()];
@@ -89,12 +93,16 @@ pub fn calc(s: &str) -> Option<f64> {
     let t: Vec<char> = s.trim().trim_end_matches('=').chars().filter(|c| !c.is_whitespace()).collect();
     // error codes (0x80070005) and dates are looked for, not worked out
     let date = t.len() == 10 && t.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == '-' } else { c.is_ascii_digit() });
+    // 31/12/2026
+    let text: String = t.iter().collect();
+    let day = text.split('/').map(|g| (g.len(), g.bytes().all(|b| b.is_ascii_digit()))).collect::<Vec<_>>();
+    let date = date || matches!(day[..], [(1 | 2, true), (1 | 2, true), (4, true)]);
     if date || t.starts_with(&['0', 'x']) || !t.iter().any(|c| c.is_ascii_digit()) || !t.iter().skip(1).any(|c| "+-*/^x×÷:%−".contains(*c)) || t.len() > 200 {
         return None;
     }
     // an address of the network, also where every part has three digits
     let head: String = t.iter().take_while(|c| c.is_ascii_digit() || **c == '.').collect();
-    if head.split('.').count() == 4 && head.split('.').all(|g| g.parse::<u8>().is_ok()) && matches!(t.get(head.len()), None | Some('/' | ':')) {
+    if head.split('.').count() == 4 && head.split('.').all(|g| g.parse::<u8>().is_ok()) && matches!(t.get(head.len()), None | Some('/' | ':' | '-' | '−')) {
         return None;
     }
     let mut p = Calc { t, i: 0, deep: 0 };
@@ -116,6 +124,8 @@ impl Calc {
     }
     fn sum(&mut self) -> Option<f64> {
         let mut v = self.product()?;
+        // the largest so far: what binary numbers leave over comes from it
+        let mut big = v.abs();
         while let Some(o) = self.eat("+-−") {
             // "200+10%": a share of what is there
             let at = self.i;
@@ -124,8 +134,9 @@ impl Calc {
                 r *= v;
             }
             let s = if o == '+' { v + r } else { v - r };
-            // 0.1+0.2-0.3 is nothing, not what binary numbers leave over
-            v = if s.abs() < 1e-15 * v.abs().max(r.abs()) { 0.0 } else { s };
+            big = big.max(r.abs()).max(s.abs());
+            // 0.1+0.2-0.3 and 100.1-100-0.1 are nothing
+            v = if s.abs() < 1e-15 * big { 0.0 } else { s };
         }
         Some(v)
     }
@@ -395,6 +406,7 @@ pub struct Filter {
     min: Option<u64>,
     max: Option<u64>,
     since: Option<u64>,
+    until: Option<u64>,
 }
 const KINDS: &[(&str, &str)] = &[
     ("bild bilder foto fotos picture pictures image images", "jpg jpeg png gif bmp webp heic avif tif tiff svg raw cr2 nef dng"),
@@ -409,7 +421,7 @@ impl Filter {
         if self.dirs != f.dir && (self.dirs || !self.ext.is_empty() || self.min.is_some() || self.max.is_some()) {
             return false;
         }
-        (self.ext.is_empty() || f.key.rsplit_once('.').is_some_and(|(_, e)| self.ext.iter().any(|x| x == e))) && self.min.is_none_or(|m| f.size >= m) && self.max.is_none_or(|m| f.size <= m) && self.since.is_none_or(|s| f.changed >= s)
+        (self.ext.is_empty() || f.key.rsplit_once('.').is_some_and(|(_, e)| self.ext.iter().any(|x| x == e))) && self.min.is_none_or(|m| f.size >= m) && self.max.is_none_or(|m| f.size <= m) && self.since.is_none_or(|s| f.changed >= s) && self.until.is_none_or(|u| f.changed < u)
     }
 }
 /// Takes "ext:pdf", "art:bild", "größe:>10mb", "geändert:woche" out of the text.
@@ -440,9 +452,11 @@ pub fn filter(s: &str, now: u64, midnight: u64) -> Option<(String, Filter)> {
                         "" | "mb" | "m" => 1u64 << 20,
                         "kb" | "k" => 1 << 10,
                         "gb" | "g" => 1 << 30,
+                        "tb" | "t" => 1 << 40,
+                        "b" => 1,
                         _ => return None,
                     };
-                    let b = (n[..i].replace(',', ".").parse::<f64>().ok()? * k as f64) as u64;
+                    let b = (number(&n[..i], util::german())? * k as f64) as u64;
                     if at_most { f.max = Some(b) } else { f.min = Some(b) }
                     Some(())
                 }
@@ -453,6 +467,12 @@ pub fn filter(s: &str, now: u64, midnight: u64) -> Option<(String, Filter)> {
                         "woche" | "week" => now.saturating_sub(7 * 86_400),
                         "monat" | "month" => now.saturating_sub(31 * 86_400),
                         "jahr" | "year" => now.saturating_sub(366 * 86_400),
+                        // a year is that year, not so many days
+                        v if v.len() == 4 && v.parse().is_ok_and(|y: u64| (1980..2100).contains(&y)) => {
+                            let y: u64 = v.parse().ok()?;
+                            f.until = Some(new_year(y + 1));
+                            new_year(y)
+                        }
                         v => now.saturating_sub(v.trim_end_matches(['d', 't']).parse::<u32>().ok()? as u64 * 86_400),
                     });
                     Some(())
@@ -466,6 +486,11 @@ pub fn filter(s: &str, now: u64, midnight: u64) -> Option<(String, Filter)> {
         }
     }
     any.then(|| (rest.join(" "), f))
+}
+/// When a year begins here.
+fn new_year(y: u64) -> u64 {
+    let days = 365 * (y - 1970) + (y - 1969) / 4 - (y - 1901) / 100 + (y - 1601) / 400;
+    midnight(days * 86_400 + 43_200)
 }
 /// When the local day of `t` began.
 pub fn midnight(t: u64) -> u64 {
@@ -737,6 +762,8 @@ pub struct Files {
     pub list: Vec<File>,
     pub complete: bool,
     pub full: bool,
+    /// folders that do not answer
+    pub lost: Vec<String>,
 }
 
 pub const MAX_FILES: usize = 150_000;
@@ -768,8 +795,9 @@ impl Finder {
             let mut left = MAX_FILES;
             let mut batch = Vec::new();
             let mut last = std::time::Instant::now();
-            // folders in width first: what lies near the top is what people look for
-            let mut level: Vec<(PathBuf, u32)> = folders.into_iter().map(|f| (f, 0)).collect();
+            // folders in width first: what lies near the top is what people look
+            // for, and those of another computer after all others: it may be off, and that takes its time
+            let (far, near): (Vec<PathBuf>, Vec<PathBuf>) = folders.into_iter().partition(|f| util::is_remote(&f.to_string_lossy()));
             let mut seen = std::collections::HashSet::new();
             let deliver = |batch: &mut Vec<File>, complete: bool, full: bool| {
                 let mut g = files.lock().unwrap();
@@ -785,51 +813,66 @@ impl Finder {
                 }
                 true
             };
-            while !level.is_empty() && left > 0 {
-                let mut next = Vec::new();
-                for (d, depth) in level {
-                    if turn.load(Ordering::SeqCst) != my {
-                        return;
-                    }
-                    if !seen.insert(d.to_string_lossy().to_lowercase()) {
-                        continue;
-                    }
-                    let Ok(rd) = std::fs::read_dir(&d) else { continue };
-                    for e in rd.flatten() {
-                        use std::os::windows::fs::MetadataExt;
-                        let Ok(m) = e.metadata() else { continue };
-                        let a = m.file_attributes();
-                        // hidden and system files; links and junctions lead in circles
-                        // (OneDrive's placeholders are reparse points too, but no links)
-                        if a & 0x6 != 0 || e.file_type().is_ok_and(|t| t.is_symlink()) {
+            let all = [near, far].map(|v| v.into_iter().map(|f| (f, 0)).collect::<Vec<(PathBuf, u32)>>());
+            for (n, mut level) in all.into_iter().enumerate() {
+                if n > 0 && !level.is_empty() && !batch.is_empty() && !deliver(&mut batch, false, false) {
+                    return;
+                }
+                while !level.is_empty() && left > 0 {
+                    let mut next = Vec::new();
+                    for (d, depth) in level {
+                        if turn.load(Ordering::SeqCst) != my {
+                            return;
+                        }
+                        if !seen.insert(d.to_string_lossy().to_lowercase()) {
                             continue;
                         }
-                        let n = e.file_name().to_string_lossy().into_owned();
-                        if m.is_dir() {
-                            if n.starts_with('.') || n == "node_modules" || n == "__pycache__" || n == "target" || n == "obj" {
+                        let rd = match std::fs::read_dir(&d) {
+                            Ok(rd) => rd,
+                            Err(e) => {
+                                // what was asked for and does not answer is named
+                                if depth == 0 && crate::apps::passing(&e, &d) {
+                                    files.lock().unwrap().lost.push(d.file_name().unwrap_or(d.as_os_str()).to_string_lossy().into_owned());
+                                }
                                 continue;
                             }
-                            if depth < 12 {
-                                next.push((e.path(), depth + 1));
+                        };
+                        for e in rd.flatten() {
+                            use std::os::windows::fs::MetadataExt;
+                            let Ok(m) = e.metadata() else { continue };
+                            let a = m.file_attributes();
+                            // hidden and system files; links and junctions lead in circles
+                            // (OneDrive's placeholders are reparse points too, but no links)
+                            if a & 0x6 != 0 || e.file_type().is_ok_and(|t| t.is_symlink()) {
+                                continue;
+                            }
+                            let n = e.file_name().to_string_lossy().into_owned();
+                            if m.is_dir() {
+                                if n.starts_with('.') || n == "node_modules" || n == "__pycache__" || n == "target" || n == "obj" {
+                                    continue;
+                                }
+                                if depth < 12 {
+                                    next.push((e.path(), depth + 1));
+                                }
+                            }
+                            batch.push(File { path: e.path(), key: util::fold(&n), dir: m.is_dir(), size: m.file_size(), changed: (m.last_write_time() / 10_000_000).saturating_sub(11_644_473_600) });
+                            left -= 1;
+                            if left == 0 {
+                                break;
                             }
                         }
-                        batch.push(File { path: e.path(), key: util::fold(&n), dir: m.is_dir(), size: m.file_size(), changed: (m.last_write_time() / 10_000_000).saturating_sub(11_644_473_600) });
-                        left -= 1;
                         if left == 0 {
                             break;
                         }
-                    }
-                    if left == 0 {
-                        break;
-                    }
-                    if last.elapsed().as_millis() > 150 && !batch.is_empty() {
-                        last = std::time::Instant::now();
-                        if !deliver(&mut batch, false, false) {
-                            return;
+                        if last.elapsed().as_millis() > 150 && !batch.is_empty() {
+                            last = std::time::Instant::now();
+                            if !deliver(&mut batch, false, false) {
+                                return;
+                            }
                         }
                     }
+                    level = next;
                 }
-                level = next;
             }
             deliver(&mut batch, true, left == 0);
         };
@@ -933,6 +976,17 @@ mod tests {
         assert!(x.ext.iter().any(|e| e == "jpg"));
         assert_eq!(f("modified:3d").unwrap().1.since, Some(1_000_000_000 - 3 * 86_400));
         assert_eq!(f("geändert:heute").unwrap().1.since, Some(999_990_000));
+        // thousands as in a sum, and the largest and smallest sizes
+        let min = |s| f(s).unwrap().1.min;
+        assert_eq!((min("size:>2tb"), min("größe:100b"), min(if util::german() { "größe:>1.000mb" } else { "size:>1,000mb" })), (Some(2 << 40), Some(100), Some(1000 << 20)));
+        // a year, not as many days
+        let y = f("datum:2024").unwrap().1;
+        let at = |t: Option<u64>| (day_at(t.unwrap(), 0, 0), ((t.unwrap() + 43_200) / 86_400) as i64);
+        assert_eq!((at(y.since), at(y.until)), ((y.since, 19_723), (y.until, 20_089)));
+        let file = |changed| File { path: PathBuf::new(), key: String::new(), dir: false, size: 0, changed };
+        assert!(y.fits(&file(y.since.unwrap())) && !y.fits(&file(y.until.unwrap())) && !y.fits(&file(y.since.unwrap() - 1)));
+        assert_eq!([1980, 2001, 2100].map(|y| (new_year(y) + 43_200) / 86_400), [3652, 11_323, 47_482]);
+        assert_eq!(f("datum:30").unwrap().1.until, None);
     }
     #[test]
     fn web_shortcuts() {
@@ -958,13 +1012,16 @@ mod tests {
             std::fs::write(d.join(f), b"x").unwrap();
         }
         let mut f = Finder::new();
-        f.start(vec![d.clone()], HWND::default(), 0);
+        let off = format!(r"{}:\weg", ('E'..='Z').rev().find(|c| !Path::new(&format!("{c}:\\")).exists()).unwrap());
+        f.start(vec![off.into(), d.join("nie"), d.clone()], HWND::default(), 0);
         for _ in 0..200 {
             if f.files.lock().unwrap().complete {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        // one whose drive is gone is named, one never made is just empty
+        assert_eq!(f.files.lock().unwrap().lost, ["weg"]);
         let b = f.best("rechnung", None, 10);
         assert_eq!(b.len(), 2, "{b:?}");
         let only = |s: &str| {
@@ -990,16 +1047,18 @@ mod tests {
         for (s, de, en) in [("1,000", Some(1.0), Some(1000.0)), ("1.000", Some(1000.0), Some(1.0)), ("0,125", Some(0.125), Some(0.125)), ("1.5", Some(1.5), Some(1.5)), ("1.234.567", Some(1_234_567.0), Some(1_234_567.0)), ("1.234,5", Some(1234.5), Some(1234.5)), ("192.168.1.1", None, None), ("1.2.3", None, None), ("030", None, None), ("0", Some(0.0), Some(0.0)), ("12,5", Some(12.5), Some(12.5))] {
             assert_eq!((number(s, true), number(s, false)), (de, en), "{s}");
         }
-        for s in ["0x80070005", "2026-12-31", "030-1234567", "192.168.1.1/24", "192.168.178.100/24", "192.168.178.100:8080"] {
+        for s in ["0x80070005", "2026-12-31", "030-1234567", "192.168.1.1/24", "192.168.178.100/24", "192.168.178.100:8080", "192.168.178.100-200", "31/12/2026", "12/31/2026", "1/2/2026"] {
             assert_eq!(calc(s), None, "{s}");
         }
         assert_eq!(calc("1.234.567.890*2"), Some(2_469_135_780.0));
+        assert_eq!((calc("100/4/5"), calc("10/2/10")), (Some(5.0), Some(0.5)));
         assert_eq!((calc("3x4"), calc("2026-12"), calc("0*3")), (Some(12.0), Some(2014.0), Some(0.0)));
     }
     #[test]
     fn no_leftovers_of_binary_numbers() {
         let show = |v: f64| show_number(v).replace(',', ".");
         assert_eq!((show(1_234_567.1), show(calc("0,1+0,2-0,3").unwrap()), show(1.0 / 3.0), show(0.1 + 0.2)), ("1234567.1".into(), "0".into(), "0.3333333333".into(), "0.3".into()));
+        assert_eq!((calc("100,1-100-0,1"), calc("1000000-999999,5")), (Some(0.0), Some(0.5)));
         assert_eq!((show(1e-7), show(123_456_789_012_345.0), show(-2.5), show(1000.0)), ("1e-7".into(), "123456789012345".into(), "-2.5".into(), "1000".into()));
     }
     #[test]

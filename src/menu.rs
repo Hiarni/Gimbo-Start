@@ -1181,9 +1181,11 @@ impl App {
     }
     fn push_files(&mut self, q: &str, f: Option<&search::Filter>, max: usize) {
         let v = self.finder.best(q, f, max);
-        let (complete, full) = { let g = self.finder.files.lock().unwrap(); (g.complete, g.complete && g.full) };
+        let (complete, full, lost) = { let g = self.finder.files.lock().unwrap(); (g.complete, g.complete && g.full, g.lost.join(", ")) };
         let row = self.row_h().max(42.0);
-        if !v.is_empty() || !complete || full {
+        if complete && !lost.is_empty() {
+            self.push_head(0, &format!("{} {lost}", tr("Dateien · nicht erreichbar:", "Files · not within reach:")), What::Nothing);
+        } else if !v.is_empty() || !complete || full {
             self.push_head(0, if full { tr("Dateien · nur die ersten 150.000", "Files · only the first 150,000") } else if complete { tr("Dateien", "Files") } else { tr("Dateien · suche noch …", "Files · still searching …") }, What::Nothing);
         }
         for (p, dir) in v {
@@ -1196,7 +1198,7 @@ impl App {
     /// The text changed: new hits, the first one chosen.
     pub fn typed(&mut self) {
         if self.searching() {
-            if self.cfg.find_files && self.menu.q.text().trim().chars().count() >= 2 && !self.demo {
+            if self.cfg.find_files && self.menu.q.text().trim().chars().count() >= 2 && !self.demo && !self.finder.active {
                 let folders = self.cfg.folders.iter().filter_map(|f| known::folder_of(f)).collect();
                 self.finder.start(folders, self.main, crate::app::WM_FILES);
             }
@@ -3183,7 +3185,8 @@ pub fn known_icon(k: &known::Known) -> String {
 }
 fn icon_path(k: &known::Known) -> String {
     match &k.open {
-        known::Open::Folder(_) => k.folder().unwrap_or_default().to_string_lossy().into_owned(),
+        // (without one its sign is shown)
+        known::Open::Folder(_) => k.folder().map(|p| p.to_string_lossy().into_owned()).filter(|p| util::is_remote(p) || std::path::Path::new(p).exists()).unwrap_or_default(),
         known::Open::Run(f, _) => ["%windir%\\", "%windir%\\System32\\", "%windir%\\System32\\WindowsPowerShell\\v1.0\\", "%localappdata%\\Microsoft\\WindowsApps\\"]
             .iter()
             .map(|d| util::expand(&format!("{d}{f}")))
