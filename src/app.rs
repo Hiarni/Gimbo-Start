@@ -2054,6 +2054,7 @@ pub fn run(open: usize, first_settings: bool) -> windows::core::Result<()> {
         }
         a.scan();
         put(a);
+        crate::early::fit();
         hook::start(h, WM_TOGGLE, WM_NATIVE);
         let _watch = hook::watch_native();
         let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);

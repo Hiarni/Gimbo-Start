@@ -98,6 +98,10 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Software\Classes\AllFilesystemObjects\shell\GimboStart.Pin"; ValueType: none; Flags: dontcreatekey uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\Drive\shell\GimboStart.Pin"; ValueType: none; Flags: dontcreatekey uninsdeletekey
 
+[UninstallRun]
+; the task that starts it right after signing in
+Filename: "{app}\{#AppExe}"; Parameters: "--forget-autostart"; RunOnceId: "Autostart"
+
 [UninstallDelete]
 ; made by the app itself when it updates
 Type: files; Name: "{app}\{#AppExe}.old"

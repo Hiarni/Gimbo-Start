@@ -4,6 +4,7 @@
 mod app;
 mod apps;
 mod cfg;
+mod early;
 mod gfx;
 mod hook;
 mod icons;
@@ -74,6 +75,12 @@ fn main() {
         let _ = std::env::set_current_dir(d);
     }
     std::panic::set_hook(Box::new(|i| util::log(&format!("crash: {i}"))));
+    if has(early::ARG) {
+        return early::run();
+    }
+    if has("--forget-autostart") {
+        return early::forget();
+    }
     let cmd = if has("--quit") { 3 } else if has("--toggle") { 1 } else { 2 };
 
     // the old version makes room for the new one

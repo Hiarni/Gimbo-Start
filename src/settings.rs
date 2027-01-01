@@ -2583,7 +2583,9 @@ pub fn perform(d: Do) {
             app::with(|a| a.repaint_set());
         }
         Do::Autostart(on) => {
-            if !set_autostart(on) {
+            let ok = set_autostart(on);
+            crate::early::fit();
+            if !ok {
                 note(tr("Windows hat die Änderung nicht angenommen", "Windows did not accept the change").into());
             }
             app::with(|a| a.repaint_set());

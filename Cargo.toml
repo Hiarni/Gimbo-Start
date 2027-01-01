@@ -47,6 +47,7 @@ features = [
     "Win32_System_Variant",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
+    "Win32_System_TaskScheduler",
     "Win32_System_Recovery",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
