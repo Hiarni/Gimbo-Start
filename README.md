@@ -8,7 +8,7 @@
 
 **Ein eigenes Startmenü für Windows, mit eigenem Symbol auf der Taskleiste.**
 
-Sechs Layouts · eigener Startknopf · schnelle Suche · Anheften und Gruppen · rund 1,7 MB groß · greift nicht in Windows ein
+Sechs Layouts · eigener Startknopf · schnelle Suche · Anheften und Gruppen · rund 1,8 MB groß · greift nicht in Windows ein
 
 ![Version](https://img.shields.io/github/v/release/Hiarni/Gimbo-Start?label=Version&color=c8963c)
 ![Windows](https://img.shields.io/badge/Windows-11-0078d4?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCcgZmlsbD0nd2hpdGUnPjxwYXRoIGQ9J00zIDNoMThhMSAxIDAgMCAxIDEgMXYxMmExIDEgMCAwIDEtMSAxaC03djJoM3YySDd2LTJoM3YtMkgzYTEgMSAwIDAgMS0xLTFWNGExIDEgMCAwIDEgMS0xem0xIDJ2MTBoMTZWNXonLz48L3N2Zz4%3D&logoColor=white)
@@ -127,7 +127,7 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 | **Symbolleiste** | Ordner, Werkzeuge, Programme und Webseiten am Rand, frei gestaltbar; Ordner klappen auf Wunsch als Menü auf; was keinen Platz hat, liegt hinter „…“ |
 | **Aussehen** | Hell, Warm, Dunkel oder wie Windows, eigene Farben, Milchglas, durchsichtig oder deckend, Hintergrundbild, Größe 80 bis 200 % |
 | **Platz** | Am Startknopf, links, in der Mitte oder in der Bildschirmmitte, mit wählbarem Abstand; auf Wunsch der Startknopf auf allen Bildschirmen |
-| **Tasten** | Windows-Taste und Strg+Esc, beide abschaltbar; die Windows-Taste öffnet Gimbo Start auch über Programmen mit Administratorrechten; Kürzel wie Win+E bleiben; Alt+1 bis Alt+0 starten im Menü die ersten zehn Anheftungen; eigene Kürzel für Programme gelten überall |
+| **Tasten** | Windows-Taste und Strg+Esc, beide abschaltbar; die Windows-Taste öffnet Gimbo Start auch über Programmen mit Administratorrechten, ohne dass das Startmenü von Windows aufblitzt; Kürzel wie Win+E bleiben; Alt+1 bis Alt+0 starten im Menü die ersten zehn Anheftungen; eigene Kürzel für Programme gelten überall |
 | **Beim Öffnen** | Beginnt mit der zuletzt gewählten Seite und auf Wunsch mit „Alle Programme“, wenn es zuletzt offen war |
 | **Maus** | Mittlere Taste auf dem Startknopf frei belegbar; auf Wunsch regelt das Mausrad dort die Lautstärke, und das Menü öffnet schon beim Zeigen; rechte Taste zeigt das Schnellmenü von Windows (Win+X); in Vollbildspielen bleibt das Menü auf Wunsch zu |
 | **Windows-Taskleiste** | Ausrichtung, Suche, Gruppieren, Sekunden in der Uhr und mehr an einem Ort |
@@ -165,7 +165,8 @@ Ab Werk ist das Menü schlicht. Was dazukommt, schaltest du in den Einstellungen
 ## Darauf ist Verlass
 
 - **Kein Eingriff in Windows:** Gimbo Start legt sein Symbol über den Startknopf und verändert weder Explorer noch Systemdateien. Beendest du es, ist sofort alles wie vorher.
-- **Sparsam:** Im Leerlauf keine Prozessorzeit und unter 10 MB eigener Speicher, nach dem Öffnen des Menüs meist 12 bis 45 MB. Kein Dienst, kein Suchindex.
+- **Sofort da:** Gimbo Start ist gleich nach dem Anmelden bereit. Programmliste und Symbole liegen schon vor, wenn du das Menü öffnest.
+- **Sparsam:** Im Leerlauf keine Prozessorzeit und meist 10 bis 20 MB eigener Speicher, nach dem Öffnen des Menüs bis etwa 45 MB. Kein Dienst, kein Suchindex.
 - **Fängt sich selbst:** Startet der Explorer neu, kommt das Symbol zurück. Stürzt Gimbo Start ab, startet Windows es neu.
 - **Privat:** Kein Konto, keine Telemetrie. Verbindungen gibt es nur zu GitHub für Updates und zur Suchmaschine, wenn du eine Websuche auswählst. Ist die Suche nach Programmen zum Installieren eingeschaltet, lädt winget von Windows dafür ab und zu seine Programmliste.
 

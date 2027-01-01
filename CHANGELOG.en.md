@@ -12,6 +12,35 @@
 
 </div>
 
+## 1.3.2
+
+- **Programs and icons at once:** The menu opens with its list and icons ready instead of loading them bit by bit
+- **Starts right along with Windows:** Gimbo Start is ready directly after signing in instead of after about a minute
+- **Only one Start menu:** Over programs with administrator rights Windows’ own Start menu does not open at all any more, not even for a moment
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Start@main/docs/badges/fix-en-13.svg" alt="13 bug fixes – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Windows_key-3B82F6?style=flat-square" alt="Windows key"></picture> | Over programs with administrator rights Gimbo Start now stays open instead of closing again at once |
+| <picture><img src="https://img.shields.io/badge/Windows_key-3B82F6?style=flat-square" alt="Windows key"></picture> | Going on with Alt+Tab or Win+S right after opening works: the menu closes instead of pushing itself to the front again |
+| <picture><img src="https://img.shields.io/badge/Windows_key-3B82F6?style=flat-square" alt="Windows key"></picture> | Over programs with administrator rights Windows’ own Start menu no longer flashes up briefly |
+| <picture><img src="https://img.shields.io/badge/Windows_key-3B82F6?style=flat-square" alt="Windows key"></picture> | Pressing the key several times very quickly over such programs opens and closes the menu every time |
+| <picture><img src="https://img.shields.io/badge/Menu-8B5CF6?style=flat-square" alt="Menu"></picture> | After signing in, the programs are in the list at once instead of after some seconds |
+| <picture><img src="https://img.shields.io/badge/Menu-8B5CF6?style=flat-square" alt="Menu"></picture> | Icons are there when the menu opens: they are loaded in the background beforehand, several at once |
+| <picture><img src="https://img.shields.io/badge/Menu-8B5CF6?style=flat-square" alt="Menu"></picture> | After installing a program and after closing the settings the icons stay instead of loading again |
+| <picture><img src="https://img.shields.io/badge/Menu-8B5CF6?style=flat-square" alt="Menu"></picture> | When a program is updated, its new icon appears by itself |
+| <picture><img src="https://img.shields.io/badge/Menu-8B5CF6?style=flat-square" alt="Menu"></picture> | Icons of programs on a NAS that is off or on a drive connected later are kept and fetched again |
+| <picture><img src="https://img.shields.io/badge/Menu-8B5CF6?style=flat-square" alt="Menu"></picture> | A Start menu folder that cannot be reached yet no longer empties the list of programs |
+| <picture><img src="https://img.shields.io/badge/Menu-8B5CF6?style=flat-square" alt="Menu"></picture> | The full account name follows when it was not available yet while signing in |
+| <picture><img src="https://img.shields.io/badge/Start_with_Windows-10B981?style=flat-square" alt="Start with Windows"></picture> | Gimbo Start is there right after signing in instead of after about a minute |
+| <picture><img src="https://img.shields.io/badge/Start_with_Windows-10B981?style=flat-square" alt="Start with Windows"></picture> | When the settings lie on a drive that is connected later, Gimbo Start waits for it |
+
+</details>
+
 ## 1.3.1
 
 - **The Windows key reliably opens Gimbo Start:** Even with a program with administrator rights in front, Windows’ own Start menu no longer gets in between

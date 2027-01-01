@@ -8,7 +8,7 @@
 
 **Your own Start menu for Windows, with your own symbol on the taskbar.**
 
-Six layouts · your own Start button · fast search · pins and groups · about 1.7 MB · does not patch Windows
+Six layouts · your own Start button · fast search · pins and groups · about 1.8 MB · does not patch Windows
 
 ![Version](https://img.shields.io/github/v/release/Hiarni/Gimbo-Start?label=Version&color=c8963c)
 ![Windows](https://img.shields.io/badge/Windows-11-0078d4?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCcgZmlsbD0nd2hpdGUnPjxwYXRoIGQ9J00zIDNoMThhMSAxIDAgMCAxIDEgMXYxMmExIDEgMCAwIDEtMSAxaC03djJoM3YySDd2LTJoM3YtMkgzYTEgMSAwIDAgMS0xLTFWNGExIDEgMCAwIDEgMS0xem0xIDJ2MTBoMTZWNXonLz48L3N2Zz4%3D&logoColor=white)
@@ -127,7 +127,7 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 | **Side bar** | Folders, tools, programs and web sites at the edge, designed freely; folders open as a menu if you like; whatever has no room is behind “…” |
 | **Appearance** | Light, warm, dark or like Windows, your own colours, frosted glass, clear or solid, background picture, size 80 to 200% |
 | **Place** | At the Start button, left, centred or in the middle of the screen, with a gap of your choice; the Start button on all screens if you like |
-| **Keys** | Windows key and Ctrl+Esc, both can be switched off; the Windows key opens Gimbo Start over programs with administrator rights too; shortcuts such as Win+E stay; Alt+1 to Alt+0 in the menu start the first ten pins; your own shortcuts for programs work everywhere |
+| **Keys** | Windows key and Ctrl+Esc, both can be switched off; the Windows key opens Gimbo Start over programs with administrator rights too, without Windows’ own Start menu flashing up; shortcuts such as Win+E stay; Alt+1 to Alt+0 in the menu start the first ten pins; your own shortcuts for programs work everywhere |
 | **On opening** | Starts with the page chosen last, and with “All programs” if it was open last, if you like |
 | **Mouse** | Middle button on the Start button does what you choose; if you like, the wheel there sets the volume and the menu opens just by pointing; the right button shows the quick menu of Windows (Win+X); in full-screen games the menu stays closed if you like |
 | **Windows taskbar** | Alignment, search, grouping, seconds in the clock and more in one place |
@@ -165,7 +165,8 @@ Out of the box the menu is plain. Each addition has its own switch in the settin
 ## What you can rely on
 
 - **Windows is not patched:** Gimbo Start lays its symbol over the Start button and changes neither Explorer nor system files. Quit it and everything is as before.
-- **Light:** No processor time when idle and less than 10 MB of its own memory, usually 12 to 45 MB once the menu has been opened. No service, no search index.
+- **There at once:** Gimbo Start is ready right after you sign in. The list of programs and the icons are already there when you open the menu.
+- **Light:** No processor time when idle and usually 10 to 20 MB of its own memory, up to about 45 MB once the menu has been opened. No service, no search index.
 - **Recovers by itself:** If Explorer restarts, the symbol comes back. If Gimbo Start crashes, Windows starts it again.
 - **Private:** No account, no telemetry. It connects only to GitHub for updates and to the search engine when you choose a web search. If the search for programs to install is switched on, Windows’ winget fetches its list of programs now and then.
 

@@ -12,6 +12,35 @@
 
 </div>
 
+## 1.3.2
+
+- **Programme und Symbole sofort da:** Das Menü öffnet sich mit fertiger Liste und fertigen Symbolen, statt sie nach und nach zu laden
+- **Startet gleich mit Windows:** Gimbo Start ist direkt nach dem Anmelden bereit, statt erst nach rund einer Minute
+- **Nur noch ein Startmenü:** Über Programmen mit Administratorrechten geht das Startmenü von Windows gar nicht erst auf, auch nicht für einen Augenblick
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Start@main/docs/badges/fix-de-13.svg" alt="13 Fehlerbehebungen – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Windows--Taste-3B82F6?style=flat-square" alt="Windows-Taste"></picture> | Über Programmen mit Administratorrechten bleibt Gimbo Start jetzt offen, statt sich sofort wieder zu schließen |
+| <picture><img src="https://img.shields.io/badge/Windows--Taste-3B82F6?style=flat-square" alt="Windows-Taste"></picture> | Wer gleich nach dem Öffnen mit Alt+Tab oder Win+S weitergeht, kommt dort an: Das Menü schließt sich, statt sich wieder vorzudrängen |
+| <picture><img src="https://img.shields.io/badge/Windows--Taste-3B82F6?style=flat-square" alt="Windows-Taste"></picture> | Über Programmen mit Administratorrechten blitzt das Startmenü von Windows nicht mehr kurz auf |
+| <picture><img src="https://img.shields.io/badge/Windows--Taste-3B82F6?style=flat-square" alt="Windows-Taste"></picture> | Auch sehr schnelles mehrmaliges Drücken über solchen Programmen öffnet und schließt das Menü jedes Mal |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-8B5CF6?style=flat-square" alt="Menü"></picture> | Programme stehen nach dem Anmelden sofort in der Liste, statt erst nach einigen Sekunden |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-8B5CF6?style=flat-square" alt="Menü"></picture> | Symbole sind beim Öffnen schon da: Sie werden vorher im Hintergrund geladen, und mehrere gleichzeitig |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-8B5CF6?style=flat-square" alt="Menü"></picture> | Nach dem Installieren eines Programms und nach dem Schließen der Einstellungen bleiben die Symbole stehen, statt neu zu laden |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-8B5CF6?style=flat-square" alt="Menü"></picture> | Aktualisiert sich ein Programm, erscheint sein neues Symbol von selbst |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-8B5CF6?style=flat-square" alt="Menü"></picture> | Symbole von Programmen auf einem ausgeschalteten NAS oder später verbundenen Laufwerk bleiben erhalten und werden nachgeholt |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-8B5CF6?style=flat-square" alt="Menü"></picture> | Ein noch nicht erreichbarer Startmenü-Ordner leert die Programmliste nicht mehr |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-8B5CF6?style=flat-square" alt="Menü"></picture> | Der volle Kontoname kommt nach, wenn er beim Anmelden noch nicht zu haben war |
+| <picture><img src="https://img.shields.io/badge/Start_mit_Windows-10B981?style=flat-square" alt="Start mit Windows"></picture> | Gimbo Start ist gleich nach dem Anmelden da, statt erst nach rund einer Minute |
+| <picture><img src="https://img.shields.io/badge/Start_mit_Windows-10B981?style=flat-square" alt="Start mit Windows"></picture> | Liegen die Einstellungen auf einem später verbundenen Laufwerk, wartet Gimbo Start darauf |
+
+</details>
+
 ## 1.3.1
 
 - **Windows-Taste öffnet zuverlässig Gimbo Start:** Auch wenn gerade ein Programm mit Administratorrechten vorn ist, kommt dir das Startmenü von Windows nicht mehr dazwischen
